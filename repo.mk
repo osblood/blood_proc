@@ -22,7 +22,7 @@ take-over: release ## Put it in the place of hero_proc, on the same files, while
 	@# Only what Rust left is kept: a later time does not write over it. The rows hold private keys, so only the owner may read them.
 	@$(BIN)/hero_proc --help 2>&1 | grep -q "written in Blood" || { \
 	    cp -p $(BIN)/hero_proc $(RUST_KEPT)/hero_proc && \
-	    (umask 077 && cp $(HOME)/hero/var/hero_proc.db* $(RUST_KEPT)/) && chmod 600 $(RUST_KEPT)/hero_proc.db*; }
+	    python3 scripts/keep_rows.py $(HOME)/hero/var/hero_proc.db $(RUST_KEPT)/hero_proc.db; }
 	@cp target/$(NAME) $(BIN)/hero_proc.new && mv -f $(BIN)/hero_proc.new $(BIN)/hero_proc
 	@target/$(NAME) --upgrade=hero_proc
 

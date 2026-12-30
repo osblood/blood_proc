@@ -75,6 +75,7 @@ State of 30 December 2026.
 | `server/` | the program: the keeper, the calls, the rows |
 | `lib/` | our own libraries for it: `process`, `job_rules`, `log_files`, `redact`, `health_probe`, `tty`, `ssh`, `words`. The others there come from `blood_lib` |
 | `compatibility_test/` | the same work at the Rust and the Blood program, and what differs |
+| `scripts/` | `keep_rows.py`: a whole copy of a database in use, for `make take-over` |
 | `integration_test/` | its life (upgrade, reboot, crash, wipe), its screens, changing places with Rust, and the speed |
 | `docs/`, `ebook/` | the manual |
 
