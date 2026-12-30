@@ -30,13 +30,13 @@ The numbers are the middle of two rounds. Other work on the machine disturbs the
 | Processor use at rest, with 30 services | 1.1 % of one processor | 0.4 % |
 | Own memory after the start | 7.9 MB | 5.5 MB |
 | Own memory with 30 services and 500 jobs | 16 MB | 27 MB |
-| Own memory after all the work above | **22 MB** | 80 MB |
+| Own memory a minute after all the work above | **24 MB** | 52 MB |
 
 ## What to make of it
 
 - **The Rust program is built for size** (`opt-level = "z"`), as it is published. Built for speed it would be quicker than here; how much was not measured.
 - **Reading one job** also counts how often a job of that name ran. In this test nearly all of the 2,000 jobs have the same few names, the worst case for that. Both spend the same processor time on it, but ours does less of it at the same time.
-- **Memory**: each task keeps some of what it freed, and each of the five connections to the database its own pages. It grows with the work and then stays.
+- **Memory**: the C library keeps what a program gave free, spread between small pieces that live on, and each of the five connections to the database keeps its own pages. It grows in the first minutes of heavy work and then stays. Every minute the free pages go back to the machine; that brought it from 64 to 52 MB. On a Hero that is used, the Rust one had 68 MB after two and a half days.
 - The faster one runs more jobs in the same time, so at the end it also holds more.
 
 ## Again

@@ -2171,9 +2171,9 @@ html,body{-webkit-font-smoothing:antialiased}
 <td>27 MB</td>
 </tr>
 <tr>
-<td>Own memory after all the work above</td>
-<td><strong>22 MB</strong></td>
-<td>80 MB</td>
+<td>Own memory a minute after all the work above</td>
+<td><strong>24 MB</strong></td>
+<td>52 MB</td>
 </tr>
 </tbody>
 </table></div>
@@ -2181,7 +2181,7 @@ html,body{-webkit-font-smoothing:antialiased}
 <ul>
 <li><strong>The Rust program is built for size</strong> (<code>opt-level = &quot;z&quot;</code>), as it is published. Built for speed it would be quicker than here; how much was not measured.</li>
 <li><strong>Reading one job</strong> also counts how often a job of that name ran. In this test nearly all of the 2,000 jobs have the same few names, the worst case for that. Both spend the same processor time on it, but ours does less of it at the same time.</li>
-<li><strong>Memory</strong>: each task keeps some of what it freed, and each of the five connections to the database its own pages. It grows with the work and then stays.</li>
+<li><strong>Memory</strong>: the C library keeps what a program gave free, spread between small pieces that live on, and each of the five connections to the database keeps its own pages. It grows in the first minutes of heavy work and then stays. Every minute the free pages go back to the machine; that brought it from 64 to 52 MB. On a Hero that is used, the Rust one had 68 MB after two and a half days.</li>
 <li>The faster one runs more jobs in the same time, so at the end it also holds more.</li>
 </ul>
 <h2 id="sec-73">Again</h2>
