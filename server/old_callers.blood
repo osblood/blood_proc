@@ -1,0 +1,211 @@
+/// Programs that were built with an older contract of hero_proc, on the socket with HTTP. Rust helps them too: see
+/// `rpc/legacy_params.rs` there. What does not fit is made to fit, and a call in the old form gets its answer in the old form.
+/// A call in the form of today never comes here.
+namespace proc.door
+
+/// Their one parameter was `name`, and is `sid` now.
+priv const NAMED: Vec<str> = ["service_start", "service_stop", "service_restart", "service_restart_handover", "service_kill", "service_status", "service_status_full", "service_stats", "service_is_running", "service_children", "service_why_blocked", "run_start", "run_stop", "run_kill", "run_status", "run_stats", "run_jobs"]
+/// The same, inside of the parameter that stands behind it.
+priv const NAMED_IN: Vec<(str, str)> = [("service_logs", "req"), ("action_logs", "logstail"), ("run_logs", "req"), ("service_set_status", "req"), ("run_job_add", "req"), ("run_job_remove", "req"), ("run_job_stop", "req"), ("run_job_kill", "req"), ("run_job_info", "req"), ("run_admin_url", "req")]
+priv const FILTERED: Vec<str> = ["job_query", "job_query_info", "job_stop_matching", "job_delete_matching", "jobs_find", "jobs_stop", "jobs_delete"]
+/// Only old programs know these names.
+priv const OLD_NAMES: Vec<str> = ["services_status_all", "services_start_all", "services_stop_all", "services_restart_failed", "services_tree", "jobs_find", "jobs_stop", "jobs_delete"]
+/// What an action had and a process has not.
+priv const OF_ACTIONS: Vec<str> = ["sid", "created_at", "updated_at", "ai_config", "input_schema", "schedule_policy"]
+/// The levels by their number.
+priv const LEVELS: Vec<str> = ["debug", "info", "notice", "warning", "critical", "error"]
+
+pub fn is_old_name(domain: str, method: str) -> bool { domain == "jobs" && OLD_NAMES.contains(method) }
+
+/// An object that can be changed.
+priv struct Members { priv all: Vec<(str, std.json.Value)>, priv changed: bool = false }
+
+priv fn Members.of(v: std.json.Value) -> Members {
+    match v { .Object { keys, values } => Members { all: [(keys[i].clone(), values[i].clone()) for i in 0..keys.len()] }, _ => Members { all: [] } }
+}
+priv fn Members.value(m: Members) -> std.json.Value {
+    let parts = ["${std.json.encode(k)}:${v.encode()}" for (k, v) in m.all]
+    std.json.Value.parse("{${std.text.join(parts, ",")}}") ?? std.json.Value.Null
+}
+priv fn Members.get(m: Members, key: str) -> Option<std.json.Value> {
+    for (k, v) in m.all { if k == key { return .Some(v.clone()) } }
+    .None
+}
+priv fn Members.has(m: Members, key: str) -> bool { m.get(key) is .Some(_) }
+priv fn Members.put(mut m: Members, key: str, v: std.json.Value) {
+    for i in 0..m.all.len() { if m.all[i].0 == key { m.all[i] = (key.clone(), v.clone()); return } }
+    m.all.push((key.clone(), v.clone()))
+}
+/// Takes a field away, and says that something changed.
+priv fn Members.take(mut m: Members, key: str) -> Option<std.json.Value> {
+    let got = m.get(key)
+    if got is .Some(_) { m.all = [(k.clone(), v.clone()) for (k, v) in m.all if k != key]; m.changed = true }
+    got
+}
+/// Fills what is absent or null.
+priv fn Members.fill(mut m: Members, key: str, v: std.json.Value) { if m.get(key) is .Some(x) && !x.is_null() { return }; m.put(key, v) }
+
+priv fn text(x: str) -> std.json.Value { std.json.Value.Str { value: x.clone() } }
+priv fn items_of(v: std.json.Value) -> Vec<std.json.Value> { match v { .List { items } => [items[i].clone() for i in 0..items.len()], _ => [] } }
+priv fn list(all: Vec<std.json.Value>) -> std.json.Value { std.json.Value.parse("[${std.text.join([x.encode() for x in all], ",")}]") ?? std.json.Value.Null }
+
+priv fn name_to_sid(mut m: Members) { if !m.has("sid") && m.take("name") is .Some(v) { m.put("sid", v) } }
+
+/// Milliseconds under an old name are seconds under the new one; 0 was no limit.
+priv fn to_seconds(mut m: Members, old: str, new: str) {
+    let .Some(v) = m.take(old) else { return }
+    if !m.has(new) && v.as_u64() is .Some(ms) && ms > 0 { m.put(new, std.json.Value.from_u64(ms / 1000)) }
+}
+
+/// An action is a process in all but some fields.
+priv fn process_of(v: std.json.Value) -> (std.json.Value, bool) {
+    let m = Members.of(v)
+    for key in OF_ACTIONS { let _ = m.take(key) }
+    if m.get("interpreter") is .Some(x) && (x.as_str() ?? "") == "agent" { m.put("interpreter", text("bash")); m.changed = true }
+    if m.get("depends_on") is .Some(all) && all.is_array() {
+        let now: Vec<std.json.Value> = []
+        for x in items_of(all) {
+            let d = Members.of(x)
+            if d.take("action") is .Some(a) { d.put("job", a); m.changed = true }
+            now.push(d.value())
+        }
+        m.put("depends_on", list(now))
+    }
+    if m.get("health_checks") is .Some(all) && all.is_array() {
+        let now: Vec<std.json.Value> = []
+        for x in items_of(all) { let h = Members.of(x); if h.take("action") is .Some(_) { m.changed = true }; now.push(h.value()) }
+        m.put("health_checks", list(now))
+    }
+    if m.get("kill_other") is .Some(x) && x.is_object() {
+        let k = Members.of(x)
+        if k.take("action_name") is .Some(_) { m.changed = true }
+        m.put("kill_other", k.value())
+    }
+    (m.value(), m.changed)
+}
+
+priv fn processes_of(v: std.json.Value) -> std.json.Value { list([process_of(x).0.clone() for x in items_of(v)]) }
+
+priv fn level_of(v: std.json.Value) -> (std.json.Value, bool) {
+    let m = Members.of(v)
+    if m.has("level") { return (v.clone(), false) }
+    let rank = if m.get("loglevel") is .Some(x) { x.as_u64() ?? 0 } else { 0 }
+    m.put("level", text(LEVELS[std.num.min(rank, 5)]))
+    (m.value(), true)
+}
+
+/// What was inside of the parameter `arg` of a method, in the form of today.
+priv fn renew(method: str, mut m: Members) {
+    for (name, _) in NAMED_IN { if name == method { name_to_sid(mut m) } }
+    if FILTERED.contains(method) { to_seconds(mut m, "created_after_ms", "created_after"); to_seconds(mut m, "created_before_ms", "created_before") }
+    if (method == "run_quick_submit" || method == "run_set") && m.take("archive_on_success") is .Some(v) && !m.has("archive_on_finish") { m.put("archive_on_finish", v) }
+    if method == "service_quick_submit" {
+        let _ = m.take("action_names")
+        if m.take("actions") is .Some(v) && !m.has("processes") { m.put("processes", processes_of(v)) }
+    }
+    if method == "run_quick_submit" && m.take("actions") is .Some(v) && !m.has("jobs") { m.put("jobs", processes_of(v)) }
+    if method == "run_job_add" && m.take("action") is .Some(v) { m.put("spec", process_of(v).0) }
+    if method == "job_create" && m.get("spec") is .Some(v) {
+        let (now, changed) = process_of(v)
+        if changed { m.put("spec", now); m.changed = true }
+    }
+}
+
+/// Which parameter of a method the old form can be in.
+priv fn part_of(method: str) -> str {
+    for (name, arg) in NAMED_IN { if name == method { return arg.clone() } }
+    if FILTERED.contains(method) { return "filter" }
+    match method { "run_quick_submit" => "spec", "run_set" => "data", "service_quick_submit" => "service", "job_create" => "req", _ => "" }
+}
+
+/// The params in the form of today, and whether they had the old one.
+pub fn renewed(domain: str, method: str, given: std.json.Value) -> (std.json.Value, bool) {
+    // In a list the one parameter comes first. A name in a list needs nothing: it has no field that got another name.
+    let first = items_of(given)
+    let params = if first.len() == 1 && first[0].is_object() { first[0].clone() } else { given.clone() }
+    if !params.is_object() { return (params, false) }
+    let m = Members.of(params)
+    if domain == "logs" {
+        if method == "log_insert" {
+            let (now, changed) = level_of(m.get("entry") ?? params.clone())
+            if changed { m = Members { all: [("entry", now)] } }
+        }
+        if method == "log_insert_batch" && m.get("entries") is .Some(all) { m.put("entries", list([level_of(x).0.clone() for x in items_of(all)])) }
+        // An entry has its level twice, so an old reader needs no other answer.
+        return (m.value(), false)
+    }
+    if domain != "jobs" { return (params.clone(), false) }
+    if NAMED.contains(method) { name_to_sid(mut m); return (m.value(), m.changed) }
+    let arg = part_of(method)
+    if arg == "" { return (params.clone(), false) }
+    // Some give the fields of the one parameter without its name.
+    let inside = if m.get(arg) is .Some(x) && x.is_object() { x.clone() } else { params.clone() }
+    let part = Members.of(inside)
+    renew(method, mut part)
+    if !part.changed { return (params.clone(), false) }
+    m = Members { all: [(arg, part.value())] }
+    (m.value(), true)
+}
+
+/// Without the fields that the contract does not know, at any depth: Rust does not look at them.
+pub fn known_only(s: json_wire.Schema, ty: u64, v: std.json.Value) -> std.json.Value {
+    match s.types[ty] {
+        .Nullable { of } => known_only(s, of, v),
+        .List { of } => if v.is_array() { list([known_only(s, of, x) for x in items_of(v)]) } else { v.clone() },
+        .Map { of } => if v.is_object() { Members { all: [(k.clone(), known_only(s, of, x)) for (k, x) in Members.of(v).all] }.value() } else { v.clone() },
+        .Object { fields, .. } => {
+            if !v.is_object() { return v.clone() }
+            let out: Vec<(str, std.json.Value)> = []
+            for (k, x) in Members.of(v).all { for f in fields { if f.name == k { out.push((k.clone(), known_only(s, f.ty, x))); break } } }
+            Members { all: out }.value()
+        },
+        _ => v.clone(),
+    }
+}
+
+/// Params as a list, by their place; and the fields of the only one without its name.
+pub fn by_name(s: json_wire.Schema, ty: u64, v: std.json.Value) -> std.json.Value {
+    let json_wire.Type.Object { fields, .. } = s.types[ty] else { return v.clone() }
+    if v.is_array() {
+        let all = items_of(v)
+        if all.len() > fields.len() { return v.clone() }
+        return Members { all: [(fields[i].name.clone(), all[i].clone()) for i in 0..all.len()] }.value()
+    }
+    if fields.len() != 1 || !v.is_object() { return v.clone() }
+    let m = Members.of(v)
+    if m.has(fields[0].name) { return v.clone() }
+    let json_wire.Type.Object { fields: inside, .. } = s.types[fields[0].ty] else { return v.clone() }
+    for f in inside { if m.has(f.name) { return Members { all: [(fields[0].name.clone(), v.clone())] }.value() } }
+    v.clone()
+}
+
+priv fn to_millis(mut m: Members, key: str) {
+    let seconds = if m.get(key) is .Some(x) { x.as_i64() ?? 0 } else { 0 }
+    m.put(key, std.json.Value.from_i64(std.num.max(seconds, 0) * 1000))
+}
+
+/// Every job, run and service in an answer, with the fields that an old program reads.
+pub fn old_answer(v: std.json.Value) -> std.json.Value {
+    if v.is_array() { return list([old_answer(x) for x in items_of(v)]) }
+    if !v.is_object() { return v.clone() }
+    let m = Members.of(v)
+    if m.has("attempt") && m.has("is_process") && (m.has("target") || m.has("action_sid")) {
+        to_millis(mut m, "started_at")
+        to_millis(mut m, "finished_at")
+        for key in ["exit_code", "pid"] { m.fill(key, std.json.Value.from_i64(0)) }
+        for key in ["service_sid", "run_sid"] { m.fill(key, text("")) }
+        if m.get("name") is .Some(name) { m.fill("action_sid", name) }
+    } else if m.has("job_sequence") && m.has("max_concurrency") {
+        to_millis(mut m, "started_at")
+        to_millis(mut m, "finished_at")
+        m.fill("service_sid", text(""))
+        m.fill("actions", list([]))
+        if m.get("archive_on_finish") is .Some(x) { m.fill("archive_on_success", x) }
+    } else if m.has("processes") && m.has("dependency_names") {
+        let names: Vec<std.json.Value> = []
+        for p in items_of(m.get("processes") ?? std.json.Value.Null) { if Members.of(p).get("name") is .Some(n) { names.push(n.clone()) } }
+        m.fill("action_names", list(names))
+    }
+    if m.has("job") && m.has("stat") && m.get("spec") is .Some(x) { m.fill("action", x) }
+    Members { all: [(k.clone(), old_answer(x)) for (k, x) in m.all] }.value()
+}

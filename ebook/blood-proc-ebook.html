@@ -816,7 +816,7 @@ html,body{-webkit-font-smoothing:antialiased}
 </ul>
 <p>It is not a workflow engine: branches, loops and typed calls belong to <code>hero_reflex</code>. It keeps no secrets: <code>hero_router</code> has them, and Blood Proc asks for them when it starts a service that needs them.</p>
 <h2 id="sec-3">Where it stands</h2>
-<p>State of 30 December 2026. <strong>On this Hero the Rust <code>hero_proc</code> still does the work.</strong> Blood Proc runs beside it as a service of its own, <code>blood_proc</code>, with its own socket and its own data. It can <a href="#page-10">take its place</a>, and give it back.</p>
+<p>State of 30 December 2026. <strong>On the first Hero it does the work since that day.</strong> It can also run beside the Rust one, as a service of its own, <code>blood_proc</code>, with its own socket and data. It can <a href="#page-10">take its place</a>, and give it back.</p>
 <div class="mdbooklet-table-scroll"><table>
 <thead>
 <tr>
@@ -901,6 +901,10 @@ html,body{-webkit-font-smoothing:antialiased}
 <tr>
 <td>Socket</td>
 <td><code>~/hero/var/sockets/local/blood_proc/rpc_bin.sock</code></td>
+</tr>
+<tr>
+<td>The same calls as JSON over HTTP</td>
+<td><code>rpc.sock</code> beside it, for older programs</td>
 </tr>
 <tr>
 <td>Services, jobs, runs, schedules, keys</td>
@@ -1630,7 +1634,7 @@ html,body{-webkit-font-smoothing:antialiased}
 </section>
 <section class="doc-page" id="page-10" data-title="In the place of the Rust one">
 <h1 id="sec-54">In the place of the Rust one</h1>
-<p><strong>It can take over from <code>hero_proc</code> while all services run on, and give back the same way. On this Hero that has not been done yet: it was tried in a container.</strong></p>
+<p><strong>It can take over from <code>hero_proc</code> while all services run on, and give back the same way.</strong> On the first Hero that was done on 30 December 2026: 20 services ran on, each under its own pid.</p>
 <h2 id="sec-55">Two ways to stand</h2>
 <div class="mdbooklet-table-scroll"><table>
 <thead>
@@ -1661,12 +1665,12 @@ html,body{-webkit-font-smoothing:antialiased}
 <p><code>give-back</code> does the same the other way, on the rows as they are then. The copy of the database is only for when something is broken.</p>
 <h2 id="sec-57">What was tried</h2>
 <ul>
-<li>In a container, Rust to Blood, Blood to Blood, and back to Rust. Each time all processes kept their pid, their output was heard, and a job that ran went on. <code>lab</code> could ask ours.</li>
+<li>In a container, Rust to Blood, Blood to Blood, and back to Rust. Each time all processes kept their pid, their output was heard, and a job that ran went on. <code>lab</code> could ask ours, and so could a program over HTTP.</li>
 <li>A copy of a real database of 31 services, read by both. Runs, jobs, keys, hosts and schedules were the same, byte for byte. The services were the same but for their state, because their programs were not in the container.</li>
 </ul>
 <h2 id="sec-58">What to know before</h2>
 <ul>
-<li><strong>Programs that speak HTTP with <code>hero_proc</code> itself do not reach ours.</strong> It has only <code>rpc_bin.sock</code>. An old <code>hero_proc_sdk</code> uses <code>rpc.sock</code>. Through <code>hero_router</code> HTTP works as before.</li>
+<li><strong>Programs that call <code>hero_proc</code> over HTTP on <code>rpc.sock</code> go on working</strong>, such as <code>lab</code>, <code>hlab</code> and <code>hero_system_sal</code>. Each answer closes its connection. Older forms of a call are understood as in Rust: <code>name</code> for <code>sid</code>, actions, times in milliseconds, fields it does not know. Live streams are not there: <code>hero_router</code> has them.</li>
 <li>A supervisor in Rust from before <code>system.upgrade</code> cannot be asked to change. Stop it and start ours.</li>
 <li>A database from before December 2026 may be refused. Ours then says so and changes nothing. Start the Rust program of December 2026 once with it: that converts it.</li>
 <li>The box needs <code>openssh-client</code> for work on other machines.</li>
@@ -2008,6 +2012,11 @@ html,body{-webkit-font-smoothing:antialiased}
 <td>86</td>
 <td>0</td>
 </tr>
+<tr>
+<td>HTTP on its own socket</td>
+<td>30</td>
+<td>0</td>
+</tr>
 </tbody>
 </table></div>
 <p>Numbers, times and pids are left out of a comparison, for they differ by nature. Three differences are known and are not counted: the code for a sid that cannot exist (-32002, in Rust -32603), the words for a program that is not there, and a script elsewhere that reads its input: it finds nothing and goes on, in Rust it waits for ever.</p>
@@ -2023,7 +2032,7 @@ html,body{-webkit-font-smoothing:antialiased}
 <ul>
 <li><code>tui</code>: the screens take its place.</li>
 <li><code>--public</code>, a port in the network. A caller there can only <code>ping</code>, and <code>hero_router</code> is the door.</li>
-<li><code>rpc.sock</code> with HTTP. <code>hero_router</code> makes HTTP and JSON of the binary socket.</li>
+<li>Live streams on <code>rpc.sock</code>. The calls are there; the streams come through <code>hero_router</code>.</li>
 <li><code>--db-path</code>, and <code>--socket</code> for the server.</li>
 <li>Converting databases from before December 2026.</li>
 </ul>

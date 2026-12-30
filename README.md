@@ -4,7 +4,7 @@
 
 ![Who calls Blood Proc, and what it has under it](docs/blood_proc_manual/svg/01_overview.svg)
 
-> **It runs beside the Rust `hero_proc`**, with a socket and data of its own. It can take its place while all services run on, and give it back: `make take-over`, `make give-back`. That was tried in a container, not yet on a Hero that is in use.
+> **It runs beside the Rust `hero_proc`**, with a socket and data of its own. It can take its place while all services run on, and give it back: `make take-over`, `make give-back`. On the first Hero it does the work since 30 December 2026.
 
 ## Why one wants it
 
@@ -92,7 +92,7 @@ State of 30 December 2026.
 | `make take-over`, `make give-back` | [in the place of the Rust one](docs/blood_proc_manual/10_in_place_of_rust.md), and back |
 | `make performance` | Rust and Blood in turn, in containers |
 
-`compatibility_test/run.sh` does the same work at both programs; name parts to do only those: `run.sh jobs ssh`. It needs both programs running, `../blood_router/target/hrouter`, and `podman` for `ssh`. In `hero_proc` it only makes and deletes things named `test_...`.
+`compatibility_test/run.sh` does the same work at both programs; name parts to do only those: `run.sh jobs ssh`. Where `hero_proc` is Blood already it compares Blood with Blood: only the part `http_box` has the Rust one with it, in a container. It needs both programs running, `../blood_router/target/hrouter`, and `podman` for `ssh`. In `hero_proc` it only makes and deletes things named `test_...`.
 
 `integration_test/run.sh` tests ours alone. Its part `life` ends and wipes the service `blood_proc`: not for one with data that you want to keep.
 

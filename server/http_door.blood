@@ -84,7 +84,8 @@ priv fn failed(id: str, code: i64, text: str, data: str) -> str {
 }
 
 /// A call, ready for our own socket, and how to read what comes back.
-priv struct Packed { priv id: Vec<u8>, priv params: Vec<u8> }
+/// `old`: it came in the form of an older contract, and is answered in that form.
+priv struct Packed { priv id: Vec<u8>, priv params: Vec<u8>, priv old: bool = false }
 
 priv shareable service Forms {
     fn pack(domain: str, method: str, params: str) -> Packed fails { rpcbin.Fault }
@@ -108,12 +109,19 @@ priv fn pack_with(x: json_wire.Interface, domain: str, method: str, params: str)
     if known.methods[m].stream { fail rpcbin.Fault { status: 14, code: -32601, text: "$method is a live stream: open it through hero_router" } }
     let doc = std.json.Doc.parse(params) catch { e => fail rpcbin.Fault { status: 6, code: -32700, text: "parse error: ${e.format()}" } }
     let root = doc.root()
+    let form: view json_wire.Method = known.methods[m]
     // An empty list, or nothing, is no params: Rust takes both.
     let nothing = root.is_null() || (root.is_array() && root.len() == 0)
-    let bytes = try { known.pack_params(known.methods[m], if nothing { Option<std.json.DocNode>.None } else { .Some(root) })? } catch {
-        json_wire.BadValue { field, what } => fail rpcbin.Fault { status: 6, code: -32602, text: "params: ${json_wire.BadValue { field, what }.text()}" },
-    }
-    Packed { id: known.methods[m].id.clone(), params: bytes }
+    let old = is_old_name(domain, method)
+    let bytes = known.pack_params(form, if nothing { Option<std.json.DocNode>.None } else { .Some(root) }) catch { json_wire.BadValue { .. } => {
+        // Rust is easier: a list, fields it does not know, and what older programs send.
+        let (now, was_old) = renewed(domain, method, root.to_value())
+        old = old || was_old
+        let fits = known_only(known.schema, form.params, by_name(known.schema, form.params, now))
+        let again = std.json.Doc.parse(fits.encode()) catch { e => fail rpcbin.Fault { status: 6, code: -32602, text: "params: ${e.format()}" } }
+        known.pack_params(form, .Some(again.root())) catch { json_wire.BadValue { field, what } => fail rpcbin.Fault { status: 6, code: -32602, text: "params: ${json_wire.BadValue { field, what }.text()}" } }
+    } }
+    Packed { id: form.id.clone(), params: bytes, old }
 }
 
 priv fn show_with(x: json_wire.Interface, domain: str, method: str, bytes: Vec<u8>) -> str fails { rpcbin.Fault } {
@@ -140,7 +148,10 @@ priv fn call(d: Door, domain: str, method: str, params: str) -> str needs { Form
         std.sys.IoError { kind, .. } => fail rpcbin.Fault { status: 8, code: -32603, text: "${d.name} does not answer itself: $kind" },
         _ => ?,
     }
-    if r.status == 0 { return Forms.show(domain, method, r.result)? }
+    if r.status == 0 {
+        let shown = Forms.show(domain, method, r.result)?
+        return if p.old { old_answer(std.json.Value.parse(shown) ?? std.json.Value.Null).encode() } else { shown }
+    }
     let e = rpcbin.unpack<rpcbin.ErrorBody>(r.result) catch { rpcbin.Malformed { what } => fail rpcbin.Fault { status: 9, code: -32603, text: what } }
     fail rpcbin.Fault { status: r.status, code: e.code, text: e.text, data: e.data }
 }

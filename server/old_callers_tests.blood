@@ -1,0 +1,27 @@
+namespace proc.door
+
+priv fn of(x: str) -> std.json.Value { std.json.Value.parse(x) ?? std.json.Value.Null }
+priv fn is_now(method: str, before: str, after: str) -> bool { let (v, old) = renewed("jobs", method, of(before)); old && v.encode() == of(after).encode() }
+
+test "a call of an older program is made one of today" {
+    assert is_now("service_start", "{\"name\":\"hero_router\"}", "{\"sid\":\"hero_router\"}")
+    assert is_now("run_job_add", "{\"req\":{\"name\":\"r\",\"action\":{\"name\":\"b\",\"script\":\"true\"}}}", "{\"req\":{\"sid\":\"r\",\"spec\":{\"name\":\"b\",\"script\":\"true\"}}}")
+    assert is_now("run_quick_submit", "{\"spec\":{\"name\":\"r\",\"actions\":[{\"name\":\"a\"}],\"archive_on_success\":true}}", "{\"spec\":{\"name\":\"r\",\"archive_on_finish\":true,\"jobs\":[{\"name\":\"a\"}]}}")
+    assert is_now("job_query", "{\"filter\":{\"created_after_ms\":5000,\"created_before_ms\":0}}", "{\"filter\":{\"created_after\":5}}")
+    assert is_now("service_quick_submit", "{\"service\":{\"name\":\"s\",\"action_names\":[\"s\"],\"actions\":[{\"sid\":\"s\",\"name\":\"s\",\"interpreter\":\"agent\",\"ai_config\":null,\"depends_on\":[{\"action\":\"db\",\"dep_type\":\"after\"}],\"health_checks\":[{\"action\":\"s\",\"tcp_port\":80}],\"kill_other\":{\"action_name\":\"s\",\"port\":[80]}}]}}",
+        "{\"service\":{\"name\":\"s\",\"processes\":[{\"name\":\"s\",\"interpreter\":\"bash\",\"depends_on\":[{\"dep_type\":\"after\",\"job\":\"db\"}],\"health_checks\":[{\"tcp_port\":80}],\"kill_other\":{\"port\":[80]}}]}}")
+    assert is_now("job_query", "[{\"created_after_ms\":5000}]", "{\"filter\":{\"created_after\":5}}")
+    assert renewed("jobs", "service_start", of("[\"a\"]")).0.encode() == "[\"a\"]"
+    // Those of today stay as they are.
+    for (method, x) in [("service_start", "{\"sid\":\"a\",\"name\":\"b\"}"), ("job_create", "{\"req\":{\"spec\":{\"name\":\"a\",\"interpreter\":\"ai\"}}}")] {
+        let (v, old) = renewed("jobs", method, of(x))
+        assert !old && v.encode() == of(x).encode()
+    }
+    assert renewed("logs", "log_insert", of("{\"entry\":{\"loglevel\":5}}")).0.encode() == "{\"entry\":{\"loglevel\":5,\"level\":\"error\"}}"
+}
+
+test "an older program reads its answer" {
+    let job = old_answer(of("[{\"job\":{\"name\":\"s\",\"target\":\"local\",\"attempt\":1,\"is_process\":true,\"finished_at\":7},\"stat\":{},\"spec\":{\"script\":\"x\"}}]")).encode()
+    for part in ["\"action_sid\":\"s\"", "\"service_sid\":\"\"", "\"finished_at\":7000", "\"started_at\":0", "\"pid\":0", "\"action\":{\"script\":\"x\"}"] { assert job.contains(part) }
+    assert old_answer(of("{\"name\":\"s\",\"processes\":[{\"name\":\"p\"}],\"dependency_names\":[]}")).encode().contains("\"action_names\":[\"p\"]")
+}

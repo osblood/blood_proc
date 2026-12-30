@@ -4,7 +4,7 @@
 # A line that differs must be one of those in docs/blood_proc_manual, "Blood and Rust".
 set -uo pipefail
 cd "$(dirname "$0")"
-parts=("$@"); [ $# -gt 0 ] || parts=(jobs runs services logs streams pty terminal ssh commands http_socket)
+parts=("$@"); [ $# -gt 0 ] || parts=(jobs runs services logs streams pty terminal ssh commands http_box)
 bad=0
 for p in "${parts[@]}"; do
     out=$(timeout 300 python3 "$p.py" 2>&1); code=$?

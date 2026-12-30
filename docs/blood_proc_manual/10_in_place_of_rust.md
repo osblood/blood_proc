@@ -1,6 +1,6 @@
 # In the place of the Rust one
 
-**It can take over from `hero_proc` while all services run on, and give back the same way. On this Hero that has not been done yet: it was tried in a container.**
+**It can take over from `hero_proc` while all services run on, and give back the same way.** On the first Hero that was done on 30 December 2026: 20 services ran on, each under its own pid.
 
 ## Two ways to stand
 
@@ -29,7 +29,7 @@ make give-back      # the Rust program comes back
 
 ## What to know before
 
-- **Programs that call `hero_proc` over HTTP on `rpc.sock` go on working**, such as `lab`, `hlab` and `hero_system_sal`. Each answer closes its connection. Live streams are not there: `hero_router` has them.
+- **Programs that call `hero_proc` over HTTP on `rpc.sock` go on working**, such as `lab`, `hlab` and `hero_system_sal`. Each answer closes its connection. Older forms of a call are understood as in Rust: `name` for `sid`, actions, times in milliseconds, fields it does not know. Live streams are not there: `hero_router` has them.
 - A supervisor in Rust from before `system.upgrade` cannot be asked to change. Stop it and start ours.
 - A database from before December 2026 may be refused. Ours then says so and changes nothing. Start the Rust program of December 2026 once with it: that converts it.
 - The box needs `openssh-client` for work on other machines.

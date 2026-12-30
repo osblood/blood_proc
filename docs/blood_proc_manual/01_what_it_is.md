@@ -32,7 +32,7 @@ It is not a workflow engine: branches, loops and typed calls belong to `hero_ref
 
 ## Where it stands
 
-State of 30 December 2026. **On this Hero the Rust `hero_proc` still does the work.** Blood Proc runs beside it as a service of its own, `blood_proc`, with its own socket and its own data. It can [take its place](10_in_place_of_rust.md), and give it back.
+State of 30 December 2026. **On the first Hero it does the work since that day.** It can also run beside the Rust one, as a service of its own, `blood_proc`, with its own socket and data. It can [take its place](10_in_place_of_rust.md), and give it back.
 
 | Part | State |
 |---|---|

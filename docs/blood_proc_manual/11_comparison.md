@@ -80,7 +80,7 @@
 | terminal | 56 | 0 |
 | ssh | 71 | 0 |
 | commands | 86 | 0 |
-| HTTP on its own socket | 21 | 0 |
+| HTTP on its own socket | 30 | 0 |
 
 Numbers, times and pids are left out of a comparison, for they differ by nature. Three differences are known and are not counted: the code for a sid that cannot exist (-32002, in Rust -32603), the words for a program that is not there, and a script elsewhere that reads its input: it finds nothing and goes on, in Rust it waits for ever.
 
