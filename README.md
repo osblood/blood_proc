@@ -61,7 +61,7 @@ State of 30 December 2026.
 | Tested | upgrade in place, reboot, crash, wipe; Rust to Blood and back in a container; reading a copy of a real database |
 | Not tested | that notices arrive at `hero_communicator`; a job at a second machine through the router; `systemd` starting the unit |
 | Slower or heavier than Rust | reading one job, writing a log line, memory after much work |
-| Left out on purpose | the command `tui` (there are screens), `--public`, HTTP on its own socket |
+| Left out on purpose | the command `tui` (there are screens), `--public`, live streams on its HTTP socket |
 
 ## The manual
 

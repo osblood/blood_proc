@@ -16,6 +16,7 @@ Package {
         Dep { name: "tty" },
         Dep { name: "ssh" },
         Dep { name: "words" },
+        Dep { name: "json_wire" },
         Dep { name: "vt", source: .Blood },
         Dep { name: "toml", source: .Blood },
         Dep { name: "sql", source: .Blood, caps: [.Clock] },

@@ -24,12 +24,12 @@ make give-back      # the Rust program comes back
 
 ## What was tried
 
-- In a container, Rust to Blood, Blood to Blood, and back to Rust. Each time all processes kept their pid, their output was heard, and a job that ran went on. `lab` could ask ours.
+- In a container, Rust to Blood, Blood to Blood, and back to Rust. Each time all processes kept their pid, their output was heard, and a job that ran went on. `lab` could ask ours, and so could a program over HTTP.
 - A copy of a real database of 31 services, read by both. Runs, jobs, keys, hosts and schedules were the same, byte for byte. The services were the same but for their state, because their programs were not in the container.
 
 ## What to know before
 
-- **Programs that speak HTTP with `hero_proc` itself do not reach ours.** It has only `rpc_bin.sock`. An old `hero_proc_sdk` uses `rpc.sock`. Through `hero_router` HTTP works as before.
+- **Programs that call `hero_proc` over HTTP on `rpc.sock` go on working**, such as `lab`, `hlab` and `hero_system_sal`. Each answer closes its connection. Live streams are not there: `hero_router` has them.
 - A supervisor in Rust from before `system.upgrade` cannot be asked to change. Stop it and start ours.
 - A database from before December 2026 may be refused. Ours then says so and changes nothing. Start the Rust program of December 2026 once with it: that converts it.
 - The box needs `openssh-client` for work on other machines.

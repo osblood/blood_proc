@@ -1,0 +1,33 @@
+/// The calls to hero_router that we make. Written by `blood_lib/scripts/calls.py`. Do not edit: it is written again.
+namespace proc.router_users
+
+/// The call a service asks about
+@derive(rpcbin.Wire, std.Json)
+pub struct CallerAsk {
+    /// its X-Hero-Flow
+    pub flow: str = "",
+    /// the asking service, as it is routed
+    pub r#service: str = "",
+}
+
+/// Who is behind one call the router delivered here
+@derive(rpcbin.Wire, std.Json)
+pub struct CallerInfo {
+    /// false=not a call from outside, or already asked: the service's own
+    pub known: bool = false,
+    /// 64-hex source; ?=this box
+    pub router_key: std.Option<str> = .None,
+    /// 40-hex person it acts for; ?=nobody
+    pub user_key: std.Option<str> = .None,
+    /// the source has every right here, now
+    pub admin: bool = false,
+}
+
+@derive(rpcbin.Api)
+@rpcbin.Api(domain: "users")
+pub shareable service UsersCalls {
+    fn user_caller_take(req: CallerAsk) -> CallerInfo fails { rpcbin.Fault }
+}
+
+/// What each call is known by at a service named `hero_router`: a test holds ours against it.
+pub const IDS: [(str, str, str); 1] = [("users", "user_caller_take", "a9cf2d9ef878bb4c")]

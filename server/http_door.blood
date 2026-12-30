@@ -1,0 +1,283 @@
+/// The calls as JSON over HTTP, on `rpc.sock` beside `rpc_bin.sock`: programs that knew the Rust hero_proc ask there, and a
+/// supervisor must answer them without hero_router. Each is made a packed call to our own socket, so there is one place
+/// where a call is judged and done. Live streams are not here: hero_router has them.
+namespace proc.door
+
+/// So many requests are done at the same time. A call that waits for a job takes one as long as it waits.
+priv const WORKERS: u64 = 24
+priv const MAX_HEAD: u64 = 65536
+/// How long a caller may take to say what it wants, and to hear the answer.
+priv const TALK_MS: i64 = 15000
+/// Any of these says that somebody sent the call on for another. They count as refused here, as in Rust: a call from outside
+/// comes over hero_router, which says on the other socket who it is.
+priv const SENT_ON: Vec<str> = ["x-hero-peer", "x-hero-person", "x-hero-user", "x-hero-source", "x-hero-provider", "x-hero-external-id", "x-hero-relay-seal", "x-proxy-auth-method", "x-hero-claims", "x-hero-lang", "x-hero-audience"]
+
+/// What a door needs to know.
+pub struct Door { pub path: str, pub inside: str, pub name: str, pub title: str, pub version: str, pub commit: str, pub router: rpcbin.Peer }
+
+pub struct Asked { pub method: str, pub path: str, pub headers: Vec<(str, str)>, pub body: Vec<u8> = [] }
+
+pub struct Answer { pub status: u16, pub text: str = "", pub allow: bool = false }
+
+/// The value of a header, "" when it is not there.
+pub fn Asked.header(a: Asked, name: str) -> str {
+    for (k, v) in a.headers { if k == name { return v.clone() } }
+    ""
+}
+
+/// The first line and the headers, without the empty line that ends them.
+pub fn read_head(text: str) -> Option<Asked> {
+    let lines = text.split("\r\n")
+    let first = lines[0].split(" ")
+    if first.len() != 3 || !first[2].starts_with("HTTP/1.") { return .None }
+    let headers: Vec<(str, str)> = []
+    for i in 1..lines.len() {
+        let at = lines[i].find(":") catch { _ => return .None }
+        headers.push((lines[i][0..at].lower(), std.text.trim(lines[i][at + 1..lines[i].len()])))
+    }
+    let path = first[1].split("?")[0].clone()
+    .Some(Asked { method: first[0].clone(), path, headers })
+}
+
+priv fn end_of_head(bytes: [u8], from: u64) -> Option<u64> {
+    let i = from
+    while i + 4 <= bytes.len() {
+        if bytes[i] == 13 && bytes[i + 1] == 10 && bytes[i + 2] == 13 && bytes[i + 3] == 10 { return .Some(i) }
+        i += 1
+    }
+    .None
+}
+
+priv fn receive(fd: std.os.Fd) -> Result<Asked, u16> needs { std.sys.Net } fails { std.sys.IoError } {
+    let rx = std.bytes.Bytes.new()
+    let seen: u64 = 0
+    let end: u64 = 0
+    while true {
+        if end_of_head(rx.view_of(), if seen > 3 { seen - 3 } else { 0 }) is .Some(at) { end = at; break }
+        seen = rx.len()
+        if seen > MAX_HEAD { return .Err(431) }
+        if std.sys.Net.recv_upto(fd, mut rx, 65536)? == 0 { return .Err(400) }
+    }
+    let .Some(a) = read_head(std.text.from_utf8_lossy(rx.view_range(0, end))) else { return .Err(400) }
+    // Those who call here know how long their question is.
+    if a.header("transfer-encoding") != "" { return .Err(411) }
+    let size = if a.header("content-length") == "" { 0 } else { std.num.parse_u64(a.header("content-length")) catch { _ => return .Err(400) } }
+    if size > rpcbin.MAX_LOCAL_CALL { return .Err(413) }
+    if a.header("expect").lower() == "100-continue" { std.sys.Net.send(fd, std.bytes.of_str("HTTP/1.1 100 Continue\r\n\r\n"))? }
+    let all = end + 4 + size
+    while rx.len() < all { if std.sys.Net.recv_upto(fd, mut rx, all - rx.len())? == 0 { return .Err(400) } }
+    .Ok(Asked { body: rx.view_range(end + 4, all).to_vec(), ..a })
+}
+
+priv const REASONS: Vec<(u16, str)> = [(200, "OK"), (204, "No Content"), (400, "Bad Request"), (404, "Not Found"), (405, "Method Not Allowed"), (411, "Length Required"), (413, "Content Too Large"), (431, "Request Header Fields Too Large"), (503, "Service Unavailable")]
+
+pub fn Answer.wire(a: Answer) -> str {
+    let reason = ""
+    for (n, r) in REASONS { if n == a.status { reason = r.clone() } }
+    let kind = if a.text == "" { "" } else if a.status == 200 { "content-type: application/json\r\n" } else { "content-type: text/plain\r\n" }
+    let size = if a.status == 204 { "" } else { "content-length: ${a.text.len()}\r\n" }
+    "HTTP/1.1 ${a.status} $reason\r\n${if a.allow { "allow: POST\r\n" } else { "" }}$kind${size}connection: close\r\n\r\n${a.text}"
+}
+
+priv fn failed(id: str, code: i64, text: str, data: str) -> str {
+    "{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":$code${if data == "" { "" } else { ",\"data\":$data" }},\"message\":${std.json.encode(text)}}}"
+}
+
+/// A call, ready for our own socket, and how to read what comes back.
+priv struct Packed { priv id: Vec<u8>, priv params: Vec<u8> }
+
+priv shareable service Forms {
+    fn pack(domain: str, method: str, params: str) -> Packed fails { rpcbin.Fault }
+    fn show(domain: str, method: str, bytes: Vec<u8>) -> str fails { rpcbin.Fault }
+    fn domains() -> Vec<str>
+}
+
+/// Read once from what the program says of itself, by the first who asks: most never do.
+priv layer Forms.Of(known: std.sync.Mutex<Vec<json_wire.Interface>>): Forms {
+    fn pack(domain: str, method: str, params: str) -> Packed fails { rpcbin.Fault } { known.with { mut all => pack_with(all[0], domain, method, params)? } }
+    fn show(domain: str, method: str, bytes: Vec<u8>) -> str fails { rpcbin.Fault } { known.with { mut all => show_with(all[0], domain, method, bytes)? } }
+    fn domains() -> Vec<str> { known.with { mut all => [d.name.clone() for d in all[0].domains] } }
+}
+
+priv fn no_method(method: str) -> rpcbin.Fault { rpcbin.Fault { status: 14, code: -32601, text: "method not found: $method" } }
+
+priv fn pack_with(x: json_wire.Interface, domain: str, method: str, params: str) -> Packed fails { rpcbin.Fault } {
+    let .Some(d) = x.domain(domain) else { fail no_method(method) }
+    let known: view json_wire.Domain = x.domains[d]
+    let .Some(m) = known.method(method) else { fail no_method(method) }
+    if known.methods[m].stream { fail rpcbin.Fault { status: 14, code: -32601, text: "$method is a live stream: open it through hero_router" } }
+    let doc = std.json.Doc.parse(params) catch { e => fail rpcbin.Fault { status: 6, code: -32700, text: "parse error: ${e.format()}" } }
+    let root = doc.root()
+    // An empty list, or nothing, is no params: Rust takes both.
+    let nothing = root.is_null() || (root.is_array() && root.len() == 0)
+    let bytes = try { known.pack_params(known.methods[m], if nothing { Option<std.json.DocNode>.None } else { .Some(root) })? } catch {
+        json_wire.BadValue { field, what } => fail rpcbin.Fault { status: 6, code: -32602, text: "params: ${json_wire.BadValue { field, what }.text()}" },
+    }
+    Packed { id: known.methods[m].id.clone(), params: bytes }
+}
+
+priv fn show_with(x: json_wire.Interface, domain: str, method: str, bytes: Vec<u8>) -> str fails { rpcbin.Fault } {
+    let .Some(d) = x.domain(domain) else { fail no_method(method) }
+    let known: view json_wire.Domain = x.domains[d]
+    let .Some(m) = known.method(method) else { fail no_method(method) }
+    known.show_result(known.methods[m], bytes) catch {
+        json_wire.BadValue { field, what } => fail rpcbin.Fault { status: 9, code: -32603, text: "$domain.$method gave what its schema does not say: ${json_wire.BadValue { field, what }.text()}" },
+    }
+}
+
+priv fn learn(d: Door, known: view std.sync.Mutex<Vec<json_wire.Interface>>) needs { std.sys.Net } fails { rpcbin.Fault } {
+    if (known.with { mut all => !all.is_empty() }) { return }
+    let text = rpcbin.ask_meta(d.inside, rpcbin.META_API)?
+    let x = json_wire.Interface.read(d.name, text) catch { json_wire.NotDefinitions { what } => fail rpcbin.Fault { status: 9, code: -32603, text: what } }
+    known.with { mut all => if all.is_empty() { all.push(x.clone()) } }
+}
+
+priv fn call(d: Door, domain: str, method: str, params: str) -> str needs { Forms, std.sys.Net } fails { rpcbin.Fault } {
+    let p = Forms.pack(domain, method, params)?
+    let m = rpcbin.call_head(rpcbin.KIND_CALL, rpcbin.no_session(), p.id)
+    for b in p.params { m.push(b) }
+    let r = rpcbin.exchange(d.inside, m) catch {
+        std.sys.IoError { kind, .. } => fail rpcbin.Fault { status: 8, code: -32603, text: "${d.name} does not answer itself: $kind" },
+        _ => ?,
+    }
+    if r.status == 0 { return Forms.show(domain, method, r.result)? }
+    let e = rpcbin.unpack<rpcbin.ErrorBody>(r.result) catch { rpcbin.Malformed { what } => fail rpcbin.Fault { status: 9, code: -32603, text: what } }
+    fail rpcbin.Fault { status: r.status, code: e.code, text: e.text, data: e.data }
+}
+
+/// One question of JSON-RPC. "" when it has no id: nobody waits for the answer.
+priv fn one(d: Door, domain: str, q: std.json.DocNode, allowed: bool) -> str needs { Forms, std.sys.Net } {
+    let id = if q.get("id") is .Some(x) { x.encode() } else { "" }
+    let method: str = if q.get("method") is .Some(x) { x.as_str() ?? "" } else { "" }
+    if method == "" { return failed(if id == "" { "null" } else { id }, -32600, "invalid request: no method", "") }
+    let params = if q.get("params") is .Some(x) { x.encode() } else { "null" }
+    let said = try {
+        if !allowed && !(domain == "system" && method == "ping") {
+            fail rpcbin.Fault { status: 4, code: -32001, text: "${d.title} refused $domain.$method: only this box itself and the administrators of this box may call ${d.title}. An administrator is a router key with an admin grant in this box's hero_router (remoting `access_grant_set`)" }
+        }
+        "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":${call(d, domain, method, params)?}}"
+    } catch { rpcbin.Fault { code, text, data, .. } => failed(id, code, text, data ?? "") }
+    if id == "" { "" } else { said }
+}
+
+/// Whether whoever is behind this call may do all. A flow can come from outside, by way of another service of this Hero: the
+/// router knows. Nothing when the router is there and cannot say.
+priv fn may_all(d: Door, a: Asked) -> Option<bool> needs { std.sys.Net } {
+    for name in SENT_ON { for (k, _) in a.headers { if k == name { return .Some(false) } } }
+    let flow = a.header("x-hero-flow")
+    if flow == "" { return .Some(true) }
+    let said: Result<proc.router_users.CallerInfo, rpcbin.Fault> = provide { proc.jobs.Router.At(d.router) } {
+        try {
+            let peer = proc.jobs.enter(d.router.r#service)?
+            defer proc.jobs.leave(peer)
+            provide { proc.router_users.UsersCalls.Remote(peer) } { proc.router_users.UsersCalls.user_caller_take(proc.router_users.CallerAsk { flow, r#service: d.name.clone() })? }
+        }
+    }
+    match said {
+        .Ok(who) => .Some(!who.known || who.admin),
+        // No router: then nobody came through it.
+        .Err(e) => if e.status == 8 { .Some(true) } else { .None },
+    }
+}
+
+priv fn rpc(d: Door, domain: str, a: Asked) -> Answer needs { Forms, std.sys.Net } {
+    let .Some(allowed) = may_all(d, a) else { return Answer { status: 503, text: "hero_router did not say who is behind this call" } }
+    let doc = std.json.Doc.parse_bytes(a.body) catch { e => return Answer { status: 200, text: failed("null", -32700, "parse error: ${e.format()}", "{\"reason\":\"parse_error\"}") } }
+    let root = doc.root()
+    if root.is_object() { let text = one(d, domain, root, allowed); return Answer { status: if text == "" { 204 } else { 200 }, text } }
+    if !root.is_array() || root.len() == 0 { return Answer { status: 200, text: failed("null", -32600, "invalid request", "") } }
+    let out: Vec<str> = []
+    for i in 0..root.len() { if root.at(i) is .Some(q) { let text = one(d, domain, q, allowed); if text != "" { out.push(text) } } }
+    if out.is_empty() { Answer { status: 204 } } else { Answer { status: 200, text: "[${std.text.join(out, ",")}]" } }
+}
+
+/// The OpenRPC document of one domain.
+priv fn document(d: Door, domain: str) -> Answer needs { std.sys.Net } {
+    let text = rpcbin.ask_meta(d.inside, rpcbin.META_API) catch { e => return Answer { status: 503, text: e.text } }
+    let doc = std.json.Doc.parse_bytes(text) catch { _ => return Answer { status: 503 } }
+    if doc.root().get(domain) is .Some(x) { Answer { status: 200, text: x.encode() } } else { Answer { status: 404 } }
+}
+
+priv fn quoted(x: str) -> str { std.json.encode(x) }
+
+priv fn answer(d: Door, a: Asked, known: view std.sync.Mutex<Vec<json_wire.Interface>>) -> Answer needs { Forms, std.sys.Net } {
+    if a.path == "/health.json" { return Answer { status: 200, text: "{\"commit\":${quoted(d.commit)},\"service\":${quoted(d.name)},\"status\":\"ok\",\"version\":${quoted(d.version)}}" } }
+    if a.path == "/heroservice.json" { return Answer { status: 200, text: "{\"commit\":${quoted(d.commit)},\"description\":\"Process supervisor in Blood: services, jobs, runs, logs and SSH keys.\",\"name\":${quoted(d.name)},\"protocol\":[\"openrpc\"],\"socket\":\"rpc\",\"title\":${quoted(d.name)},\"version\":${quoted(d.version)}}" } }
+    learn(d, known) catch { e => return Answer { status: 503, text: e.text } }
+    if a.path == "/api/domains.json" { return Answer { status: 200, text: "{\"domains\":[${std.text.join(["{\"description\":\"$x domain\",\"name\":\"$x\",\"purpose\":\"$x operations\"}" for x in Forms.domains()], ",")}]}" } }
+    let parts = a.path.split("/")
+    if parts.len() != 4 || parts[1] != "api" || !Forms.domains().contains(parts[2]) { return Answer { status: 404 } }
+    if parts[3] == "openrpc.json" { return document(d, parts[2]) }
+    if parts[3] != "rpc" { return Answer { status: 404 } }
+    if a.method != "POST" { return Answer { status: 405, allow: true } }
+    rpc(d, parts[2], a)
+}
+
+/// One request, and the connection is over: so nobody holds a place without asking.
+priv fn turn(d: Door, fd: std.os.Fd, known: view std.sync.Mutex<Vec<json_wire.Interface>>) needs { Forms, std.sys.Net, std.tasks.Tasks } {
+    try {
+        let got = with_timeout(std.time.millis(TALK_MS)) { receive(fd)? }
+        let out = match got { .Ok(a) => answer(d, a, known), .Err(status) => Answer { status } }
+        with_timeout(std.time.millis(TALK_MS)) { std.sys.Net.send(fd, std.bytes.of_str(out.wire()))? }
+        // A caller that is still sending would lose the answer when we close first.
+        std.sys.Net.shutdown_write(fd)?
+    } catch { _ => return }
+}
+
+priv fn work(d: Door, turns: std.sync.Channel<i32>, known: view std.sync.Mutex<Vec<json_wire.Interface>>) needs { Forms, std.sys.Net, std.tasks.Tasks } {
+    while true {
+        let raw = turns.recv() catch { _ => return }
+        let fd = std.os.from_raw(raw)
+        turn(d, fd, known)
+        std.sys.Net.close_quiet(move fd)
+    }
+}
+
+priv fn accept(listener: std.os.Fd, turns: std.sync.Channel<i32>) needs { std.sys.Net, std.sys.Poll, std.tasks.Tasks } fails { std.sys.IoError } {
+    let p = std.sys.Poll.open()?
+    defer { std.sys.Poll.close(mut p) ?? () }
+    std.sys.Poll.register(mut p, listener.borrow().raw_fd(), std.sys.Token { raw: 1 }, std.sys.Interest.of(.Readable))?
+    let events: Vec<std.sys.PollEvent> = Vec.with_capacity(8)
+    while !std.tasks.scope_cancelled() {
+        let _ = std.sys.Poll.wait(mut p, mut events, .Some(500000000))?
+        for _ in events {
+            let fd = std.sys.Net.accept(listener) catch { _ => continue }
+            if turns.send(std.os.into_raw(move fd)) is .Err(_) { return }
+        }
+    }
+}
+
+/// Serves until its task is cancelled. Another program that answers there keeps its socket.
+pub fn keep(d: Door) needs { std.sys.Net, std.sys.Fs, std.sys.Poll, std.sys.Stdio, std.tasks.Tasks } {
+    try {
+        std.sys.Fs.make_dir_all(std.path.parent(d.path) ?? "/")?
+        if std.sys.Fs.exists(d.path)? {
+            let taken = try { std.sys.Net.close_quiet(provide { std.sys.Unix.Live } { std.sys.Unix.connect(d.path)? }); true } catch { std.sys.IoError { .. } => false }
+            if taken { std.sys.Stdio.eprintln("${d.path}: another program answers there, so we do not"); return }
+            std.sys.Fs.remove(d.path)?
+        }
+        let listener = provide { std.sys.Unix.Live } { std.sys.Unix.listen_with_mode(d.path, 1024, 0o660)? }
+        defer { std.sys.Net.close_quiet(move listener); std.sys.Fs.remove(d.path) ?? () }
+        let turns: std.sync.Channel<i32> = std.sync.Channel.unbounded()
+        let known: std.sync.Mutex<Vec<json_wire.Interface>> = std.sync.Mutex.new([])
+        let ended = try { serve(d, listener, turns, known)? }
+        for raw in std.sync.Channel.into_vec(move turns) { std.sys.Net.close_quiet(std.os.from_raw(raw)) }
+        let _ = std.sync.Mutex.into_inner(move known)
+        if ended is .Err(e) { fail e }
+    } catch { std.sys.IoError { kind, .. } => std.sys.Stdio.eprintln("${d.path}: $kind") }
+}
+
+/// A layer can only lend what came in as a param.
+priv fn serve(d: Door, listener: std.os.Fd, turns: std.sync.Channel<i32>, known: view std.sync.Mutex<Vec<json_wire.Interface>>) needs { std.sys.Net, std.sys.Poll, std.tasks.Tasks } fails { std.sys.IoError } {
+    provide { Forms.Of(known) } {
+        scope {
+            let tasks = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+            for _ in 0..WORKERS { tasks.push_linear(fork { work(d, turns, known) }) }
+            let ended = try { accept(listener, turns)? }
+            turns.close()
+            std.tasks.scope_token().cancel()
+            for t in move tasks { std.tasks.Task.join_ok(move t) }
+            if ended is .Err(e) { fail e }
+        }
+    }
+}

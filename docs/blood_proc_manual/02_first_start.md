@@ -61,6 +61,7 @@ This gives the version, the commit, the pid, the start time and the path of the 
 | What | Where |
 |---|---|
 | Socket | `~/hero/var/sockets/local/blood_proc/rpc_bin.sock` |
+| The same calls as JSON over HTTP | `rpc.sock` beside it, for older programs |
 | Services, jobs, runs, schedules, keys | `~/hero/var/blood_proc/blood_proc.sqlite` |
 | Logs | `~/hero/var/blood_proc/logs/`, a folder for each source, a file for each day |
 | Files with pids of `singleton` processes | `~/hero/var/blood_proc/proc/` |

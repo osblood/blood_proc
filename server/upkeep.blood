@@ -16,7 +16,7 @@ priv const MOST_JOBS: i64 = 2000
 /// The file is made smaller when so much of it is free.
 priv const FREE_BYTES: i64 = 67108864
 
-pub fn keep_tidy() needs { sql.Db, Places, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } {
+pub fn keep_tidy() needs { process.Volumes, sql.Db, Places, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } {
     let minutes: i64 = 0
     loop {
         std.tasks.sleep(std.time.millis(MINUTE_MS)) catch { _ => return }
@@ -31,6 +31,7 @@ pub fn keep_tidy() needs { sql.Db, Places, std.sys.Fs, std.sys.Clock, std.sys.St
                 shrink()?
             }
         } catch { rpcbin.Fault { text, .. } => say("upkeep: $text") }
+        process.give_back()
     }
 }
 

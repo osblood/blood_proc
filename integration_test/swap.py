@@ -59,6 +59,9 @@ def look(who, before):
     good(f"{who}: their output is heard", n > 0 and any(w.isdigit() and int(w) > n for w in later.split()), f"{n} {later}")
     job = sh("hero_proc job list", ok=False)
     good(f"{who}: the job runs on", "test_nap" in job and "running" in job, job)
+    # Older programs ask here, and not over hero_router.
+    web = sh("curl -s -m 10 --unix-socket ~/hero/var/sockets/local/hero_proc/rpc.sock http://x/api/jobs/rpc -H 'content-type: application/json' -d '" + json.dumps({"jsonrpc": "2.0", "id": 1, "method": "service_status_all", "params": {}}) + "'", ok=False)
+    good(f"{who}: HTTP on its own socket", '"test_one"' in web and '"running"' in web, web)
 
 
 def main():

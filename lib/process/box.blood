@@ -14,6 +14,7 @@ pub shareable extern service Volumes {
     fn getrlimit(what: i32, mut out: Limit) -> i32 = "getrlimit"
     fn setrlimit(what: i32, limit: Limit) -> i32 = "setrlimit"
     fn mallopt(what: i32, value: i32) -> i32 = "mallopt"
+    fn malloc_trim(keep: u64) -> i32 = "malloc_trim"
 }
 
 /// M_ARENA_MAX of glibc.
@@ -22,6 +23,10 @@ priv const ARENAS: i32 = -8
 /// Few heaps for all threads together. glibc gives each thread one of its own, and none ever gives back what it once held:
 /// after a busy minute that was twice the memory, at the same speed. Call it before there are threads.
 pub fn share_heaps(most: i32) needs { Volumes } { let _ = Volumes.mallopt(ARENAS, most) }
+
+/// Gives the pages of the heaps that are free back to the machine. glibc does so by itself only at the very end of a heap, so
+/// one small block that lives on holds all below it.
+pub fn give_back() needs { Volumes } { let _ = Volumes.malloc_trim(0) }
 
 priv const OPEN_FILES: i32 = 7
 

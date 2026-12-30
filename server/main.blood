@@ -119,7 +119,9 @@ priv fn with_keeper(server: rpcbin.Server, bus: rpcbin.Bus, watch: std.sys.Signa
             let tidy = fork { proc.jobs.keep_tidy() }
             let sender = fork { proc.jobs.send_copies(copies, begin.copies_to) }
             let health = fork { proc.jobs.watch_services(over) }
+            let web = fork { proc.door.keep(door_of(server)) }
             let code = serve_calls(server, bus, watch)
+            std.tasks.Task.cancel(move web)
             // Nothing starts any more, and then what runs is stopped or handed on.
             proc.jobs.Keeper.drain(true)
             std.tasks.Task.cancel(move health)
@@ -135,6 +137,10 @@ priv fn with_keeper(server: rpcbin.Server, bus: rpcbin.Bus, watch: std.sys.Signa
         let handed = std.tasks.Task.join_ok(move keeper)
         Left { code, how, handed }
     }
+}
+
+priv fn door_of(s: rpcbin.Server) -> proc.door.Door {
+    proc.door.Door { path: s.path.replace("/rpc_bin.sock", "/rpc.sock"), inside: s.path.clone(), name: s.r#service.clone(), title: CONTRACT, version: s.version.clone(), commit: rpcbin.hex(s.commit), router: s.router.clone() }
 }
 
 priv fn serve_calls(server: rpcbin.Server, bus: rpcbin.Bus, watch: std.sys.SignalWatcher) -> u8

@@ -20,3 +20,4 @@ __pycache__/
 !/lib/tty/
 !/lib/ssh/
 !/lib/words/
+!/lib/json_wire/

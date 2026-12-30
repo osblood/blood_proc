@@ -1,0 +1,13 @@
+namespace proc.door
+
+test "a head is read, whatever the case of its names" {
+    let .Some(a) = read_head("POST /api/jobs/rpc?x=1 HTTP/1.1\r\nHost: x\r\nX-Hero-Flow:  f:1 \r\nContent-Length: 2") else { assert false; return }
+    assert a.method == "POST" && a.path == "/api/jobs/rpc" && a.header("x-hero-flow") == "f:1" && a.header("content-length") == "2" && a.header("nothing") == ""
+    for bad in ["", "GET /", "GET / FTP/1.0", "GET / HTTP/1.1\r\nno colon"] { assert read_head(bad) is .None }
+}
+
+test "an answer says how long it is, and that it is the last" {
+    assert Answer { status: 200, text: "[1]" }.wire() == "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: 3\r\nconnection: close\r\n\r\n[1]"
+    assert Answer { status: 204 }.wire() == "HTTP/1.1 204 No Content\r\nconnection: close\r\n\r\n"
+    assert Answer { status: 405, allow: true }.wire().contains("allow: POST\r\n")
+}

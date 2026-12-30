@@ -6,3 +6,4 @@ health_probe
 tty
 ssh
 words
+json_wire
