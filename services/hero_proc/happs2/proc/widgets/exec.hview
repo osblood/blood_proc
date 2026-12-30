@@ -1,0 +1,340 @@
+# What hero_proc runs, as a form: one process of a service, one job, one job
+# of a run, or the job of a schedule. It is the same record everywhere (an
+# ExecSpec), so there is one form for it.
+#
+# `exec_form` makes the form of a stored record, `exec_spec` gives the record
+# back: the stored one with what was changed laid over it. So a field that is
+# not shown is never lost, also one that a later hero_proc adds. Only what
+# hero_proc refuses off this machine (one of a name at a time, health checks,
+# what it ends first) goes when a job moves to another one.
+
+use hero_proc.jobs
+use hero_proc.ssh
+use hero_router.remoting
+
+# ---- a form of a record, and back ----
+
+fn lines_of(m: {}) -> string = m.transformList(k, v, k + "=" + v).join("\n")
+fn pair_lines(t: string) -> [string] = t.split("\n").map(l, l.trim()).filter(l, l != "" && !l.startsWith("#"))
+fn pairs_of(t: string) -> {} = pair_lines(t).filter(l, l.contains("=")).transformMapEntry(i, l, {l.substring(0, l.indexOf("=")).trim(): l.substring(l.indexOf("=") + 1)})
+fn bad_pairs(t: string) -> bool = pair_lines(t).exists(l, !l.matches("^[A-Za-z_][A-Za-z0-9_]*="))
+fn some_pairs(t: string) = size(pair_lines(t)) == 0 ? null : pairs_of(t)
+
+fn blank_exec(name: string, process: bool) -> {} = {name=name, script="", interpreter="bash", dir="", env={}, timeout_ms=0, depends_on=[], tags=[], description="", stop_signal="SIGTERM", stop_timeout_ms=10000, health_checks=[], log_level_max=5, tty=false, is_process=process, singleton=false}
+
+# A health check is one line: what is asked, where, and how patient we are.
+fn check_form(c: {}) -> {} = {raw=c, \
+    kind=(c.?http_url.orValue("") != "" ? "http" : c.?openrpc_socket.orValue("") != "" ? "rpc_socket" : c.?openrpc_http_url.orValue("") != "" ? "rpc_http" : "tcp"), \
+    at=(c.?http_url.orValue("") != "" ? c.http_url : c.?openrpc_socket.orValue("") != "" ? c.openrpc_socket : c.?openrpc_http_url.orValue("") != "" ? c.openrpc_http_url : c.?tcp_port.orValue(0) > 0 ? string(c.tcp_port) : ""), \
+    status=c.?expect_status.orValue(0), every=c.?health_check_policy.?interval_ms.orValue(10000), within=c.?health_check_policy.?timeout_ms.orValue(5000), \
+    tries=c.?health_check_policy.?retries.orValue(3), grace=c.?health_check_policy.?start_period_ms.orValue(0)}
+fn check_spec(f: {}) -> {} = f.raw.merge({tcp_port=(f.kind == "tcp" ? int(f.at.trim()) : 0), http_url=(f.kind == "http" ? f.at.trim() : ""), openrpc_socket=(f.kind == "rpc_socket" ? f.at.trim() : ""), openrpc_http_url=(f.kind == "rpc_http" ? f.at.trim() : ""), \
+    expect_status=f.status, health_check_policy={interval_ms=f.every, timeout_ms=f.within, retries=f.tries, start_period_ms=f.grace}})
+fn check_error(f: {}) -> string = f.at.trim() == "" ? "A health check needs a place to ask" : f.kind == "tcp" && !f.at.trim().matches("^[0-9]{1,5}$") ? "A TCP health check needs a port number" : f.kind == "http" && !f.at.trim().startsWith("http") ? "An HTTP health check needs a whole address: http://…" : ""
+
+fn exec_form(x: {}, id: int) -> {} = {id=id, raw=x, name=x.?name.orValue(""), description=x.?description.orValue(""), tags=x.?tags.orValue([]), \
+    does=(x.?ssh_copy.orValue(null) != null ? "copy" : x.?ssh_tunnel.orValue(null) != null ? "tunnel" : "script"), \
+    interpreter=string(x.?interpreter.orValue("bash")), script=x.?script.orValue(""), dir=x.?dir.orValue(""), \
+    env=lines_of(x.?env.orValue({})), env_defaults=lines_of(x.?env_defaults.orValue({})), \
+    timeout_ms=x.?timeout_ms.orValue(0), tty=x.?tty.orValue(false), is_process=x.?is_process.orValue(false), singleton=x.?singleton.orValue(false), \
+    stop_signal=x.?stop_signal.orValue("SIGTERM"), stop_timeout_ms=x.?stop_timeout_ms.orValue(10000), \
+    retry=x.?retry_policy.orValue(null) != null, attempts=x.?retry_policy.?max_attempts.orValue(3), delay_ms=x.?retry_policy.?delay_ms.orValue(1000), backoff=x.?retry_policy.?backoff.orValue(true), max_delay_ms=x.?retry_policy.?max_delay_ms.orValue(300000), stable_ms=x.?retry_policy.?stability_period_ms.orValue(30000), begin_ms=x.?retry_policy.?start_timeout_ms.orValue(30000), \
+    checks=x.?health_checks.orValue([]).map(c, check_form(c)), \
+    evict=x.?kill_other.?process_filters.orValue([]), evict_ports=x.?kill_other.?port.orValue([]).map(p, string(p)), evict_sockets=x.?kill_other.?socket.orValue([]), \
+    target=string(x.?target.?kind.orValue("local")), host=x.?target.?host.orValue(""), user=x.?target.?user.orValue(""), port=x.?target.?port.orValue(22), ssh_key=x.?target.?ssh_key.orValue(""), node=x.?target.?node.orValue(""), \
+    after=x.?depends_on.orValue([]).filter(d, string(d.dep_type) != "requires").map(d, d.job), needs=x.?depends_on.orValue([]).filter(d, string(d.dep_type) == "requires").map(d, d.job), \
+    persona=x.?ai.?persona.orValue(""), aiconfig=x.?ai.?aiconfig.orValue(""), ai_mode=string(x.?ai.?mode.orValue("chat")), ai_approval=string(x.?ai.?approval.orValue("plan")), \
+    direction=string(x.?ssh_copy.?direction.orValue(x.?ssh_tunnel.?direction.orValue("local"))), local_path=x.?ssh_copy.?local_path.orValue(""), remote_path=x.?ssh_copy.?remote_path.orValue(""), recursive=x.?ssh_copy.?recursive.orValue(false), \
+    bind_host=x.?ssh_tunnel.?bind_host.orValue("127.0.0.1"), bind_port=x.?ssh_tunnel.?bind_port.orValue(0), dest_host=x.?ssh_tunnel.?dest_host.orValue("127.0.0.1"), dest_port=x.?ssh_tunnel.?dest_port.orValue(0), bind_socket=x.?ssh_tunnel.?bind_socket.orValue(""), dest_socket=x.?ssh_tunnel.?dest_socket.orValue(""), health_path=x.?ssh_tunnel.?health_path.orValue("")}
+
+fn or_none(s: string) = s.trim() == "" ? null : s.trim()
+fn target_of(f: {}) = f.target == "ssh" ? {kind="ssh", host=f.host.trim(), user=(f.user.trim() == "" ? "root" : f.user.trim()), port=f.port, ssh_key=or_none(f.ssh_key)} : f.target == "router" ? {kind="router", node=f.node} : null
+
+fn exec_spec(f: {}) -> {} = f.raw.merge({name=f.name.trim(), description=f.description, tags=f.tags, \
+    interpreter=f.interpreter, script=(f.does == "script" ? f.script : ""), dir=f.dir.trim(), env=pairs_of(f.env), env_defaults=some_pairs(f.env_defaults), \
+    timeout_ms=f.timeout_ms, tty=f.tty, is_process=f.is_process, singleton=(f.singleton && f.target == "local"), stop_signal=f.stop_signal, stop_timeout_ms=f.stop_timeout_ms, \
+    retry_policy=(f.retry ? f.raw.?retry_policy.orValue({}).merge({max_attempts=f.attempts, delay_ms=f.delay_ms, backoff=f.backoff, max_delay_ms=f.max_delay_ms, stability_period_ms=f.stable_ms, start_timeout_ms=f.begin_ms}) : null), \
+    health_checks=(f.target != "local" ? [] : f.checks == f.raw.?health_checks.orValue([]).map(c, check_form(c)) ? f.raw.?health_checks.orValue([]) : f.checks.map(c, check_spec(c))), \
+    kill_other=(f.target != "local" || size(f.evict) + size(f.evict_ports) + size(f.evict_sockets) == 0 ? null : {process_filters=f.evict, port=f.evict_ports.map(p, int(p)), socket=f.evict_sockets}), \
+    target=target_of(f), depends_on=f.after.map(j, {job=j, dep_type="after"}) + f.needs.map(j, {job=j, dep_type="requires"}), \
+    ai=(f.interpreter == "ai" ? {persona=or_none(f.persona), aiconfig=or_none(f.aiconfig), mode=f.ai_mode, approval=(f.ai_mode == "agent" ? f.ai_approval : null)} : null), \
+    ssh_copy=(f.does == "copy" ? {direction=(f.direction == "download" ? "download" : "upload"), local_path=f.local_path.trim(), remote_path=f.remote_path.trim(), recursive=f.recursive} : null), \
+    ssh_tunnel=(f.does == "tunnel" ? {direction=(f.direction == "remote" ? "remote" : "local"), bind_host=f.bind_host.trim(), bind_port=f.bind_port, dest_host=f.dest_host.trim(), dest_port=f.dest_port, bind_socket=or_none(f.bind_socket), dest_socket=or_none(f.dest_socket), health_path=or_none(f.health_path)} : null)})
+
+# ---- what is wrong with a form, in words ----
+
+fn tunnel_error(f: {}) -> string = f.bind_port == 0 && f.bind_socket.trim() == "" ? "The tunnel needs a port or a socket to listen on" : f.dest_port == 0 && f.dest_socket.trim() == "" ? "The tunnel needs a port or a socket to go to" : f.direction == "remote" && (f.bind_socket.trim() != "" || f.dest_socket.trim() != "") ? "A tunnel from the host to here takes ports only" : ""
+fn exec_errors(f: {}) -> {} = {name=(f.name.trim() == "" ? "Name is required" : ""), \
+    script=(f.does == "script" && f.script.trim() == "" ? "A script is required" : ""), \
+    host=(f.target == "ssh" && f.host.trim() == "" ? "Required for an SSH host" : ""), \
+    node=(f.target == "router" && f.node == "" ? "Pick the node it runs on" : ""), \
+    does=(f.does != "script" && f.target != "ssh" ? "A copy or a tunnel needs an SSH host to go to" : f.does == "copy" && (f.local_path.trim() == "" || f.remote_path.trim() == "") ? "A copy needs a path here and a path there" : f.does == "tunnel" ? tunnel_error(f) : ""), \
+    env=(bad_pairs(f.env) || bad_pairs(f.env_defaults) ? "Each line is NAME=value" : ""), \
+    checks=f.checks.map(c, check_error(c)).filter(e, e != "").first().orValue("")}
+fn error_list(e: {}) -> [string] = [e.name, e.script, e.host, e.node, e.does, e.env, e.checks].filter(t, t != "")
+
+fn exec_line(f: {}) -> string = (f.does == "copy" ? "copy " + f.local_path : f.does == "tunnel" ? "tunnel" : f.interpreter) + " · " + (f.target == "ssh" ? "on " + (f.host == "" ? "an SSH host" : f.host) : f.target == "router" ? "on node " + f.node : "this machine") + (size(f.after + f.needs) > 0 ? " · after " + (f.after + f.needs).join(", ") : "")
+
+# ---- the form ----
+
+component CheckRow()
+    bind check: {} = {}
+    event remove()
+    event change()
+    Column gap=2
+        Row gap=2 align=end wrap=true
+            Field "Ask"
+                Select ["tcp", "http", "rpc_socket", "rpc_http"] labels=["TCP port", "HTTP address", "RPC over a socket", "RPC over HTTP"] value<=>check.kind width="180px"
+                    on change: emit change()
+            Column grow=1
+                Field ({tcp="Port", http="Address", rpc_socket="Socket", rpc_http="Address"}[?check.kind].orValue("Where")) error=(check.at == "" ? "" : check_error(check))
+                    TextInput value<=>check.at placeholder={tcp="8080", http="http://127.0.0.1:8080/health", rpc_socket="/path/to/rpc.sock", rpc_http="http://127.0.0.1:8080/rpc"}[?check.kind].orValue("")
+                        on input: emit change()
+            if check.kind == "http"
+                Field "Status" hint="0: any below 500"
+                    NumberInput value<=>check.status min=0 max=599 width="100px"
+                        on change: emit change()
+            Button "Remove" size=sm tone=danger
+                on click: emit remove()
+        Row gap=3 align=end wrap=true
+            Field "Every"
+                DurationInput value<=>check.every ms=true units=["seconds", "minutes"]
+                    on change: emit change()
+            Field "Answer within"
+                DurationInput value<=>check.within ms=true units=["seconds", "minutes"]
+                    on change: emit change()
+            Field "Failed after"
+                NumberInput value<=>check.tries min=1 max=100 width="100px"
+                    on change: emit change()
+            Field "First wait"
+                DurationInput value<=>check.grace ms=true units=["seconds", "minutes"] empty="none"
+                    on change: emit change()
+
+# `kind`: "process" (of a service: it runs here, and may wait for the other
+# processes), "job", "run" (a job that may wait for the others) or "schedule".
+component ExecFields(kind: string = "job", others: [string] = [], errors: {} = {}, tried: bool = true, name_label: string = "Name")
+    bind job: {} = {}
+    event change()
+    state more: bool = false
+    state after_text: string = ""
+    state needs_text: string = ""
+    query keys = hero_proc.ssh.ssh_key_list()
+        remote
+        when job.target == "ssh"
+    query peers = hero_router.remoting.remote_view_list()
+        when job.target == "router"
+    fn picks(text: string) -> [{}] = others.filter(o, o != "" && o != job.name && o.lowerAscii().contains(text.trim().lowerAscii())).map(o, {key=o, label=o})
+    let key_names = ([""] + keys.?value.orValue([]).map(k, k.name) + [job.ssh_key]).distinct()
+    fn wrong(e: string) -> string = tried ? errors[?e].orValue("") : ""
+    Column gap=3
+        Row gap=3 wrap=true
+            if kind != "schedule"
+                Column gap=1 grow=1 width="200px"
+                    Field name_label error=wrong("name")
+                        TextInput value<=>job.name placeholder="a name"
+                            on input: emit change()
+            Column gap=1 grow=2 width="260px"
+                Field "Description"
+                    TextInput value<=>job.description placeholder="what it does"
+                        on input: emit change()
+        if kind != "process"
+            Field "Runs on"
+                Segmented ["local", "ssh", "router"] labels=["This machine", "SSH host", "Another node"] value<=>job.target
+                    on change: emit change()
+            if job.target == "ssh"
+                Row gap=3 wrap=true
+                    Column gap=1 grow=2 width="200px"
+                        Field "Host" error=wrong("host")
+                            TextInput value<=>job.host placeholder="host.example.org"
+                                on input: emit change()
+                    Column gap=1 grow=1 width="110px"
+                        Field "User"
+                            TextInput value<=>job.user placeholder="root"
+                                on input: emit change()
+                    Field "Port"
+                        NumberInput value<=>job.port min=1 max=65535 width="160px"
+                            on change: emit change()
+                    Column gap=1 grow=1 width="170px"
+                        Field "Key"
+                            Select key_names labels=key_names.map(k, k == "" ? "The default key" : k) value<=>job.ssh_key
+                                on change: emit change()
+            if job.target == "router"
+                Field "Node" error=wrong("node") hint=(peers.?value.hasValue() && size(peers.?value.orValue([])) == 0 ? "This router knows no peer yet: add one in the Router app" : "A peer of this machine's hero_router")
+                    Select peers.?value.orValue([]).map(r, r.remote.name) value<=>job.node placeholder="Choose a node…"
+                        on change: emit change()
+            if job.target == "ssh" || job.does != "script"
+                Field "Does" error=wrong("does")
+                    Segmented ["script", "copy", "tunnel"] labels=["Runs a script", "Copies files", "Holds a tunnel"] value<=>job.does
+                        on change: emit change()
+        if job.does == "copy"
+            Row gap=3 wrap=true align=end
+                Field "Direction"
+                    Select ["upload", "download"] labels=["From here to the host", "From the host to here"] value<=>job.direction width="210px"
+                        on change: emit change()
+                Column gap=1 grow=1 width="200px"
+                    Field "Path here"
+                        TextInput value<=>job.local_path placeholder="/data/file"
+                            on input: emit change()
+                Column gap=1 grow=1 width="200px"
+                    Field "Path on the host"
+                        TextInput value<=>job.remote_path placeholder="from the login directory"
+                            on input: emit change()
+                Checkbox "With all that is in the folder" value<=>job.recursive
+                    on change: emit change()
+        elif job.does == "tunnel"
+            Column gap=3
+                Field "Direction"
+                    Segmented ["local", "remote"] labels=["Listen here, go to the host", "Listen on the host, come here"] value<=>job.direction
+                        on change: emit change()
+                Row gap=3 wrap=true align=end
+                    Field "Listens on"
+                        TextInput value<=>job.bind_host placeholder="127.0.0.1" width="160px"
+                            on input: emit change()
+                    Field "Port"
+                        NumberInput value<=>job.bind_port min=0 max=65535 width="160px"
+                            on change: emit change()
+                    Field "Goes to"
+                        TextInput value<=>job.dest_host placeholder="127.0.0.1" width="160px"
+                            on input: emit change()
+                    Field "Port"
+                        NumberInput value<=>job.dest_port min=0 max=65535 width="160px"
+                            on change: emit change()
+                if job.direction == "local"
+                    Row gap=3 wrap=true
+                        Column gap=1 grow=1 width="220px"
+                            Field "Or listens on a socket" hint="Then its port is 0"
+                                TextInput value<=>job.bind_socket placeholder="/path/here.sock"
+                                    on input: emit change()
+                        Column gap=1 grow=1 width="220px"
+                            Field "Or goes to a socket" hint="Then its port is 0"
+                                TextInput value<=>job.dest_socket placeholder="/path/there.sock"
+                                    on input: emit change()
+                Field "Ask this path to see if it works" hint="An HTTP GET through the tunnel; after 3 failures it connects again"
+                    TextInput value<=>job.health_path placeholder="/health"
+                        on input: emit change()
+        else
+            Row gap=3 wrap=true
+                Field "Run by"
+                    Select ["bash", "sh", "python3", "bun", "node", "nushell", "exec", "ai"] labels=["bash", "sh", "python3", "bun", "node", "nushell", "exec (no shell)", "ai (a prompt)"] value<=>job.interpreter width="170px"
+                        on change: emit change()
+                Column gap=1 grow=1 width="220px"
+                    Field "Directory"
+                        TextInput value<=>job.dir placeholder=(job.target == "ssh" ? "the login directory" : "the default directory")
+                            on input: emit change()
+            Field (job.interpreter == "exec" ? "Command: a program and its words" : job.interpreter == "ai" ? "Prompt" : "Script") error=wrong("script")
+                CodeEditor value<=>job.script height="180px"
+                    on input: emit change()
+            if job.interpreter == "ai"
+                Row gap=3 wrap=true align=end
+                    Field "May it act?"
+                        Segmented ["chat", "agent"] labels=["Only answer", "Use tools"] value<=>job.ai_mode
+                            on change: emit change()
+                    if job.ai_mode == "agent"
+                        Field "Changes"
+                            Segmented ["plan", "yolo"] labels=["Read only", "Without asking"] value<=>job.ai_approval
+                                on change: emit change()
+                    Field "Persona"
+                        TextInput value<=>job.persona placeholder="none" width="150px"
+                            on input: emit change()
+                    Field "AI settings"
+                        TextInput value<=>job.aiconfig placeholder="the default" width="150px"
+                            on input: emit change()
+        if kind == "process" || kind == "run"
+            Row gap=3 wrap=true
+                Column gap=1 grow=1 width="220px"
+                    Field "Starts after" hint="These have ended first, well or not" error=wrong("after")
+                        SearchSelect picks(after_text) value<=>job.after text<=>after_text placeholder="Pick others…" empty="No other one here"
+                            on change: emit change()
+                Column gap=1 grow=1 width="220px"
+                    Field "Needs" hint="These have ended well first; else it does not start"
+                        SearchSelect picks(needs_text) value<=>job.needs text<=>needs_text placeholder="Pick others…" empty="No other one here"
+                            on change: emit change()
+        Field "Environment" error=wrong("env") hint="NAME=value, one per line. A secret is not typed here: a service declares it by name"
+            TextArea value<=>job.env rows=3 mono=true placeholder="LOG_LEVEL=debug"
+                on input: emit change()
+        if job.env.lowerAscii().matches("(?m)^[a-z0-9_]*(password|passwd|secret|token|api_key|apikey|private_key)[a-z0-9_]*=.+")
+            Alert "This looks like a password or a key. Everybody who may read hero_proc can read it here: keep it as a secret, and let the service declare its name." tone=warning
+        Row gap=4 wrap=true align=end
+            Field "Longest time"
+                DurationInput value<=>job.timeout_ms ms=true units=["seconds", "minutes", "hours"] empty="no limit"
+                    on change: emit change()
+            if kind != "schedule"
+                Switch "Keeps running" value<=>job.is_process
+                    on change: emit change()
+            Switch "Has a terminal" value<=>job.tty
+                on change: emit change()
+        El tag="button" class="btn" label="More settings"
+            on click: set more = !more
+            El ((more ? "▾ " : "▸ ") + "More: tries, health checks, stopping, tags" + (job.retry || size(job.checks) > 0 || job.singleton || size(job.evict + job.evict_ports + job.evict_sockets) > 0 ? " (in use)" : "")) tag="span"
+        if more || wrong("checks") != ""
+            Column gap=4
+                Field "Tags"
+                    TagInput value<=>job.tags placeholder="Add a tag"
+                        on change: emit change()
+                Column gap=2
+                    Switch "Try again when it fails" value<=>job.retry
+                        on change: emit change()
+                    if job.retry
+                        Row gap=3 wrap=true align=end
+                            Field "Tries at most"
+                                NumberInput value<=>job.attempts min=1 max=100000 width="120px"
+                                    on change: emit change()
+                            Field "Waits"
+                                DurationInput value<=>job.delay_ms ms=true units=["seconds", "minutes"]
+                                    on change: emit change()
+                            Checkbox "Twice as long each time" value<=>job.backoff
+                                on change: emit change()
+                            if job.backoff
+                                Field "At most"
+                                    DurationInput value<=>job.max_delay_ms ms=true units=["seconds", "minutes", "hours"]
+                                        on change: emit change()
+                            Field "Is well after"
+                                DurationInput value<=>job.stable_ms ms=true units=["seconds", "minutes"]
+                                    on change: emit change()
+                            Field "Has to start within"
+                                DurationInput value<=>job.begin_ms ms=true units=["seconds", "minutes"]
+                                    on change: emit change()
+                if job.target == "local"
+                    Column gap=2
+                        Row gap=2 align=center
+                            Text ("Health checks (" + string(size(job.checks)) + ")") weight=bold
+                            Spacer
+                            Button "Add a check" size=sm
+                                on click
+                                    set job = job.merge({checks=job.checks + [check_form({tcp_port=0, http_url="", expect_status=0, openrpc_socket="", openrpc_http_url=""})]})
+                                    emit change()
+                        if wrong("checks") != ""
+                            Text wrong("checks") tone=danger
+                        for i, c in job.checks key i max 20
+                            CheckRow check<=>job.checks[i]
+                                on change: emit change()
+                                on remove
+                                    set job = job.merge({checks=job.checks.transformList(j, x, j != i, x)})
+                                    emit change()
+                        if size(job.checks) == 0
+                            Note "None: it is well as long as its process runs"
+                Row gap=3 wrap=true align=end
+                    Field "Stop with"
+                        Select (["SIGTERM", "SIGINT", "SIGQUIT", "SIGHUP", "SIGKILL"] + [job.stop_signal]).distinct() value<=>job.stop_signal width="130px"
+                            on change: emit change()
+                    Field "Killed after"
+                        DurationInput value<=>job.stop_timeout_ms ms=true units=["seconds", "minutes"]
+                            on change: emit change()
+                    if job.target == "local"
+                        Checkbox "Only one of this name at a time" value<=>job.singleton
+                            on change: emit change()
+                if job.target == "local"
+                    Field "Ends these first" hint="What is in the way when it starts: names of processes (* is anything), ports, sockets"
+                        Row gap=3 wrap=true
+                            Column grow=1 width="180px"
+                                TagInput value<=>job.evict placeholder="a process: my_app*"
+                                    on change: emit change()
+                            Column grow=1 width="140px"
+                                TagInput value<=>job.evict_ports placeholder="a port: 8080"
+                                    on change: emit change()
+                            Column grow=1 width="180px"
+                                TagInput value<=>job.evict_sockets placeholder="a socket: /path"
+                                    on change: emit change()
+                Field "Defaults of the environment" hint="NAME=value; a stored secret of the same name goes before it"
+                    TextArea value<=>job.env_defaults rows=2 mono=true placeholder="PORT=8080"
+                        on input: emit change()

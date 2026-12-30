@@ -1,0 +1,16 @@
+namespace proc.logs
+
+test "an entry is a line and back" {
+    let e = LogEntry { src: "web.API", tags: ["a"], epoch: rpcbin.Time { secs: 9 }, level: .Info, error: true, content: "x", job_sid: proc.jobs.sid_of(7) }
+    let l = line_of(e)?
+    assert l.src == "web.api.7" && l.tags == ["a", "error:1", "job:7"] && l.level == 1
+    let b = entry_of(l)
+    assert b.src == "api" && b.tags == ["a"] && b.error && b.job_sid == proc.jobs.sid_of(7)
+    let long = line_of(LogEntry { src: "a.b.c.d.e", epoch: rpcbin.Time { secs: 1 }, level: .Critical })?
+    assert long.src == "a.b.c_d_e" && entry_of(long).error
+}
+
+test "who hears a line" {
+    assert proc.jobs.topics_for(3, .Some("web_api")) == ["lines", "lines/job/3", "lines/service/web", "lines/service/web_api"]
+    assert proc.jobs.topics_for(0, .None) == ["lines"]
+}

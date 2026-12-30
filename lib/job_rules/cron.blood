@@ -1,0 +1,133 @@
+/// A cron line as hero_proc reads it: 5 fields (minute, hour, day, month, weekday), 6 with seconds before them, 7 with
+/// a year after them. Everything is UTC. A day must fit both the day of the month and the weekday.
+/// In a line of 5 fields the weekdays are those of crontab, 0 and 7 are Sunday; in the others Sunday is 1.
+namespace job_rules
+
+pub struct BadCron { pub why: str }
+
+/// For each field which numbers fit.
+pub struct Cron { priv seconds: Vec<bool>, priv minutes: Vec<bool>, priv hours: Vec<bool>, priv days: Vec<bool>, priv months: Vec<bool>, priv weekdays: Vec<bool>, priv years: Vec<bool> }
+
+priv const MONTHS: Vec<str> = ["january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december"]
+priv const WEEKDAYS: Vec<str> = ["sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"]
+priv const FIRST_YEAR: u64 = 1970
+priv const LAST_YEAR: u64 = 2100
+
+priv fn number(word: str, names: Vec<str>, what: str) -> u64 fails { BadCron } {
+    let low = std.text.lower(word)
+    for i in 0..names.len() { if low.len() >= 3 && (low == names[i] || low == names[i][0..3]) { return i + 1 } }
+    std.num.parse_u64(word) catch { _ => fail BadCron { why: "'$word' is no $what" } }
+}
+
+/// One field: `*`, `5`, `1-5`, `*/10`, `3/10`, and a list of those.
+priv fn field(text: str, low: u64, high: u64, names: Vec<str>, what: str, crontab: bool) -> Vec<bool> fails { BadCron } {
+    let fits: Vec<bool> = [false for _ in 0..high + 1]
+    for part in std.text.split(text, ",") {
+        let base = part.clone()
+        let step: u64 = 1
+        let stepped = false
+        if (try part.find("/")) is .Ok(at) {
+            base = part[0..at].clone()
+            step = std.num.parse_u64(part[at + 1..part.len()]) catch { _ => 0 }
+            if step == 0 { fail BadCron { why: "the step in '$part' ($what) must be a number above 0" } }
+            stepped = true
+        }
+        // In crontab the week is 0 to 6, and 7 is Sunday once more.
+        let (first, last) = if crontab { (0u64, 7u64) } else { (low, high) }
+        let from = first
+        let upto = if crontab { 6 } else { last }
+        if base != "*" && base != "?" {
+            if (try base.find("-")) is .Ok(at) {
+                from = number(base[0..at].clone(), names, what)?
+                upto = number(base[at + 1..base.len()].clone(), names, what)?
+                if crontab { from = as_crontab(base[0..at].clone(), from); upto = as_crontab(base[at + 1..base.len()].clone(), upto) }
+            } else {
+                from = number(base, names, what)?
+                if crontab { from = as_crontab(base, from) }
+                if !stepped { upto = from }
+            }
+        }
+        if from < first || upto > last || from > upto { fail BadCron { why: "'$part' is out of range: $what goes from $first to $last" } }
+        let n = from
+        while n <= upto { fits[if crontab { n % 7 + 1 } else { n }] = true; n += step }
+    }
+    fits
+}
+
+/// `number` counts names from 1; crontab counts the days of the week from 0.
+priv fn as_crontab(word: str, n: u64) -> u64 {
+    let plain: Option<u64> = try std.num.parse_u64(word)
+    if plain is .Some(_) { n } else { n - 1 }
+}
+
+pub fn Cron.of(line: str) -> Cron fails { BadCron } {
+    let f: Vec<str> = [w.clone() for w in std.text.split(std.text.replace(line, "\t", " "), " ") if w != ""]
+    if f.len() < 5 || f.len() > 7 {
+        fail BadCron { why: "a cron line has 5 fields (minute hour day month weekday), or 6/7 with seconds and year; this one has ${f.len()}" }
+    }
+    let crontab = f.len() == 5
+    let none: Vec<str> = []
+    let at: u64 = if crontab { 0 } else { 1 }
+    Cron {
+        seconds: field(if crontab { "0" } else { f[0].clone() }, 0, 59, none, "second", false)?,
+        minutes: field(f[at], 0, 59, none, "minute", false)?,
+        hours: field(f[at + 1], 0, 23, none, "hour", false)?,
+        days: field(f[at + 2], 1, 31, none, "day of the month", false)?,
+        months: field(f[at + 3], 1, 12, MONTHS, "month", false)?,
+        weekdays: field(f[at + 4], 1, 7, WEEKDAYS, "weekday", crontab)?,
+        years: field(if f.len() == 7 { f[6].clone() } else { "*" }, FIRST_YEAR, LAST_YEAR, none, "year", false)?,
+    }
+}
+
+/// The first moment after `from` and not after `upto`. Both are seconds since 1970, and not before it.
+pub fn Cron.next(c: Cron, from: i64, upto: i64) -> Option<i64> {
+    let t = from + 1
+    while t <= upto {
+        let day = t / 86400
+        let in_day = (t - day * 86400).to_u64()
+        let d = std.time.civil_from_days(day)
+        let year = d.year.to_u64()
+        if year > LAST_YEAR { break }
+        // 1970-01-01 was a Thursday, the fifth day.
+        let weekday = ((day + 4) % 7 + 1).to_u64()
+        if !c.years[year] || !c.months[d.month.to_u64()] || !c.days[d.day.to_u64()] || !c.weekdays[weekday] { t = (day + 1) * 86400; continue }
+        if !c.hours[in_day / 3600] { t = day * 86400 + ((in_day / 3600 + 1) * 3600).to_i64(); continue }
+        if !c.minutes[in_day / 60 % 60] { t = day * 86400 + ((in_day / 60 + 1) * 60).to_i64(); continue }
+        if c.seconds[in_day % 60] { return .Some(t) }
+        t += 1
+    }
+    .None
+}
+
+pub fn Cron.is_due(c: Cron, from: i64, upto: i64) -> bool { c.next(from, upto) is .Some(_) }
+
+/// The next `most` moments after `from`.
+pub fn Cron.coming(c: Cron, from: i64, most: u64) -> Vec<i64> {
+    let out: Vec<i64> = []
+    let at = from
+    while out.len() < most {
+        let .Some(t) = c.next(at, 4133980800) else { break }
+        out.push(t)
+        at = t
+    }
+    out
+}
+
+/// The line with 7 fields, as hero_proc shows it: a weekday of crontab has become 1 to 7.
+pub fn full_line(line: str) -> str {
+    let f: Vec<str> = [w.clone() for w in std.text.split(std.text.replace(line, "\t", " "), " ") if w != ""]
+    if f.len() == 6 { return "$line *" }
+    if f.len() != 5 { return line.clone() }
+    let day = f[4].clone()
+    if day != "*" && day != "?" {
+        let words: Vec<str> = []
+        let numbers: Vec<str> = []
+        for part in std.text.split(day, ",") { if std.text.lower(part) == std.text.upper(part) { numbers.push(part.clone()) } else { words.push(part.clone()) } }
+        let none: Vec<str> = []
+        let fits: Vec<bool> = if numbers.is_empty() { [] } else { field(std.text.join(numbers, ","), 1, 7, none, "weekday", true) catch { _ => return "0 ${std.text.join(f, " ")} *" } }
+        let all = ["$i" for i in 0..fits.len() if fits[i]]
+        for w in words { all.push(w.clone()) }
+        day = std.text.join(all, ",")
+    }
+    "0 ${f[0]} ${f[1]} ${f[2]} ${f[3]} $day *"
+}

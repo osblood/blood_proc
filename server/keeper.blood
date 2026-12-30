@@ -1,0 +1,106 @@
+/// The keeper: one task that has all running processes. It starts what waits, takes in what they print, and writes down
+/// how they end. The calls of the API never touch a process that runs, but to send it a signal: they change the row,
+/// and wake the keeper.
+namespace proc.jobs
+
+/// What happens when the server ends. `Stop`: all jobs are stopped, each with its own signal. `Kill`: at once. `Again`: the
+/// same as `Stop`, and then this program starts anew. `Upgrade`: the program that is installed now takes our place, and all
+/// processes run on.
+@derive(Copy, std.Eq)
+pub enum Leave { Stop, Kill, Again, Upgrade }
+
+/// What the keeper and the calls both know.
+pub struct Shared {
+    priv draining: bool,
+    /// Why we killed a process: its end is a failure then, whatever its exit code says.
+    priv reasons: Map<i32, str>,
+    /// Processes that a call is stopping: their end waits until all of the group is gone.
+    priv stopping: Map<i32, bool>,
+    priv flows: FlowNumbers,
+    priv leave: Leave,
+    priv links: Map<i64, proc.trip.Link>,
+    priv gate: proc.notices.Gate,
+}
+
+pub fn Shared.new() -> Shared { Shared { draining: false, reasons: Map.new(), stopping: Map.new(), flows: FlowNumbers { next: 0, until: 0 }, leave: .Stop, links: Map.new(), gate: proc.notices.Gate.new() } }
+
+/// Work beside the keeper: it can wait, and the keeper cannot.
+pub enum Errand {
+    /// Says goodbye to who follows the lines of a job, when it is over.
+    Farewell { id: i64 },
+    /// The same for a terminal that is over already.
+    TtyOver { id: i64 },
+    /// Ends a terminal that nobody looks at any more.
+    HangUp { id: i64 },
+    /// A job that needs something before its process.
+    Start { id: i64 },
+    /// The health checks of a job that runs.
+    Watch { id: i64, pid: i32 },
+    /// A notice for the admins.
+    Tell { notice: proc.notices.Notice },
+    /// A service that another one wants, or that was just saved.
+    Service { name: str },
+}
+
+/// A start that took its time, and what came of it. `.None`: it failed, and that is in the row.
+pub struct Begun { pub id: i64, pub kept: Option<Fresh> }
+
+pub shareable service Keeper {
+    /// A row changed: look at once.
+    fn wake()
+    /// We kill this process, for this reason.
+    fn mark(pid: i32, reason: str)
+    /// The reason, once.
+    fn reason(pid: i32) -> Option<str>
+    fn stopping(pid: i32, on: bool)
+    fn is_stopping(pid: i32) -> bool
+    /// While it drains nothing starts, and nothing is tried again.
+    fn drain(on: bool)
+    fn is_draining() -> bool
+    fn leave(how: Leave)
+    fn leaving() -> Leave
+    /// A start that has to wait for something is done beside the keeper.
+    fn start_apart(id: i64)
+    fn watch(id: i64, pid: i32)
+    /// Starts a service, when it does not run by then. Nobody waits for it.
+    fn start_later(name: str)
+    /// From now on the admins are told what happens.
+    fn tell_admins()
+    /// Something for the admins, when they are to be told. Not while we drain: all stops on purpose then.
+    fn tell(n: proc.notices.Notice, now: i64)
+    /// Any other work beside the keeper.
+    fn later(e: Errand)
+    /// Lines of jobs, for hero_logger too.
+    fn copy(lines: Vec<log_files.Line>)
+    fn begun(b: Begun)
+    fn next_begun() -> Option<Begun>
+    fn flow_number() -> str
+    /// The open tunnels, by job.
+    fn links(f: (mut Map<i64, proc.trip.Link>) -> ())
+}
+
+pub layer Keeper.On(shared: std.sync.Mutex<Shared>, apart: std.sync.Channel<Errand>, ready: std.sync.Channel<Begun>, copies: std.sync.Channel<str>, bell: process.Bell): Keeper needs { Places, std.sys.Fs, std.os.Libc } {
+    fn flow_number() -> str { let folder = "${Places.var()}/flows"; shared.with { mut s => s.flows.take(folder) } }
+    fn wake() { bell.ring() }
+    fn mark(pid: i32, reason: str) { shared.with { mut s => let _ = s.reasons.insert(pid, reason.clone()) } }
+    fn reason(pid: i32) -> Option<str> { shared.with { mut s => s.reasons.remove(pid) } }
+    fn links(f: (mut Map<i64, proc.trip.Link>) -> ()) { shared.with { mut s => f(mut s.links) } }
+    fn stopping(pid: i32, on: bool) {
+        shared.with { mut s => if on { let _ = s.stopping.insert(pid, true) } else { let _ = s.stopping.remove(pid) } }
+        bell.ring()
+    }
+    fn is_stopping(pid: i32) -> bool { shared.with { mut s => s.stopping.contains(pid) } }
+    fn drain(on: bool) { shared.with { mut s => s.draining = on }; bell.ring() }
+    fn is_draining() -> bool { shared.with { mut s => s.draining } }
+    fn leave(how: Leave) { shared.with { mut s => s.leave = how } }
+    fn leaving() -> Leave { shared.with { mut s => s.leave } }
+    fn start_apart(id: i64) { let _ = apart.try_send(.Start { id }) }
+    fn watch(id: i64, pid: i32) { let _ = apart.try_send(.Watch { id, pid }) }
+    fn tell_admins() { shared.with { mut s => s.gate.open() } }
+    fn tell(n: proc.notices.Notice, now: i64) { let goes = shared.with { mut s => !s.draining && s.gate.admits(n, now) }; if goes { let _ = apart.try_send(.Tell { notice: n.clone() }) } }
+    fn later(e: Errand) { let _ = apart.try_send(e.clone()) }
+    fn start_later(name: str) { let _ = apart.try_send(.Service { name: name.clone() }) }
+    fn copy(lines: Vec<log_files.Line>) { if !copies.is_closed() { let text = copies_of(lines); if text != "" { let _ = copies.try_send(text) } } }
+    fn begun(b: Begun) { let _ = ready.try_send(b.clone()); bell.ring() }
+    fn next_begun() -> Option<Begun> { if ready.try_recv() is .Ok(b) { .Some(b) } else { .None } }
+}

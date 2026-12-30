@@ -1,0 +1,72 @@
+namespace words
+
+priv fn some_program() -> Program {
+    Program {
+        name: "tool",
+        groups: [Group { path: "job", line: "Jobs", also: "j" }, Group { path: "ssh", line: "Far away" }, Group { path: "ssh key", line: "Keys" }],
+        commands: [
+            Command { path: "job list", also: "ls", line: "List jobs", tag: true, places: [Place { name: "SERVICE", must: false }], marks: [Mark { long: "sort", value: "SORT", among: ["name", "cpu"], usual: "name" }] },
+            Command { path: "job logs", line: "Its lines", places: [Place { name: "JOB", unless: "name" }], marks: [Mark { long: "name", value: "NAME" }, Mark { long: "tail", short: "n", value: "TAIL", most: .Some(1000) }, Mark { long: "follow", short: "f" }, Mark { long: "yes", short: "y" }] },
+            Command { path: "ssh exec", line: "Run", places: [Place { name: "HOST" }, Place { name: "SCRIPT", rest: true }], marks: [Mark { long: "env", short: "e", value: "KEY=VALUE", many: true }, Mark { long: "user", value: "USER", needs: "env" }] },
+            Command { path: "ssh key list", line: "List keys" },
+            Command { path: "ssh open", line: "Open", marks: [Mark { short: "L", value: "SPEC", unless: "R", not_with: ["R"] }, Mark { short: "R", value: "SPEC" }, Mark { long: "after", value: "A", commas: true, many: true }] },
+        ],
+        marks: [Mark { long: "format", value: "FORMAT", among: ["text", "json"], usual: "text" }],
+    }
+}
+
+priv fn typed(line: str) -> Vec<str> { std.text.split_whitespace(line) }
+priv fn refused(line: str) -> str { try { let _ = some_program().read(typed(line))?; "" } catch { Halt.Wrong { text } => std.text.split(text, "\n\n")[0].clone(), Halt.Asked { text } => "help: $text" } }
+
+test "values, usual values, and options anywhere" {
+    let g = some_program().read(typed("--format json j ls web --sort=cpu"))?
+    assert g.command.path == "job list"
+    assert g.one("SERVICE") == "web"
+    assert g.one("sort") == "cpu"
+    assert g.one("format") == "json"
+    let g = some_program().read(typed("job logs -n5 -fy 12"))?
+    assert g.number("tail") == Option.Some(5)
+    assert g.has("follow") && g.has("yes")
+    assert g.one("JOB") == "12"
+    assert g.one("format") == "text"
+    assert !g.has("name")
+}
+
+test "what takes the rest has it all" {
+    let g = some_program().read(typed("ssh exec -e A=1 -e B=2 h ls -la --format"))?
+    assert g.all("env") == ["A=1", "B=2"]
+    assert g.all("SCRIPT") == ["ls", "-la", "--format"]
+    assert g.one("HOST") == "h"
+    let g = some_program().read(typed("ssh open -L 1:a:2 --after a,b --after c"))?
+    assert g.all("after") == ["a", "b", "c"]
+}
+
+test "mistakes are named" {
+    assert refused("job logs") == "error: the following required arguments were not provided:\n  <JOB>"
+    assert refused("job logs 1 --name x") == "error: the argument '<JOB>' cannot be used with '--name <NAME>'"
+    assert refused("job logs 1 -n x") == "error: invalid value 'x' for '--tail <TAIL>': it is no whole number"
+    assert refused("job logs 1 -n 1001") == "error: invalid value '1001' for '--tail <TAIL>': 1001 is not in 0..=1000"
+    assert refused("job list --sort x") == "error: invalid value 'x' for '--sort <SORT>'\n  [possible values: name, cpu]"
+    assert refused("job list a b") == "error: unexpected argument 'b' found"
+    assert refused("job list --no") == "error: unexpected argument '--no' found"
+    assert refused("job lost") == "error: unrecognized subcommand 'lost'"
+    assert refused("ssh open") == "error: the following required arguments were not provided:\n  -L <SPEC>"
+    assert refused("ssh open -L 1 -R 2") == "error: the argument '-L <SPEC>' cannot be used with '-R <SPEC>'"
+    assert refused("ssh exec --user u h x") == "error: the following required arguments were not provided:\n  --env <KEY=VALUE>"
+    assert refused("job logs --name") == "error: a value is required for '--name <NAME>' but none was supplied"
+}
+
+test "help is asked for in three ways" {
+    let list = refused("job list --help")
+    assert list.starts_with("help: List jobs\n\nUsage: tool job list [OPTIONS] [SERVICE]\n")
+    assert refused("help job list") == list
+    assert refused("job help list") == list
+    assert refused("ssh --help").contains("  key ")
+}
+
+test "a completion has each command" {
+    let p = some_program()
+    for s in [Shell.Bash, Shell.Zsh, Shell.Fish, Shell.PowerShell] { let t = p.completion(s); assert t.contains("ssh key list"); assert t.contains("--sort") }
+    assert shell_of("ZSH") is .Some(.Zsh)
+    assert shell_of("tcsh") is .None
+}

@@ -1,0 +1,9 @@
+namespace proc.jobs
+
+test "a run follows its jobs" {
+    assert next_status(.Pending, [], true) == .Some(.Starting) && next_status(.Pending, [], false) == .Some(.WaitingDeps) && next_status(.WaitingDeps, [], false) is .None
+    assert next_status(.Starting, [], true) is .None && next_status(.Starting, [.Pending, .Running], true) == .Some(.Running) && next_status(.Running, [.Succeeded, .Running], true) is .None
+    assert next_status(.Running, [.Succeeded, .Succeeded], true) == .Some(.Succeeded)
+    assert next_status(.Running, [.Succeeded, .Failed, .Pending], true) is .None && next_status(.Running, [.Succeeded, .Failed, .Cancelled], true) == .Some(.Failed)
+    assert next_status(.Failed, [.Succeeded], true) is .None
+}

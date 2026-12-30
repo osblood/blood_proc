@@ -1,0 +1,166 @@
+/// What the calls of the domain `logs` do.
+namespace proc.logs
+
+/// So many, when a caller does not say.
+priv const MOST: u64 = 1000
+/// For our own lines the first part of a source is this; a caller does not see it.
+priv const BAD: str = "error:1"
+
+priv fn number(s: str) -> Option<u64> { .Some(std.num.parse_u64(s) catch { _ => return .None }) }
+
+priv fn level_of(n: u8) -> LogLevel { match n { 0 => .Debug, 1 => .Info, 2 => .Notice, 3 => .Warning, 4 => .Critical, _ => .Error } }
+priv fn rank(l: LogLevel) -> u8 { match l { .Debug => 0, .Info => 1, .Notice => 2, .Warning => 3, .Critical => 4, .Error => 5 } }
+
+/// A line as a caller sees it: `core.web.7` is source `web` of job 7.
+pub fn entry_of(l: log_files.Line) -> LogEntry {
+    let parts = l.src.split(".")
+    let job: u64 = 0
+    if parts.len() > 1 && number(parts[parts.len() - 1]) is .Some(n) { job = n; parts.truncate(parts.len() - 1) }
+    let tags: Vec<str> = []
+    for t in l.tags {
+        if t == BAD { continue }
+        if t.starts_with("job:") && number(t[4..t.len()]) is .Some(n) { if job == 0 { job = n }; continue }
+        tags.push(t.clone())
+    }
+    let src: Vec<str> = []
+    for i in 1..parts.len() { src.push(parts[i].clone()) }
+    LogEntry { src: std.text.join(src, "."), tags, epoch: rpcbin.Time { secs: l.at }, level: level_of(l.level), loglevel: .Some(l.level), error: log_files.is_bad(l), content: l.text.clone(), job_sid: if job == 0 { "" } else { proc.jobs.sid_of(job.to_i64()) } }
+}
+
+/// The line that is kept of an entry. More parts than three are one.
+priv fn line_of(e: LogEntry) -> log_files.Line fails { rpcbin.Fault } {
+    let job = if e.job_sid == "" { 0i64 } else { proc.jobs.job_id(e.job_sid)? }
+    let parts: Vec<str> = []
+    for p in e.src.split(".") { let f = log_files.name_fix(p); if f != "" { parts.push(f) } }
+    if job > 0 { parts.push("$job") }
+    while parts.len() > 3 { let last = parts.pop() ?? ""; let n = parts.len() - 1; parts[n] = "${parts[n]}_$last" }
+    let tags = e.tags.clone()
+    if e.error { tags.push(BAD.clone()) }
+    if job > 0 { tags.push("job:$job") }
+    log_files.Line { src: std.text.join(parts, "."), at: std.num.max(e.epoch.secs, 0), level: rank(e.level), tags, text: e.content.clone() }
+}
+
+/// The jobs of a service and of its parts `<name>_*`.
+priv fn jobs_of(name: str) -> Vec<proc.jobs.JobRow> needs { sql.Db } fails { rpcbin.Fault } {
+    let part = "${name}_"
+    [j.clone() for j in proc.jobs.jobs_wanted(proc.jobs.Wanted { owner: .Some(.Service) })? if proc.jobs.service_of(j) is .Some(s) && (s == name || s.starts_with(part))]
+}
+
+priv fn jobs_with(sids: Vec<str>) -> Vec<proc.jobs.JobRow> needs { sql.Db } fails { rpcbin.Fault } {
+    let out: Vec<proc.jobs.JobRow> = []
+    for s in sids { if proc.jobs.job_row(proc.jobs.job_id(s)?)? is .Some(j) { out.push(j.clone()) } }
+    out
+}
+
+/// The jobs that a filter names; none when it names no job. A service goes before a list of jobs.
+priv fn jobs_in(f: LogFilter) -> Option<Vec<proc.jobs.JobRow>> needs { sql.Db } fails { rpcbin.Fault } {
+    let sids = f.job_sids.clone() ?? []
+    if f.r#service is .Some(name) && name != "" { return .Some(jobs_of(name)?) }
+    if sids.is_empty() { .None } else { .Some(jobs_with(sids)?) }
+}
+
+pub fn found(f: LogFilter, limit: u64, offset: u64) -> Vec<log_files.Line> needs { sql.Db, proc.jobs.Places, std.sys.Fs } fails { rpcbin.Fault } {
+    let root = proc.jobs.logs_folder()
+    let q = log_files.Query {
+        prefix: log_files.prefix_of(f.src ?? ""),
+        from: if f.epoch_from is .Some(t) { t.secs } else { 0 }, upto: if f.epoch_to is .Some(t) { t.secs } else { 4294967295 },
+        tags: f.tags.clone() ?? [], errors: f.error_only ?? false, has: (f.contains ?? "").trim().lower(),
+        level_from: if f.level_min is .Some(l) { rank(l) } else { f.loglevel_min ?? 0 }, level_upto: if f.level_max is .Some(l) { rank(l) } else { f.loglevel_max ?? 255 },
+        limit, offset,
+    }
+    let jobs = jobs_in(f)?
+    let .Some(all) = jobs else { return log_files.find(root, q) }
+    let want = offset + limit
+    let lines: Vec<log_files.Line> = []
+    for j in all { lines.append_move(log_files.find(root, log_files.Query { prefix: log_files.job_src(j.action, j.id), from: std.num.max(q.from, j.log_floor), attempt_from: if j.log_floor > 0 { j.log_floor_attempt.to_u64() } else { 0 }, limit: want, offset: 0, ..q.clone() })) }
+    // The newest second first, whichever job it is of.
+    lines.sort_by_key(|l| 0 - l.at)
+    let out: Vec<log_files.Line> = []
+    for i in offset..std.num.min(want, lines.len()) { out.push(lines[i].clone()) }
+    out
+}
+
+/// What was asked for: 0 is all that one question can have.
+priv fn asked(f: LogFilter) -> Vec<log_files.Line> needs { sql.Db, proc.jobs.Places, std.sys.Fs } fails { rpcbin.Fault } {
+    let limit = (f.limit ?? MOST.to_u32()).to_u64()
+    found(f, if limit == 0 { log_files.MOST_ROWS } else { std.num.min(limit, log_files.MOST_ROWS) }, (f.offset ?? 0).to_u64())?
+}
+
+pub fn entries(f: LogFilter) -> Vec<LogEntry> needs { sql.Db, proc.jobs.Places, std.sys.Fs } fails { rpcbin.Fault } { [entry_of(l) for l in asked(f)?] }
+
+pub fn texts(f: LogFilter, oldest_first: bool) -> Vec<str> needs { sql.Db, proc.jobs.Places, std.sys.Fs } fails { rpcbin.Fault } {
+    let all = asked(f)?
+    if oldest_first { all.sort_by_key(|l| l.at) }
+    [l.text.clone() for l in all]
+}
+
+pub fn count(f: LogFilter) -> u64 needs { sql.Db, proc.jobs.Places, std.sys.Fs } fails { rpcbin.Fault } {
+    let n: u64 = 0
+    while true {
+        let part = found(f, log_files.MOST_ROWS, n)?.len()
+        n += part
+        if part < log_files.MOST_ROWS { break }
+    }
+    n
+}
+
+/// Writes entries, and tells who follows them.
+pub fn insert(all: Vec<LogEntry>) needs { sql.Db, proc.jobs.Keeper, proc.jobs.Places, proc.jobs.Audience, rpcbin.Live, std.sys.Fs } fails { rpcbin.Fault } {
+    let lines = [line_of(e)? for e in all]
+    log_files.append(proc.jobs.logs_folder(), lines) catch { e => fail proc.jobs.broke("the log: ${e.kind}") }
+    proc.jobs.Keeper.copy(lines)
+    for i in 0..all.len() {
+        let id = if all[i].job_sid == "" { 0i64 } else { proc.jobs.job_id(all[i].job_sid)? }
+        let of: Option<str> = .None
+        if id > 0 && proc.jobs.job_row(id)? is .Some(j) { of = proc.jobs.service_of(j) }
+        proc.jobs.publish_lines([lines[i].clone()], id, of)
+    }
+}
+
+/// One step below `prefix`: `core` has `core.web`.
+pub fn below(prefix: str) -> Vec<str> needs { proc.jobs.Places, std.sys.Fs } {
+    let depth = if prefix == "" { 0u64 } else { prefix.split(".").len() }
+    let out: Vec<str> = []
+    for s in log_files.sources(proc.jobs.logs_folder(), prefix) {
+        let parts = s.split(".")
+        if parts.len() <= depth { continue }
+        parts.truncate(depth + 1)
+        let name = std.text.join(parts, ".")
+        if !out.contains(name) { out.push(name) }
+    }
+    out.sort()
+    out
+}
+
+priv fn cannot_narrow(f: LogFilter) -> Vec<str> {
+    let out: Vec<str> = []
+    if f.epoch_from is .Some(_) { out.push("epoch_from") }
+    if f.level_min is .Some(_) || f.loglevel_min is .Some(_) { out.push("level_min") }
+    if f.level_max is .Some(_) || f.loglevel_max is .Some(_) { out.push("level_max") }
+    if f.tags is .Some(t) && !t.is_empty() { out.push("tags") }
+    if f.error_only ?? false { out.push("error_only") }
+    if (f.contains ?? "").trim() != "" { out.push("contains") }
+    if (f.offset ?? 0) > 0 { out.push("offset") }
+    out
+}
+
+/// Whole sources go, and of them only the days up to `epoch_to` when that is given.
+pub fn delete(f: LogFilter) -> u32 needs { sql.Db, proc.jobs.Places, std.sys.Fs } fails { rpcbin.Fault } {
+    let cannot = cannot_narrow(f)
+    if !cannot.is_empty() { fail store.refused("log_delete cannot narrow by ${std.text.join(cannot, ", ")}: it deletes whole sources (src, service, job_sids), optionally only up to epoch_to; leave ${if cannot.len() == 1 { "it" } else { "them" }} out") }
+    let root = proc.jobs.logs_folder()
+    let upto: Option<i64> = if f.epoch_to is .Some(t) { .Some(t.secs) } else { .None }
+    let src = log_files.prefix_of(f.src ?? "")
+    let jobs = jobs_in(f)?
+    let .Some(all) = jobs else {
+        if src == "" && upto is .None { fail store.refused("log_delete requires at least one of src, service, job_sids or epoch_to") }
+        return log_files.drop_files(root, src, false, upto).to_u32()
+    }
+    let gone: u64 = 0
+    let sids = f.job_sids.clone() ?? []
+    for j in all {
+        let of = log_files.job_src(j.action, j.id)
+        if (sids.is_empty() || sids.contains(proc.jobs.sid_of(j.id))) && log_files.is_under(of, src) { gone += log_files.drop_files(root, of, true, upto) }
+    }
+    gone.to_u32()
+}

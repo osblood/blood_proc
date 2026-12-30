@@ -1,0 +1,162 @@
+/// `ssh ...`: keys, hosts, and work on other machines.
+namespace proc.cli
+
+/// Where a command goes, and as whom.
+priv struct Login { priv host: str, priv user: Option<str>, priv port: Option<u16>, priv key: Option<str> }
+
+/// A `user@` in the host wins over `--user`.
+priv fn login_of(g: words.Got) -> Login fails { Trouble } {
+    let h = host_of(g.one("HOST"))?
+    Login { host: h.host.clone(), user: if h.user is .Some(u) { .Some(u.clone()) } else { g.maybe("user") }, port: port_in(g), key: g.maybe("key") }
+}
+
+priv fn port_in(g: words.Got) -> Option<u16> { if g.number("port") is .Some(p) { .Some(p.to_u16()) } else { .None } }
+
+fn ssh_command(g: words.Got, tool: str) needs { proc.ssh.SshApi, proc.jobs.JobsApi, Term, Reach, std.sys.Env, std.sys.Fs, std.sys.FsSys, std.sys.Stdio, std.sys.Clock, std.sys.Net, std.tasks.Tasks } fails { Trouble } {
+    match g.command.path {
+        "ssh hosts" => hosts()?,
+        "ssh forget" => {
+            // A key belongs to a host, whoever logs in there.
+            let typed = std.text.trim(g.one("HOST"))
+            let host = if (try typed.rfind("@")) is .Ok(i) { typed[i + 1..typed.len()].clone() } else { typed.clone() }
+            let gone = proc.ssh.SshApi.ssh_known_host_delete(host) catch { f => fail because("Failed to forget host '$host'", f) }
+            if !gone { fail bad("'$host' is not a known host") }
+            Term.say("Forgot host key of '$host' (the next connection records it again)")
+        },
+        "ssh test" => try_login(login_of(g)?)?,
+        "ssh exec" => exec(g, login_of(g)?, tool)?,
+        "ssh copy" => copy(g, tool)?,
+        "ssh tunnel open" => open_tunnel(g, login_of(g)?, tool)?,
+        "ssh tunnel list" => tunnels(tool)?,
+        "ssh tunnel close" => {
+            let sid = g.one("SID")
+            let closed = proc.ssh.SshApi.ssh_tunnel_close(sid) catch { f => fail because("Failed to close tunnel '$sid'", f) }
+            if !closed { fail bad("'$sid' is not an open tunnel") }
+            Term.say("Closed tunnel '$sid'")
+        },
+        _ => key_command(g, g.one("NAME"), tool)?,
+    }
+}
+
+priv fn key_command(g: words.Got, name: str, tool: str) needs { proc.ssh.SshApi, Term, std.sys.Env, std.sys.Fs } fails { Trouble } {
+    let first: Option<bool> = if g.has("default") { .Some(true) } else { .None }
+    match last_word(g) {
+        "list" => keys(tool)?,
+        "get" => { let k = proc.ssh.SshApi.ssh_key_get(name) catch { f => fail because("Failed to get SSH key '$name'", f) }; if Term.json() { say_json(k) } else { show_key(k) } },
+        "generate" => {
+            let k = proc.ssh.SshApi.ssh_key_generate(proc.ssh.SshKeyGenerateArgs { name: name.clone(), comment: g.maybe("comment"), r#default: first }) catch { f => fail because("Failed to generate SSH key '$name'", f) }
+            Term.say("Generated SSH key '${k.name}'\n")
+            show_key(k)
+        },
+        "import" => {
+            let file = g.one("file")
+            let private = std.text.from_utf8_lossy(std.sys.Fs.read(file) catch { e => fail bad("Failed to read $file: ${e.kind}") })
+            let passphrase: Option<str> = .None
+            if g.maybe("passphrase-env") is .Some(var) {
+                let .Some(p) = std.sys.Env.var(var) else { fail bad("--passphrase-env $var: environment variable is not set") }
+                passphrase = .Some(p)
+            }
+            let k = proc.ssh.SshApi.ssh_key_import(proc.ssh.SshKeyImportArgs { name: name.clone(), private_key: private, passphrase, comment: g.maybe("comment"), r#default: first }) catch { f => fail because("Failed to import SSH key '$name'", f) }
+            Term.say("Imported SSH key '${k.name}'\n")
+            show_key(k)
+        },
+        "default" => { let _ = proc.ssh.SshApi.ssh_key_set_default(name) catch { f => fail because("Failed to make '$name' the default SSH key", f) }; Term.say("SSH key '$name' is now the default") },
+        _ => {
+            let gone = proc.ssh.SshApi.ssh_key_delete(name) catch { f => fail because("Failed to delete SSH key '$name'", f) }
+            if !gone { fail bad("no SSH key named '$name'") }
+            Term.say("SSH key '$name' deleted")
+        },
+    }
+}
+
+priv fn keys(tool: str) needs { proc.ssh.SshApi, Term } fails { Trouble } {
+    let all = proc.ssh.SshApi.ssh_key_list() catch { f => fail because("Failed to list SSH keys", f) }
+    if Term.json() { say_json(all); return }
+    if all.is_empty() { Term.say("No SSH keys. Create one with: $tool ssh key generate <name>"); return }
+    Term.say("  ${cells([("NAME", 20), ("TYPE", 12), ("FINGERPRINT", 52), ("COMMENT", 0)])}")
+    Term.say(rule(100))
+    for k in all { Term.say("${if k.is_default { "*" } else { " " }} ${cells([(k.name.clone(), 20), (k.key_type.clone(), 12), (k.fingerprint.clone(), 52), (k.comment.clone(), 0)])}") }
+    Term.say("\n* = default key (used when a job names none)")
+}
+
+/// The public line stands alone, so that you can copy it.
+priv fn show_key(k: proc.ssh.SshKey) needs { Term } {
+    Term.say("Name:        ${k.name}")
+    Term.say("Type:        ${k.key_type}")
+    Term.say("Fingerprint: ${k.fingerprint}")
+    Term.say("Comment:     ${k.comment}")
+    Term.say("Default:     ${if k.is_default { "yes" } else { "no" }}\n")
+    Term.say("Public key (add to ~/.ssh/authorized_keys on the target host):\n")
+    Term.say("${k.public_key}\n")
+}
+
+priv fn hosts() needs { proc.ssh.SshApi, Term } fails { Trouble } {
+    let all = proc.ssh.SshApi.ssh_known_host_list() catch { f => fail because("Failed to list known hosts", f) }
+    if Term.json() { say_json(all); return }
+    if all.is_empty() { Term.say("No known hosts (a host key is recorded on first connection)"); return }
+    Term.say(cells([("HOST", 32), ("KEY TYPE", 20), ("FINGERPRINT", 0)]))
+    Term.say(rule(100))
+    for h in all { Term.say(cells([(h.host.clone(), 32), (h.key_type.clone(), 20), (h.fingerprint.clone(), 0)])) }
+}
+
+priv fn try_login(l: Login) needs { proc.ssh.SshApi, Term } fails { Trouble } {
+    let r = proc.ssh.SshApi.ssh_test(proc.ssh.SshTestArgs { host: l.host.clone(), port: l.port, user: l.user.clone(), ssh_key: l.key.clone() }) catch { f => fail because("SSH test of '${l.host}' failed to run", f) }
+    if r.host_fingerprint != "" { Term.say("Host key:  ${r.host_fingerprint}${if r.new_host { " (new — recorded on first contact)" } else { "" }}") }
+    Term.say("Elapsed:   ${r.elapsed_ms} ms")
+    if !r.ok { fail bad("SSH test of '${l.host}' failed: ${r.error}") }
+    Term.say("OK: connected to '${l.host}', authenticated and ran `true`")
+}
+
+/// The sid of a job that began. With `--follow` also its lines, and trouble when it did not succeed.
+priv fn began(what: str, sid: str, follow: bool, tool: str) needs { proc.jobs.JobsApi, Term, Reach, std.sys.Stdio, std.sys.Clock, std.sys.Net, std.tasks.Tasks } fails { Trouble } {
+    Term.say(sid)
+    if !follow { note("$what; follow with: $tool job logs $sid -f"); return }
+    follow_all(Whose.Job { sid: sid.clone(), lines: 100 }, tool)?
+    let info = proc.jobs.JobsApi.job_info(sid) catch { f => fail because("Failed to get job $sid", f) }
+    let j = info.job.clone()
+    let status = store.word(j.status)
+    if status != "succeeded" { fail bad("job $sid ended $status${if j.error == "" { "" } else { ": ${j.error}" }}") }
+}
+
+priv fn exec(g: words.Got, l: Login, tool: str) needs { proc.ssh.SshApi, proc.jobs.JobsApi, Term, Reach, std.sys.Stdio, std.sys.Clock, std.sys.Net, std.tasks.Tasks } fails { Trouble } {
+    let script = std.text.join(g.all("SCRIPT"), " ")
+    if std.text.trim(script) == "" { fail bad("script cannot be empty") }
+    let env = env_of(g.all("env"))?
+    let sid = proc.ssh.SshApi.ssh_exec(proc.ssh.SshExecArgs {
+        host: l.host.clone(), port: l.port, user: l.user.clone(), ssh_key: l.key.clone(), script,
+        name: g.maybe("name"), interpreter: g.maybe("interpreter"), dir: g.maybe("dir"), env: if env.is_empty() { .None } else { .Some(env.clone()) },
+        tty: if g.has("tty") { .Some(true) } else { .None }, timeout_ms: g.number("timeout-ms"),
+    }) catch { f => fail because("Failed to start ssh exec on '${l.host}'", f) }
+    began("Started ssh exec on '${l.host}'", sid, g.has("follow"), tool)?
+}
+
+priv fn copy(g: words.Got, tool: str) needs { proc.ssh.SshApi, proc.jobs.JobsApi, Term, Reach, std.sys.FsSys, std.sys.Stdio, std.sys.Clock, std.sys.Net, std.tasks.Tasks } fails { Trouble } {
+    let c = copying(g.one("SRC"), g.one("DST"))?
+    let here = whole_path(c.here, std.sys.cwd() catch { e => fail bad("Failed to read the current directory: ${e.kind}") })
+    let (host, there) = (c.far.host.clone(), c.far.path.clone())
+    let sid = proc.ssh.SshApi.ssh_copy(proc.ssh.SshCopyArgs {
+        host: host.clone(), port: port_in(g), user: if c.far.user is .Some(u) { .Some(u.clone()) } else { g.maybe("user") }, ssh_key: g.maybe("key"), name: g.maybe("name"),
+        mode: if c.upload { .Upload } else { .Download }, local_path: here.clone(), remote_path: there.clone(), recursive: if g.has("recursive") { .Some(true) } else { .None },
+    }) catch { f => fail because("Failed to start ssh copy with '$host'", f) }
+    began(if c.upload { "Uploading $here to $host:$there" } else { "Downloading $host:$there to $here" }, sid, g.has("follow"), tool)?
+}
+
+priv fn open_tunnel(g: words.Got, l: Login, tool: str) needs { proc.ssh.SshApi, Term, std.sys.Stdio } fails { Trouble } {
+    let name = g.one("NAME")
+    let f = forward_of(g.maybe("L") ?? g.one("R"))?
+    let sid = proc.ssh.SshApi.ssh_tunnel_open(proc.ssh.SshTunnelArgs {
+        host: l.host.clone(), port: l.port, user: l.user.clone(), ssh_key: l.key.clone(), name: name.clone(), mode: if g.has("L") { .Local } else { .Remote },
+        bind_host: f.bind_host.clone(), bind_port: f.bind_port, dest_host: .Some(f.dest_host.clone()), dest_port: f.dest_port,
+    }) catch { f => fail because("Failed to open tunnel '$name' via '${l.host}'", f) }
+    Term.say(sid)
+    note("Tunnel '$name' opening via '${l.host}'; see $tool ssh tunnel list, close with $tool ssh tunnel close $name")
+}
+
+priv fn tunnels(tool: str) needs { proc.ssh.SshApi, Term } fails { Trouble } {
+    let all = proc.ssh.SshApi.ssh_tunnel_list() catch { f => fail because("Failed to list tunnels", f) }
+    if Term.json() { say_json(all); return }
+    if all.is_empty() { Term.say("No open tunnels. Open one with: $tool ssh tunnel open <name> <host> -L bind_port:dest_host:dest_port"); return }
+    Term.say(cells([("NAME", 20), ("MODE", 7), ("BIND", 22), ("DEST", 22), ("TARGET", 28), ("STATUS", 10), ("JOB", 0)]))
+    Term.say(rule(120))
+    for t in all { Term.say(cells([(t.name.clone(), 20), (store.word(t.mode), 7), (t.bind.clone(), 22), (t.dest.clone(), 22), (t.target.clone(), 28), (t.status.clone(), 10), (t.job_sid.clone(), 0)])) }
+}

@@ -1,0 +1,119 @@
+/// What a command prints, and where: `--format`, `--output` and `--quiet` are here, and nowhere else.
+namespace proc.cli
+
+/// What a person reads after `Error: `.
+pub struct Trouble { pub text: str }
+
+pub service Term {
+    fn say(line: str)
+    fn json() -> bool
+}
+
+/// `to`: 1 is the terminal, another number a file that is open, and -1 nothing at all.
+pub layer Term.To(to: i32, as_json: bool): Term needs { std.sys.Stdio, std.os.Libc } {
+    fn say(line: str) {
+        let text = "$line\n"
+        if to == 1 { std.sys.Stdio.write_out(std.bytes.of_str(text)) ?? () } else if to >= 0 { put(to, text) }
+    }
+    fn json() -> bool { as_json }
+}
+
+priv fn put(to: i32, text: str) needs { std.os.Libc } {
+    let bytes = std.bytes.of_str(text)
+    let at: u64 = 0
+    while at < bytes.len() { let n = std.os.Libc.write(to, bytes[at..bytes.len()]) catch { _ => return }; if n <= 0 { return }; at += n.to_u64() }
+}
+
+/// On stderr: it is there with `--quiet` and `--output` too.
+fn note(line: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln(line) }
+
+fn bad(text: str) -> Trouble { Trouble { text: text.clone() } }
+
+/// What the service said against it, after `what` was tried. `what` may be empty.
+fn because(what: str, f: rpcbin.Fault) -> Trouble { Trouble { text: "${if what == "" { "" } else { "$what: " }}RPC error ${f.code}: ${f.text}" } }
+
+fn say_json<T: std.Json>(x: T) needs { Term } { Term.say(std.json.encode_pretty(tidy(value_of(x)))) }
+
+/// Names in order, and nothing for a field without a value: what scripts that read our JSON are used to.
+fn tidy(x: std.json.Value) -> std.json.Value {
+    if x is .List { items } {
+        let out = std.buf.new<std.json.Value>()
+        for i in 0..items.len() { out.push(tidy(items[i])) }
+        return std.json.Value.List { items: out }
+    }
+    let .Object { keys, values } = x else { return x.clone() }
+    let rows = [(keys[i].clone(), tidy(values[i])) for i in 0..keys.len() if !values[i].is_null()]
+    rows.sort_by_key(|r| r.0.clone())
+    let out = std.json.object()
+    for (name, v) in rows { out.push(name, v) }
+    out.finish()
+}
+
+fn width_of(s: str) -> u64 { let n: u64 = 0; for i in 0..s.len() { if s.byte(i) & 192 != 128 { n += 1 } }; n }
+fn pad(s: str, width: u64) -> str { let has = width_of(s); if has >= width { s.clone() } else { "$s${std.text.repeat(" ", width - has)}" } }
+fn pad_left(s: str, width: u64) -> str { let has = width_of(s); if has >= width { s.clone() } else { "${std.text.repeat(" ", width - has)}$s" } }
+
+/// One line of a table: each text as wide as its number says.
+fn cells(row: Vec<(str, u64)>) -> str { std.text.join([pad(x.0, x.1) for x in row], " ") }
+fn rule(n: u64) -> str { std.text.repeat("─", n) }
+
+fn number_or_dash(n: Option<u32>) -> str { if n is .Some(x) { "$x" } else { "—" } }
+
+/// `1 job`, `2 jobs`.
+fn count_of(n: u64, what: str) -> str { "$n $what${if n == 1 { "" } else { "s" }}" }
+
+fn fixed(x: f64) -> str { let s = ""; std.text.push_f64(mut s, x, 1); s }
+
+fn bytes_text(n: u64) -> str {
+    let x = n.to_f64()
+    if n == 0 { "—" } else if n >= 1073741824 { "${fixed(x / 1073741824.0)}G" } else if n >= 1048576 { "${fixed(x / 1048576.0)}M" } else if n >= 1024 { "${fixed(x / 1024.0)}K" } else { "${n}B" }
+}
+
+fn percent_text(x: f64) -> str { if x <= 0.0 { "—" } else { "${fixed(x)}%" } }
+
+fn state_sign(state: str) -> str {
+    match state {
+        "running" => "●", "starting" => "◐", "stopping" => "◑", "retrying" => "↻", "blocked" => "○", "inactive" => "○",
+        // It serves, and is not ours: neither a service that we keep running, nor a failed one.
+        "unsupervised" => "◇",
+        "success" => "✓", "exited" => "✓", "failed" => "✗", _ => "?",
+    }
+}
+
+/// Each field of an object that has a value, by name.
+fn say_fields(x: std.json.Value) needs { Term } {
+    let .Object { keys, values } = x else { return }
+    let rows = [(keys[i].clone(), values[i].clone()) for i in 0..keys.len() if !values[i].is_null()]
+    rows.sort_by_key(|r| r.0.clone())
+    for (name, v) in rows { Term.say("${pad(name, 20)} ${if v.as_str() is .Some(s) { s } else { v.encode() }}") }
+}
+
+/// `12`, `12.5`: no `.0` at the end.
+fn short_number(x: f64) -> str { let s = "$x"; if s.ends_with(".0") { s[0..s.len() - 2].clone() } else { s } }
+
+/// Asks on stderr. Only `y` and `yes` are yes.
+fn sure(question: str) -> bool needs { std.sys.Stdio } {
+    std.sys.Stdio.write_err_bytes(std.bytes.of_str("$question [y/N]: ")) ?? ()
+    let said = std.text.lower(typed_line())
+    said == "y" || said == "yes"
+}
+
+fn typed_line() -> str needs { std.sys.Stdio } {
+    let all = std.bytes.Bytes.new()
+    while true {
+        let n = std.sys.Stdio.read_in_max(mut all, 1024) catch { _ => 0 }
+        if n == 0 { break }
+        if std.text.from_utf8_lossy(all.view_of()).contains("\n") { break }
+    }
+    std.text.trim(std.text.split(std.text.from_utf8_lossy(all.view_of()), "\n")[0])
+}
+
+/// `KEY=VALUE`, each.
+fn env_of(given: Vec<str>) -> Map<str, str> fails { Trouble } {
+    let out: Map<str, str> = Map.new()
+    for x in given {
+        let i = x.find("=") catch { _ => fail bad("Invalid env format: $x (expected KEY=VALUE)") }
+        out.insert(x[0..i].clone(), x[i + 1..x.len()].clone())
+    }
+    out
+}

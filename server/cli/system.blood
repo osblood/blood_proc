@@ -1,0 +1,104 @@
+/// `system ...` and `debug ...`: the service itself.
+namespace proc.cli
+
+/// The service stops its services within 300 s; ten more for itself.
+priv const STOP_MS: i64 = 310000
+priv const KILL_MS: i64 = 5000
+
+fn system_command(g: words.Got, name: str) needs { proc.system.SystemApi, proc.jobs.JobsApi, proc.jobs.JobsRows, Term, Reach, std.sys.Net, std.sys.Stdio, std.sys.Clock } fails { Trouble } {
+    match last_word(g) {
+        "ping" => { let up = proc.system.SystemApi.ping() catch { f => fail because("", f) }; Term.say(if up { "$name daemon is running" } else { "$name daemon responded but reported not-ready" }) },
+        "health" => { let _ = proc.system.SystemApi.ping() catch { f => { note("unhealthy: ${f.text}"); fail bad("health check failed") } }; Term.say("healthy") },
+        "stats" => stats(g.one("SERVICE"))?,
+        "shutdown" => shutdown(g.has("force"), name)?,
+        "reset" => reset(g.has("force")),
+        "wipe" => {
+            let w = proc.system.SystemApi.wipe_all() catch { f => fail because("Failed to wipe", f) }
+            Term.say("System wiped\n  Processes killed: ${w.pids_killed}\n  Rows deleted: ${w.rows_deleted}")
+        },
+        "demo" => demo()?,
+        "schedules" => schedules()?,
+        "state" => { let s = proc.system.SystemApi.state() catch { f => fail because("", f) }; Term.say(s) },
+        _ => { let t = proc.system.SystemApi.process_tree(.Some(g.one("NAME"))) catch { f => fail because("", f) }; Term.say(t) },
+    }
+}
+
+@derive(std.Json, Copy) priv struct Totals { priv running: u64, priv services: u64 }
+
+priv fn stats(name: str) needs { proc.jobs.JobsApi, proc.jobs.JobsRows, Term } fails { Trouble } {
+    if !Term.json() { Term.say("System Statistics"); Term.say(rule(37)) }
+    if name != "" {
+        let s = proc.jobs.JobsApi.service_status(name) catch { f => fail because("Service not found", f) }
+        let state = store.word(s.state)
+        if Term.json() { say_json(std.json.decode<std.json.Value>("{\"service\":${std.json.encode(name)},\"state\":${std.json.encode(state)}}") ?? std.json.Value.Null); return }
+        Term.say("Service: $name\nState:   $state")
+        return
+    }
+    let names = service_names()
+    let running: u64 = 0
+    for s in proc.jobs.JobsApi.service_status_all() catch { _ => [] } { if store.word(s.state) == "running" { running += 1 } }
+    if Term.json() { say_json(Totals { running, services: names.len() }); return }
+    Term.say("Total services:   ${names.len()}\nRunning services: $running")
+}
+
+priv fn seconds_since(t: i64) -> str needs { std.sys.Clock } { fixed((proc.jobs.now_ms() - t).to_f64() / 1000.0) }
+
+/// Does somebody listen on the socket?
+priv fn is_there() -> bool needs { Reach, std.sys.Net } { (try rpcbin.info(Reach.peer().path)) is .Ok(_) }
+
+priv fn shutdown(force: bool, name: str) needs { proc.system.SystemApi, Term, Reach, std.sys.Net, std.sys.Stdio, std.sys.Clock } fails { Trouble } {
+    let begin = proc.jobs.now_ms()
+    Term.say(if force { "Requesting force shutdown (SIGKILL all)..." } else { "Requesting graceful shutdown..." })
+    let _ = proc.system.SystemApi.shutdown(if force { .Some(true) } else { .None }) catch {
+        // It can be gone before it has answered.
+        f => { if is_there() { fail because("Failed to send shutdown", f) }; Term.say("$name daemon stopped (${seconds_since(begin)}s)"); return }
+    }
+    Term.say("Shutdown accepted, waiting for all services to stop...")
+    let said = proc.jobs.now_ms()
+    while is_there() {
+        let now = proc.jobs.now_ms()
+        if now - begin > (if force { KILL_MS } else { STOP_MS }) { note("WARNING: daemon did not exit within timeout"); fail bad("shutdown timed out") }
+        if now - said >= 2000 { Term.say("  Still shutting down... (${(now - begin) / 1000}s elapsed)"); said = now }
+        std.sys.Clock.sleep(std.time.millis(200))
+    }
+    Term.say("$name daemon stopped (${seconds_since(begin)}s)")
+}
+
+priv fn reset(force: bool) needs { proc.jobs.JobsApi, proc.jobs.JobsRows, Term, std.sys.Stdio } {
+    if !force {
+        note("WARNING: This will stop all services and delete all service configs.\nType 'yes' to confirm: ")
+        if typed_line() != "yes" { Term.say("Aborted."); return }
+    }
+    Term.say("Stopping all services...")
+    let names = service_names()
+    for n in names { let r = try proc.jobs.JobsApi.service_stop(n); if r is .Err(f) { note("  Failed to stop $n: ${f.text}") } else { Term.say("  Stopped: $n") } }
+    for n in names {
+        // One that required another went with it.
+        if (proc.jobs.JobsRows.service_exists(n) catch { _ => true }) == false { Term.say("  Deleted: $n"); continue }
+        let r = try proc.jobs.JobsRows.service_delete(n)
+        if r is .Err(f) { note("  Failed to delete $n: ${f.text}") } else { Term.say("  Deleted: $n") }
+    }
+    Term.say("\nReset complete: stopped and deleted ${names.len()} services.")
+}
+
+priv fn schedules() needs { proc.jobs.JobsRows, Term } fails { Trouble } {
+    let all = proc.jobs.JobsRows.schedule_list_full() catch { f => fail because("Failed to list schedules", f) }
+    if Term.json() { say_json(all); return }
+    if all.is_empty() { Term.say("No schedules"); return }
+    Term.say(cells([("NAME", 24), ("SCHEDULE", 20), ("ENABLED", 8), ("ACTIVE", 7), ("TARGET", 24)]))
+    Term.say(std.text.repeat("-", 86))
+    for s in all {
+        let when = if s.policy.cron != "" { s.policy.cron.clone() } else if s.policy.interval_ms > 0 { "every ${s.policy.interval_ms}ms" } else { "-" }
+        Term.say(cells([(s.name.clone(), 24), (when, 20), (if s.enabled { "yes" } else { "no" }, 8), ("${s.active_jobs}", 7), (place_of(s.job.target), 24)]))
+    }
+}
+
+/// Where a job runs: `local`, `ssh:user@host:port` or `router:node`.
+fn place_of(t: Option<proc.jobs.ExecTarget>) -> str {
+    let .Some(at) = t else { return "local" }
+    match at.kind {
+        .Local => "local",
+        .Router => "router:${at.node ?? "?"}",
+        .Ssh => "ssh:${at.user ?? "root"}@${ssh.host_id(at.host ?? "?", at.port ?? 22)}",
+    }
+}

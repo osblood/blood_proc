@@ -1,0 +1,136 @@
+/// Opening a session: a job with a terminal, that starts a program word by word, without a shell between.
+namespace proc.pty
+
+/// So long a call waits for the program to start.
+priv const START_MS: i64 = 8000
+
+fn is_plain(c: u8) -> bool { (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') }
+
+fn check_name(name: str) fails { tty.Trouble } {
+    if name == "" || name.len() > 128 { fail tty.Trouble.Invalid { text: "name must be 1..=128 characters" } }
+    for i in 0..name.len() {
+        let c = name.byte(i)
+        if !(is_plain(c) || c == '-' || c == '_' || c == '.' || c == '/' || c == ':' || c == '@') { fail tty.Trouble.Invalid { text: "name '$name' may only contain letters, digits and - _ . / : @" } }
+    }
+}
+
+/// One variable of our own environment.
+fn own(key: str) -> str needs { proc.jobs.Places } { for x in proc.jobs.Places.own_env() { if x.starts_with("$key=") { return x[key.len() + 1..x.len()].clone() } }; "" }
+fn text(path: str) -> str needs { std.sys.Fs } { std.sys.Fs.read_text(path) catch { _ => "" } }
+pub fn is_dir(path: str) -> bool needs { std.sys.Fs } { (std.sys.Fs.stat(if path.ends_with("/") { path } else { "$path/" }) catch { _ => return false }).kind == std.sys.FileKind.Dir }
+
+/// The shell of who runs us, when people may log in with it.
+fn login_shell(shells: Vec<str>) -> str needs { proc.jobs.Places, std.sys.Fs } {
+    let uid = ""
+    for line in text("/proc/self/status").split("\n") { if line.starts_with("Uid:") { let f = line.split("\t"); if f.len() > 2 { uid = f[2].clone() } } }
+    for s in [own("SHELL"), proc.jobs.shell_in(text("/etc/passwd"), uid)] { if shells.contains(s) && (std.sys.Fs.exists(s) catch { _ => false }) { return s.clone() } }
+    "/bin/sh"
+}
+
+/// The path without links in it.
+fn real(path: str) -> str needs { std.sys.Fs, std.os.Libc } {
+    let fd = std.os.Libc.open(path, 0x280000, 0u32) catch { _ => return path.clone() }
+    defer std.sys.close_raw(fd)
+    std.sys.Fs.read_link("/proc/self/fd/$fd") catch { _ => path.clone() }
+}
+
+/// Forgets who started, or failed to.
+fn clean_open() needs { sql.Db, proc.jobs.Ttys } {
+    let open: Vec<i64> = []
+    proc.jobs.Ttys.hall() { mut h => open = [id for id in h.open.keys() if id > 0] }
+    for id in open {
+        let over = match proc.jobs.job_row(id) catch { _ => continue } { .Some(j) => proc.jobs.is_final(proc.jobs.status_of(j.phase)), .None => true }
+        if over { proc.jobs.Ttys.hall() { mut h => let _ = h.open.remove(id) } }
+    }
+}
+
+/// Keeps the name for us, or says why not. An operation that was done already gives its session.
+fn reserve(mut h: proc.jobs.Hall, who: str, op: str, name: str, now: i64) -> Option<str> fails { tty.Trouble } {
+    if h.gave(who, op, now) is .Some(sid) { return .Some(sid.clone()) }
+    let mine: u64 = 0
+    let all: u64 = 0
+    for id in h.all.keys() {
+        if h.all.get_view(id) is .Some(t) && t.gone is .None {
+            all += 1
+            if t.launch.owner == who { mine += 1; if t.launch.name == name { fail tty.Trouble.AlreadyExists { sid: proc.jobs.sid_of(id) } } }
+        }
+    }
+    for id in h.open.keys() {
+        if h.open.lookup(id) is .Some(o) {
+            all += 1
+            if o.0 == who { mine += 1; if o.1 == name { if id < 0 { fail tty.Trouble.Busy { text: "a session with that name is being opened" } }; fail tty.Trouble.AlreadyExists { sid: proc.jobs.sid_of(id) } } }
+        }
+    }
+    if mine >= h.limits.of_one { fail tty.Trouble.Limit { text: "at most ${h.limits.of_one} live sessions per principal" } }
+    if all >= h.limits.of_all { fail tty.Trouble.Limit { text: "at most ${h.limits.of_all} live sessions on this node" } }
+    .None
+}
+
+pub fn open(req: PtyOpen) -> PtyInfo
+    needs { sql.Db, proc.jobs.Ttys, proc.jobs.Keeper, proc.jobs.Places, proc.jobs.Router, rpcbin.Caller, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.os.Libc, std.tasks.Tasks } fails { tty.Trouble }
+{
+    let r = rights()
+    let a = asker()
+    r.need(a, "open")?
+    if req.op_id.trim() == "" { fail tty.Trouble.Invalid { text: "op_id is required" } }
+    check_name(req.name)?
+    let shells = proc.jobs.shells_in(text("/etc/shells"))
+    let argv: Vec<str> = if req.argv.is_empty() { [login_shell(shells)] } else { req.argv.clone() }
+    if argv[0].trim() == "" { fail tty.Trouble.Invalid { text: "argv must name a program" } }
+    let home = own("HOME")
+    let dir = proc.jobs.in_home((req.cwd ?? "").trim(), home)
+    if dir != "" && !is_dir(dir) { fail tty.Trouble.Invalid { text: "working directory '$dir' does not exist" } }
+    let env: Map<str, str> = Map.new()
+    if req.env is .Some(given) { for (k, v) in given.entries() { if !k.starts_with("HERO_PTY_") && k != "TERM" && k != "COLORTERM" { let _ = env.insert(k.clone(), v.clone()) } } }
+    if a.who != proc.jobs.LOCAL { r.policy.check(shells, home, argv[0], if dir == "" { "" } else { real(dir) }, env)? }
+    let tags = req.tags ?? []
+    let _ = env.insert("HERO_PTY_ARGV", std.json.encode(argv))
+    let _ = env.insert("HERO_PTY_COLS", "${proc.jobs.cols_of(req.cols ?? 80)}")
+    let _ = env.insert("HERO_PTY_ROWS", "${proc.jobs.rows_of(req.rows ?? 24)}")
+    let _ = env.insert("HERO_PTY_OWNER", a.who.clone())
+    let _ = env.insert("HERO_PTY_NAME", req.name.clone())
+    let _ = env.insert("HERO_PTY_TAGS", std.json.encode(tags))
+    if req.ring_bytes is .Some(n) && n > 0 { let _ = env.insert("HERO_PTY_RING", "$n") }
+    if req.idle_close_after_ms is .Some(n) && n > 0 { let _ = env.insert("HERO_PTY_IDLE_CLOSE_MS", "$n") }
+    let flat = ""
+    for i in 0..req.name.len() { let c = req.name.byte(i); if is_plain(c) || c == '-' || c == '_' { flat.push(req.name[i..i + 1]) } else { flat.push("_") } }
+    let all_tags: Vec<str> = ["pty"]
+    for t in tags { all_tags.push(t.clone()) }
+    let spec = proc.jobs.ExecSpec { name: "pty_$flat", script: std.text.join(argv, " "), interpreter: .Exec, dir, env, tags: all_tags, description: "pty session ${req.name} of ${a.who}", tty: true, ..proc.jobs.plain_spec() }
+
+    clean_open()
+    let now = proc.jobs.now_ms()
+    let had: Result<Option<str>, tty.Trouble> = .Ok(.None)
+    let place: i64 = 0
+    proc.jobs.Ttys.hall() { mut h =>
+        had = try reserve(mut h, a.who, req.op_id, req.name, now)
+        if had is .Ok(.None) { place = -1; while h.open.contains(place) { place -= 1 }; let _ = h.open.insert(place, (a.who.clone(), req.name.clone())) }
+    }
+    if had? is .Some(sid) { return started(sid)? }
+    let made = try proc.jobs.add_job(proc.jobs.JobRow { submitter: proc.jobs.submitter(), ..proc.jobs.row_for(spec, .None) })
+    proc.jobs.Ttys.hall() { mut h =>
+        let _ = h.open.remove(place)
+        if made is .Ok(id) { let _ = h.open.insert(id, (a.who.clone(), req.name.clone())); h.note(a.who, req.op_id, proc.jobs.sid_of(id), now) }
+    }
+    let id = match made { .Ok(n) => n, .Err(e) => fail tty.Trouble.Internal { text: "could not submit the pty job: ${e.text}" } }
+    proc.jobs.Keeper.wake()
+    started(proc.jobs.sid_of(id))?
+}
+
+fn started(sid: str) -> PtyInfo needs { sql.Db, proc.jobs.Ttys, std.sys.Clock, std.tasks.Tasks } fails { tty.Trouble } {
+    let until = proc.jobs.now_ms() + START_MS
+    while true {
+        let id = live(sid) catch {
+            e => {
+                if e is .Busy { .. } && proc.jobs.now_ms() < until { std.tasks.sleep(std.time.millis(5)) catch { _ => fail e }; continue }
+                if e is .NotFound { .. } {
+                    let row = proc.jobs.job_row(proc.jobs.job_id(sid) ?? 0) catch { _ => .None }
+                    if row is .Some(j) { fail tty.Trouble.Internal { text: "the program exited before it started (${j.phase}): ${j.error}" } }
+                }
+                fail e
+            },
+        }
+        return shown(id)?
+    }
+    fail tty.Trouble.Busy { text: "pty session '$sid' is still starting" }
+}

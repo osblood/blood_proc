@@ -1,0 +1,228 @@
+O:
+format  = "hero.intent/1"
+level   = "domain"
+module  = "hero_proc"
+domain  = "terminal"
+summary = "Named PTY shell sessions in a tree (DEPRECATED)."
+source_hash = "sha256:e04cf3f85ee7b33211d2625efc25056d7ea3e7584d7d1e41c878f35021d6b1a2"
+
+purposes = [
+  "I need a terminal session opened at the project root",
+  "list every terminal session under the work path",
+  "split my terminal into a right pane",
+  "kill the terminal session named build/logs",
+  "how do I see what a terminal session is doing right now",
+  "can I rename a terminal session without losing its output",
+  "which terminal sessions are still running",
+  "my terminal session shows no output since this morning",
+  "the terminal tree no longer shows a session I had open yesterday",
+  "the terminal pane is stuck and nothing I type appears",
+  "can I get a second terminal pane beside my current one",
+  "hand me the entire output history of a terminal session",
+  "two terminal panes at once would help me compare logs",
+  "show me an inventory of my open terminal sessions",
+  "tree of terminals under work, quick",
+  "close the terminal group build/logs and everything inside it",
+  "resize the terminal named deploy/api to 200 columns",
+  "tail the terminal session build/worker for the word done",
+  "my automation must pause until the terminal session outputs ready",
+  "the build pipeline needs a terminal session started in the checkout folder",
+]
+
+[[method]]
+name    = "terminal_list"
+summary = "Named terminal sessions, optionally under a path prefix (DEPRECATED domain)"
+purposes = [
+  "list all the terminal sessions I have open",
+  "what terminal sessions exist right now",
+  "I can't find the session I created earlier in the list",
+  "enumerate the terminal sessions that are currently running",
+  "script needs the list of sessions under work/api",
+]
+
+[[method]]
+name    = "terminal_tree"
+summary = "Sessions and groups as a depth-first flat tree with CPU and memory per node"
+purposes = [
+  "show the terminal session tree under work",
+  "how are my terminal sessions nested under each other",
+  "the tree view of sessions lost the parent grouping",
+  "I want to see the whole hierarchy of shells at once",
+  "print the session hierarchy for the deploy path",
+]
+
+[[method]]
+name    = "terminal_get"
+summary = "One session by its path name"
+purposes = [
+  "when was the terminal session build/logs created and last used",
+  "what state is the terminal session build/logs in",
+  "the session info I pulled earlier says it exited but it is running",
+  "which shell, startup command and working directory does the terminal session deploy/api use",
+  "how many viewers are attached to the terminal session build/logs",
+]
+
+[[method]]
+name    = "terminal_create"
+summary = "Open a new named PTY shell session, optionally running a command"
+purposes = [
+  "open a terminal session that runs a command and stays open",
+  "how do I open a shell session in a specific directory",
+  "choose which shell program a new terminal session uses",
+  "I want a fresh shell with zsh in the repo folder",
+  "set up a terminal session that runs a one-off migration command",
+]
+
+[[method]]
+name    = "terminal_split"
+summary = "Clone a session into a sibling beside it (right or down), same cwd by default"
+purposes = [
+  "split the session work/api into a right pane",
+  "can I open a second pane below the one I am in",
+  "the split pane opened but shares no working directory with the original",
+  "give the new pane a name when I divide a terminal session",
+  "script splits the deploy session downward and names it deploy-2",
+]
+
+[[method]]
+name    = "terminal_duplicate"
+summary = "Clone a session under a new name"
+purposes = [
+  "duplicate the terminal session work/api",
+  "how do I make an exact copy of a running session",
+  "my copy of the session came out with a different name than I expected",
+  "I want another session just like the one I have",
+  "clone the session build/logs as build/logs-copy",
+]
+
+[[method]]
+name    = "terminal_rename"
+summary = "New names"
+purposes = [
+  "rename the session work/api to work/backend",
+  "fix a typo in the terminal session name build/lgos",
+  "after renaming, the old session name still shows in my list",
+  "move the terminal session build/test under the release group",
+  "change the whole build group of terminal sessions to release",
+]
+
+[[method]]
+name    = "terminal_kill"
+summary = "Killed names"
+purposes = [
+  "kill the terminal session work/api",
+  "how do I close a whole group of sessions at once",
+  "the session is hung and will not close when I ask",
+  "shut down the entire terminal group under build/logs",
+  "wipe out a terminal session together with every process it spawned",
+]
+
+[[method]]
+name    = "terminal_signal"
+summary = "Send a signal to the session's foreground process group (or the shell)"
+purposes = [
+  "send an interrupt to the session work/api",
+  "resume a stopped process in my terminal session",
+  "the process in my session ignores Ctrl-C so I need another way",
+  "I want to pause the foreground process in a session",
+  "script sends a terminate signal to the session build/worker",
+]
+
+[[method]]
+name    = "terminal_write"
+summary = "Bytes written"
+purposes = [
+  "type a command into the session work/api",
+  "how do I send text to a running shell session",
+  "the text I sent to the session did not appear on screen",
+  "I want to feed a line into the shell and press enter",
+  "script writes a password into the session deploy/worker",
+]
+
+[[method]]
+name    = "terminal_send_keys"
+summary = "Bytes written"
+purposes = [
+  "hit the escape key inside the terminal session deploy/api",
+  "can I send arrow keys to a terminal session",
+  "my key presses never reach the session so nothing moves",
+  "I want to send a control-c key to the running shell",
+  "type the word yes and hit enter in the terminal session build/test",
+]
+
+[[method]]
+name    = "terminal_resize"
+summary = "Change columns and rows of the session"
+purposes = [
+  "resize the session work/api to 200 by 50",
+  "how do I change the terminal window size of a session",
+  "the session still thinks it is 80 columns wide after I resized",
+  "I want a wider pane for the session I am watching",
+  "script sets the session build/logs to 120 columns and 40 rows",
+]
+
+[[method]]
+name    = "terminal_screen"
+summary = "Read the currently visible screen as text"
+purposes = [
+  "show me the current screen of the session work/api",
+  "what is on the visible screen of the terminal right now",
+  "the screen I captured is blank even though the session runs",
+  "I want a snapshot of what the session is displaying",
+  "capture the current viewport of a terminal session with colors",
+]
+
+[[method]]
+name    = "terminal_scrollback"
+summary = "Read history text (bounded by max_bytes or lines)"
+purposes = [
+  "give me the tail end of a terminal session's output as clean lines",
+  "how do I get the last 500 lines from a terminal session",
+  "output history from a terminal session came back truncated",
+  "I want the raw output bytes a session has produced so far",
+  "dump the last 2000 bytes of the session build/logs",
+]
+
+[[method]]
+name    = "terminal_wait"
+summary = "Block until pattern appears on screen or in scrollback, or timeout; matched=false on timeout"
+purposes = [
+  "wait until the session work/api prints ready",
+  "pause my script until the terminal session deploy/api outputs the token",
+  "my script keeps going before the session finishes starting",
+  "I want to know when the session output contains done",
+  "CI job waits for the session build/test to print listening",
+]
+
+[[method]]
+name    = "terminal_stats"
+summary = "CPU, memory, uptime and process tree of one session"
+purposes = [
+  "which directory is the terminal session build/logs sitting in now",
+  "how many processes are running inside the terminal session build/test",
+  "the session is eating cpu and I cannot tell which process",
+  "I want the process list and uptime for one session",
+  "script checks the cpu and memory of session build/worker",
+]
+
+[[method]]
+name    = "terminal_dev_catalog"
+summary = "Installed services and deployments, for choosing what to open a dev terminal on"
+purposes = [
+  "list the dev services and deployments available",
+  "which services and repos are installed for development",
+  "the catalog came back with a warning about missing entries",
+  "I want to see all deployment groups and their services",
+  "script reads the dev catalog to find service categories",
+]
+
+[[method]]
+name    = "terminal_tail"
+summary = "SSE GET /api/terminal/events?name=<name>[&ansi=0|1][&replay=0|1]"
+purposes = [
+  "stream the live output of the session work/api",
+  "can I follow a terminal session as it prints",
+  "the live feed of my session stopped after it exited",
+  "I want output pushed to me as the session runs",
+  "script subscribes to the session build/worker output events",
+]

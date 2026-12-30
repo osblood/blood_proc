@@ -1,0 +1,5 @@
+# A box to log in to, for the tests of the domain `ssh`: user `tester` with a password, and no key of anybody.
+FROM docker.io/library/ubuntu:24.04
+RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends openssh-server python3-minimal >/dev/null && rm -rf /var/lib/apt/lists/* && mkdir -p /run/sshd \
+ && useradd -m -s /bin/bash tester && echo 'tester:test_word 1' | chpasswd && rm -f /etc/ssh/ssh_host_*
+CMD ["sh", "-c", "ssh-keygen -A >/dev/null; exec /usr/sbin/sshd -D -e -o PasswordAuthentication=yes -o UsePAM=no"]

@@ -1,0 +1,42 @@
+/// Output of a terminal as plain text, as a reader wants it.
+namespace tty
+
+/// Without colors, titles and moves of the cursor. `\r` starts the line anew, so of a progress bar only the last state is left.
+pub fn plain(bytes: [u8]) -> str {
+    let out: Vec<u8> = []
+    let line: u64 = 0
+    // 0 text, 1 after ESC, 2 in ESC [, 3 in a title or so, 4 after ESC in that, 5 after ESC and a space to a slash
+    let step: u8 = 0
+    let back = false
+    for b in bytes {
+        if step == 1 {
+            step = if b == '[' { 2 } else if b == ']' || b == 'P' || b == 'X' || b == '^' || b == '_' { 3 } else if b >= 0x20 && b <= 0x2f { 5 } else { 0 }
+            continue
+        }
+        if step == 2 { if b >= 0x40 && b <= 0x7e { step = 0 }; continue }
+        if step == 5 { if b >= 0x30 && b <= 0x7e { step = 0 }; continue }
+        if step == 3 { if b == 7 { step = 0 } else if b == 0x1b { step = 4 }; continue }
+        if step == 4 { step = if b == '\\' { 0 } else { 3 }; continue }
+        if b == 0x1b { step = 1; continue }
+        if b == '\n' { back = false; out.push(b); line = out.len(); continue }
+        if b == '\r' { back = true; continue }
+        if (b < 0x20 && b != '\t' && b != 8) || b == 0x7f { continue }
+        if back { out.truncate(line); back = false }
+        if b == 8 {
+            // The last character, all bytes of it.
+            while out.len() > line { let x = out[out.len() - 1]; out.truncate(out.len() - 1); if x & 0xc0 != 0x80 { break } }
+        } else { out.push(b) }
+    }
+    std.text.from_utf8_lossy(out)
+}
+
+pub fn last_lines(text: str, n: u64) -> str {
+    let end = if text.ends_with("\n") { text.len() - 1 } else { text.len() }
+    let left = n
+    let i = end
+    while i > 0 {
+        i -= 1
+        if text.byte(i) == '\n' { left -= 1; if left == 0 { return text[i + 1..end].clone() } }
+    }
+    text[0..end].clone()
+}

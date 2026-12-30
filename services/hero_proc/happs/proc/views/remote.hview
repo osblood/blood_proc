@@ -1,0 +1,123 @@
+# SSH, Run on a host (PROC-SSH-S03): remote work, as one job each. A script
+# runs on a host with its interpreter, directory, timeout, terminal and
+# environment (ssh_exec); files are copied up or down (ssh_copy). The host
+# is typed or picked from the hosts already known. After Run or Copy the
+# job's detail opens, its output following live.
+view remote "Run on a host"
+
+import "widgets/frame"
+import "widgets/access"
+
+use hero_proc.ssh
+
+state mode: string = "run" route
+state ex: {host: string, user: string, port: int, ssh_key: string, name: string, interpreter: string, dir: string, script: string, env: {string: string}, timeout_ms: int, tty: bool} = {host="", user="root", port=22, ssh_key="", name="ssh_exec", interpreter="bash", dir="", script="", env={}, timeout_ms=0, tty=false}
+state run_error: string = ""
+state c_direction: string = "upload"
+state c_host: string = ""
+state c_user: string = "root"
+state c_port: int = 22
+state c_key: string = ""
+state c_local: string = ""
+state c_remote: string = ""
+state c_recursive: bool = False
+state c_name: string = "ssh_copy"
+state c_tried: bool = False
+state copy_error: string = ""
+
+query keys = hero_proc.ssh.ssh_key_list()
+    remote
+query hosts = hero_proc.ssh.ssh_known_host_list()
+    remote
+query tunnels = hero_proc.ssh.ssh_tunnel_list()
+    remote
+
+let key_rows = keys.?value.orValue([])
+let key_names = key_rows.map(k, k.?name.orValue(""))
+# Hosts met before, offered for the Host field (PROC-SSH-R43).
+let recent = hosts.?value.orValue([]).map(h, h.?host.orValue("").split(":").first().orValue("")).filter(h, h != "")
+
+let fields = [{name="host", label="Host", kind="text", options=[""], required=true, hint="A name or an address"}, {name="user", label="User", kind="text", options=[""], required=false, hint=""}, {name="port", label="Port", kind="number", options=[""], required=false, hint=""}, {name="ssh_key", label="Key", kind="choice", options=[""] + key_names, required=false, hint="Empty: the default key"}, {name="name", label="Job name", kind="text", options=[""], required=false, hint=""}, {name="interpreter", label="Interpreter", kind="choice", options=["bash", "sh", "python3", "bun", "node", "nushell", "exec"], required=false, hint=""}, {name="dir", label="Remote directory", kind="text", options=[""], required=false, hint="Empty: the login directory"}, {name="script", label="Script", kind="area", options=[""], required=true, hint=""}, {name="env", label="Environment", kind="map", options=[""], required=false, hint="KEY=value, one per line"}, {name="timeout_ms", label="Timeout in milliseconds", kind="number", options=[""], required=false, hint="0: no limit"}, {name="tty", label="Allocate a terminal (tty)", kind="bool", options=[""], required=false, hint=""}]
+
+# An empty key or directory is left out: hero_proc then takes the default
+# key and the login directory.
+fn exec_args(host: string, user: string, port: int, key: string, name: string, interp: string, dir: string, script: string, env: {string: string}, timeout: int, tty: bool) -> SshExecArgs = key == "" && dir == "" ? {host=host, user=user, port=port, name=name, interpreter=interp, script=script, env=env, timeout_ms=timeout, tty=tty} : key == "" ? {host=host, user=user, port=port, name=name, interpreter=interp, dir=dir, script=script, env=env, timeout_ms=timeout, tty=tty} : dir == "" ? {host=host, user=user, port=port, ssh_key=key, name=name, interpreter=interp, script=script, env=env, timeout_ms=timeout, tty=tty} : {host=host, user=user, port=port, ssh_key=key, name=name, interpreter=interp, dir=dir, script=script, env=env, timeout_ms=timeout, tty=tty}
+fn copy_mode(d: string) -> SshCopyMode = d == "download" ? "download" : "upload"
+fn copy_args(d: string, host: string, user: string, port: int, key: string, local: string, remote: string, rec: bool, name: string) -> SshCopyArgs = key == "" ? {mode=copy_mode(d), host=host, user=user, port=port, local_path=local, remote_path=remote, recursive=rec, name=name} : {mode=copy_mode(d), host=host, user=user, port=port, ssh_key=key, local_path=local, remote_path=remote, recursive=rec, name=name}
+
+action run = call hero_proc.ssh.ssh_exec(req=exec_args(ex.host.trim(), ex.user.trim(), ex.port, ex.ssh_key, (ex.name.trim() != "" ? ex.name.trim() : "ssh_exec"), ex.interpreter, ex.dir.trim(), ex.script, ex.env, ex.timeout_ms, ex.tty))
+    remote
+    on ok
+        toast ok ("Running " + ex.name + " on " + ex.host) action "Open the job": go job(sid=result)
+        go job(sid=result)
+    on err: set run_error = "The remote run did not start: " + err.message
+
+let c_host_error = c_host.trim() == "" ? "Host is required" : ""
+let c_local_error = c_local.trim() == "" ? "Local path is required" : ""
+let c_remote_error = c_remote.trim() == "" ? "Remote path is required" : ""
+
+action copy_files = call hero_proc.ssh.ssh_copy(req=copy_args(c_direction, c_host.trim(), c_user.trim(), c_port, c_key, c_local.trim(), c_remote.trim(), c_recursive, (c_name.trim() != "" ? c_name.trim() : "ssh_copy")))
+    remote
+    on ok
+        toast ok ((c_direction == "upload" ? "Uploading to " : "Downloading from ") + c_host.trim()) action "Open the job": go job(sid=result)
+        go job(sid=result)
+    on err: set copy_error = err.message
+
+ProcFrame "remote" crumbs=[{label="SSH", to="ssh"}, {label="Run on a host", to=""}]
+    PageHead "SSH" sub="Keys and trusted hosts hero_proc uses to reach other machines"
+    SshTabs "remote" keys=size(key_rows) hosts=size(hosts.?value.orValue([])) tunnels=size(tunnels.?value.orValue([]))
+    Segmented ["run", "copy"] labels=["Run a script", "Copy files"] value<=>mode
+    if mode == "run"
+        Card title="Run a script on a host"
+            Column gap=3
+                if size(recent) > 0
+                    Row gap=1 align=center wrap=true
+                        Text "Hosts met before:" tone=mut size=12
+                        for h in recent key h max 12
+                            Chip h on=(ex.host == h)
+                                on click: set ex.host = h
+                AutoForm fields=fields value<=>ex error=run_error submit_label="Run"
+                    on submit
+                        set run_error = ""
+                        run()
+    else
+        Card title="Copy files"
+            Column gap=3
+                Field "Direction"
+                    Segmented ["upload", "download"] labels=["Upload: this machine → the host", "Download: the host → this machine"] value<=>c_direction
+                Row gap=2 wrap=true
+                    Field "Host" error=(c_tried ? c_host_error : "")
+                        TextInput value<=>c_host placeholder="build1" label="Host"
+                    Field "User"
+                        TextInput value<=>c_user label="User"
+                    Field "Port"
+                        NumberInput value<=>c_port min=1 max=65535
+                    Field "Key"
+                        Select key_names value<=>c_key placeholder="The default key"
+                if size(recent) > 0
+                    Row gap=1 align=center wrap=true
+                        Text "Hosts met before:" tone=mut size=12
+                        for h in recent key h max 12
+                            Chip h on=(c_host == h)
+                                on click: set c_host = h
+                if c_direction == "upload"
+                    Field "Local path (source, on this machine)" error=(c_tried ? c_local_error : "")
+                        TextInput value<=>c_local placeholder="/home/me/build/app.tar.gz" label="Local path"
+                    Field "Remote path (destination, on the host)" error=(c_tried ? c_remote_error : "") hint="Relative: from the login directory"
+                        TextInput value<=>c_remote placeholder="releases/app.tar.gz" label="Remote path"
+                else
+                    Field "Remote path (source, on the host)" error=(c_tried ? c_remote_error : "") hint="Relative: from the login directory"
+                        TextInput value<=>c_remote placeholder="logs/app.log" label="Remote path"
+                    Field "Local path (destination, on this machine)" error=(c_tried ? c_local_error : "")
+                        TextInput value<=>c_local placeholder="/home/me/app.log" label="Local path"
+                Checkbox "Copy directories (recursive)" value<=>c_recursive
+                Field "Job name" hint="The copy runs as one job of this name"
+                    TextInput value<=>c_name label="Job name"
+                if copy_error != ""
+                    LoadError text=copy_error title="Could not start the copy" method="hero_proc.ssh.ssh_copy"
+                Row gap=2 justify=end
+                    Button "Copy" tone=primary disabled=copy_files.running
+                        on click
+                            set c_tried = True
+                            set copy_error = ""
+                            if c_host_error == "" && c_local_error == "" && c_remote_error == "": copy_files()

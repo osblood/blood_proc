@@ -1,0 +1,72 @@
+# How it works
+
+**One task has all the processes. Everything else only changes a row, and rings a bell.**
+
+![The tasks inside the program](svg/03_inside.svg)
+
+A call that starts a job writes a row, and that is all. The keeper hears the bell, sees the row, and starts the process. When a job is over, the keeper writes how it ended. Because no other task touches a process that runs, except to send it a signal, two calls at the same moment cannot start the same thing twice.
+
+A call that writes is one transaction: all of it happens, or nothing. Calls that wait for minutes, such as a stop, write their rows in steps instead, so nobody waits for them.
+
+## The life of a service
+
+![The life of a service](svg/02_service_life.svg)
+
+When you ask for a start, first all that it `requires` is started, and waited for. Then for each of its processes:
+
+1. the secrets that it declares are asked from `hero_router`. At the start of a machine the router may be late, so it is asked again for up to a minute. A secret that is not set stops the start, and the error names it;
+2. what `kill_other` names is ended. Container programs that hold a port, such as `podman` and `dockerd`, are left alone;
+3. old sockets on which nobody answers are removed;
+4. the process starts, in a group of its own.
+
+## When is it ready?
+
+The strongest proof that the service declares is the one that counts:
+
+| It declares | Ready when |
+|---|---|
+| `require_ready` | the file `.ready` stands in its socket folder |
+| a probe | the probe went well once |
+| sockets | all of them take a connection |
+| nothing | it ran for one second |
+
+## When is it sick?
+
+Every five seconds it is looked at. When its probe fails three times in a row (you can say another number), or a socket that was there is gone for three looks, it gets its stop signal, and its `retry_policy` starts it again. In the first 15 seconds nothing counts against it; `start_period_ms` changes that.
+
+## Who is that process?
+
+Linux gives a pid out again. So with each pid stands the moment at which the process began, in ticks since the boot. Only when both are right is it the same process. A clock that is set does not change that.
+
+## An upgrade in place
+
+![An upgrade in place](svg/04_upgrade.svg)
+
+`system.upgrade` lets the program that is installed now take the place of the one that runs. The pid stays, the services run on, and their pipes are handed over, so their lines go on in the log. First the new program must say its version; when it does not in 20 seconds, nothing is touched. Terminals that are open do end.
+
+## A restart of a service that nobody notices
+
+With `handover: true`, `service_restart_handover` starts the new process beside the old one. It gets `HERO_SOCKET_SUFFIX=.next` and listens on `<socket>.next`. When it answers, its socket is moved over the old one, and half a second later the old process is stopped. When this cannot be done, it is a plain stop and start.
+
+## The variables of a process
+
+Later ones win:
+
+1. the environment of the supervisor;
+2. `env_defaults`;
+3. the secrets that the service declares;
+4. `env`, with the inputs as `HERO_INPUT_...`.
+
+A job without a service gets no secrets.
+
+## What is kept, and how long
+
+| What | How long |
+|---|---|
+| Runs that went well | one hour |
+| Runs that did not | one day |
+| Jobs that ended | two days, and at most 2,000 in all |
+| What is archived | seven days |
+| Logs | seven days |
+
+More than 2,000 jobs that wait or run are refused.

@@ -1,0 +1,28 @@
+namespace proc.jobs
+
+test "who may use a terminal" {
+    let us = Asker { who: "local", admin: true }
+    let peer = Asker { who: "peer:ab", admin: true }
+    let none = rights_of("", "")
+    assert none.allows(us, "write", "x", "peer:ab") && none.allows(peer, "write", "x", "peer:ab") && !none.allows(peer, "view", "x", "local")
+    assert !only_us().has(peer, "open") && only_us().has(us, "open")
+    let r = rights_of(r#"[{"principal":"peer:a*","rights":["view","list"],"sessions":"dev/*"}]"#, "")
+    assert r.allows(peer, "view", "dev/x", "local") && !r.allows(peer, "write", "dev/x", "peer:ab") && !r.has(peer, "open")
+    for wrong in [rights_of(r#"[{"principal":"*","rights":["fly"]}]"#, ""), rights_of("{", ""), rights_of("", "[")] { assert !wrong.has(peer, "open") && wrong.has(us, "open") }
+}
+
+test "what a caller from outside may start" {
+    let p = Policy { allowed_programs: ["htop"] }
+    let shells = shells_in("# x\n/bin/bash\n")
+    assert shells == ["/bin/bash", "/bin/sh"]
+    p.check(shells, "/home/a", "/usr/bin/htop", "/home/a/x", Map.new())?
+    assert (try p.check(shells, "/home/a", "/usr/bin/vi", "", Map.new())) is .Err(e) && e.kind() == "unauthorized"
+    assert (try p.check(shells, "/home/a", "/bin/sh", "/home/ab", Map.new())) is .Err(_)
+    assert shell_in("root:x:0:0:root:/root:/bin/bash\na:x:1002:1002::/home/a:/bin/zsh\n", "1002") == "/bin/zsh"
+}
+
+test "how a terminal is opened, from the environment of its job" {
+    let (l, rest) = launch_in(["A=1", "HERO_PTY_ARGV=[\"sh\",\"-l\"]", "HERO_PTY_COLS=900", "HERO_PTY_NAME=x", "HERO_PTY_OWNER=peer:a"])
+    assert l.argv == ["sh", "-l"] && l.cols == 500 && l.rows == 24 && l.owner == "peer:a" && rest == ["A=1", "HERO_PTY_NAME=x"]
+    assert start_number(7, 1234, 1700000000000) < 9007199254740992
+}

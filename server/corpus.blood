@@ -1,0 +1,31 @@
+/// `export` and `seed`: all rows as files, `<folder>/<Type>/<sid>.otoml`.
+namespace proc.jobs
+
+priv fn wrong(text: str) -> rpcbin.Fault { rpcbin.Fault { status: 1, code: -32603, text: text.clone() } }
+
+/// What hero_proc says to `plan` and `apply`: they would take away the rows that a folder does not have.
+pub fn cannot_converge(verb: str) -> rpcbin.Fault {
+    wrong("$verb: this domain's backend has no store-level enumeration, so it cannot diff a corpus against what it holds or remove what a source dropped. Implement $verb for this backend, or call `seed` if upsert-only convergence is what you want — but note `seed` never removes anything, so it cannot restore a backup faithfully.")
+}
+
+pub fn write_rows<T: store.Row + std.Json>(dir: str, rows: Vec<T>) -> i64 needs { std.sys.Fs } fails { rpcbin.Fault } {
+    let folder = "$dir/${store.Row.title<T>()}"
+    if rows.is_empty() { return 0 }
+    std.sys.Fs.make_dir_all(folder) catch { e => fail wrong("export $folder: ${e.kind}") }
+    for x in rows { std.sys.Fs.write("$folder/${store.Row.sid(x)}.otoml", std.bytes.of_str(store.row_text(x))) catch { e => fail wrong("export $folder: ${e.kind}") } }
+    rows.len().to_i64()
+}
+
+/// The rows in the files of a type, each with its file. One that cannot be read is told, and left out.
+pub fn read_rows<T: store.Row + std.Json + std.Clone + std.Storable>(dir: str) -> Vec<(str, T)> needs { std.sys.Fs, std.sys.Stdio } {
+    let good: Vec<(str, T)> = []
+    for (file, found) in store.folder_rows<T>(dir) {
+        match found { .Ok(x) => good.push((file.clone(), x.clone())), .Err(why) => say("seed $file: $why") }
+    }
+    good
+}
+
+/// 1 for a row that was saved. The others are told, and do not stop the rest.
+pub fn seeded(file: str, saved: Result<str, rpcbin.Fault>) -> i64 needs { std.sys.Stdio } {
+    match saved { .Ok(_) => 1, .Err(e) => { say("seed $file: ${e.text}"); 0 } }
+}

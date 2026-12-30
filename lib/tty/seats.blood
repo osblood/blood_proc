@@ -1,0 +1,181 @@
+/// Who looks at a session, and which one of them types. There is one writer at a time, with a lease; each new writer gets the
+/// next epoch, so that what an old one still sends is refused.
+namespace tty
+
+pub const MOST_SEATS: u64 = 8
+/// So many batches of input, and bytes in them, may wait for one that is missing.
+pub const MOST_PARKED: u64 = 16
+pub const MOST_PARKED_BYTES: u64 = 65536
+/// Of so many batches it is known what was in them: one that is sent again must be the same.
+priv const KNOWN: u64 = 256
+
+pub struct Seat { pub id: str, pub who: str, pub writes: bool, pub since: u64, pub active: u64, pub acked: u64 }
+pub struct Lease { pub seat: str, pub who: str, pub epoch: u64, pub active: u64 }
+@derive(Copy) pub enum Hold { Held, Grace, Over }
+
+/// The input of one writer. `applied`: up to this batch all is typed.
+priv struct Input { priv applied: u64, priv known: Vec<(u64, [u8; 32])>, priv parked: Vec<(u64, Vec<u8>)>, priv bytes: u64 }
+
+pub struct Seats { priv all: Vec<Seat>, priv lease: Option<Lease>, priv input: Input, priv epoch: u64, priv ttl: u64, priv grace: u64 }
+
+/// What somebody got who asked for a seat. `changed`: another one is the writer now, or nobody.
+pub struct Granted { pub seat: str, pub writes: bool, pub free: bool, pub epoch: Option<u64>, pub applied: u64, pub changed: bool }
+
+@derive(Copy) pub enum Turn { Again, Type, Wait, Waits }
+
+priv fn no_input() -> Input { Input { applied: 0, known: [], parked: [], bytes: 0 } }
+pub fn Seats.new(ttl: u64, grace: u64) -> Seats { Seats { all: [], lease: .None, input: no_input(), epoch: 0, ttl, grace } }
+pub fn Seats.epoch(s: Seats) -> u64 { s.epoch }
+pub fn Seats.applied(s: Seats) -> u64 { s.input.applied }
+
+priv fn since(now: u64, then: u64) -> u64 { if now > then { now - then } else { 0 } }
+
+pub fn Seats.hold(s: Seats, now: u64) -> Hold {
+    let .Some(l) = s.lease else { return .Over }
+    let idle = since(now, l.active)
+    if idle < s.ttl { .Held } else if idle < s.ttl + s.grace { .Grace } else { .Over }
+}
+
+pub fn Seats.has_writer(s: Seats, now: u64) -> bool { !(s.hold(now) is .Over) }
+pub fn Seats.lease(s: Seats, now: u64) -> Option<Lease> { if s.has_writer(now) { s.lease.clone() } else { .None } }
+
+priv fn Seats.release(mut s: Seats) {
+    for a in mut s.all { a.writes = false }
+    s.lease = .None
+    s.input = no_input()
+}
+
+priv fn Seats.tidy(mut s: Seats, now: u64) {
+    if s.lease is .Some(_) && !s.has_writer(now) { s.release() }
+    let holder = if s.lease is .Some(l) { l.seat.clone() } else { "" }
+    let left: Vec<Seat> = []
+    for a in s.all { if a.id == holder || since(now, a.active) < s.ttl + s.grace { left.push(a.clone()) } }
+    s.all = left
+}
+
+/// All that are there, the first one first.
+pub fn Seats.list(mut s: Seats, now: u64) -> Vec<Seat> { s.tidy(now); s.all.clone() }
+pub fn Seats.count(s: Seats) -> u64 { s.all.len() }
+
+priv fn Seats.sit(mut s: Seats, who: str, again: str, fresh: str, now: u64) -> str fails { Trouble } {
+    s.tidy(now)
+    for a in mut s.all {
+        if again == "" || a.id != again { continue }
+        if a.who != who { fail Trouble.Unauthorized { text: "attachment belongs to another principal" } }
+        a.active = now
+        return again.clone()
+    }
+    if s.all.len() >= MOST_SEATS { fail Trouble.Limit { text: "a session takes at most $MOST_SEATS attachments" } }
+    s.all.push(Seat { id: fresh.clone(), who: who.clone(), writes: false, since: now, active: now, acked: 0 })
+    fresh.clone()
+}
+
+priv fn Seats.grant(mut s: Seats, seat: str, who: str, now: u64) -> u64 {
+    s.epoch += 1
+    s.release()
+    s.lease = .Some(Lease { seat: seat.clone(), who: who.clone(), epoch: s.epoch, active: now })
+    for a in mut s.all { if a.id == seat { a.writes = true } }
+    s.epoch
+}
+
+/// Takes a seat, or the one that `again` names. It never takes the lease from another.
+pub fn Seats.attach(mut s: Seats, who: str, writes: bool, again: str, epoch: Option<u64>, fresh: str, now: u64) -> Granted fails { Trouble } {
+    let id = s.sit(who, again, fresh, now)?
+    let lease = s.lease.clone()
+    let holds = if lease is .Some(l) { l.seat == id && l.who == who } else { false }
+    if !writes {
+        if holds { s.release() }
+        return Granted { seat: id, writes: false, free: true, epoch: .None, applied: 0, changed: holds }
+    }
+    if lease is .Some(l) {
+        let same = if epoch is .Some(e) { e == l.epoch } else { true }
+        if !holds || !same { return Granted { seat: id, writes: false, free: false, epoch: .None, applied: 0, changed: false } }
+        s.touch(id, now)
+        return Granted { seat: id, writes: true, free: true, epoch: .Some(l.epoch), applied: s.input.applied, changed: false }
+    }
+    let e = s.grant(id, who, now)
+    Granted { seat: id, writes: true, free: true, epoch: .Some(e), applied: 0, changed: true }
+}
+
+/// Becomes the writer, whoever is it now.
+pub fn Seats.take_over(mut s: Seats, who: str, seat: str, fresh: str, now: u64) -> Granted fails { Trouble } {
+    if seat != "" {
+        let there = false
+        for a in s.all { if a.id == seat { there = true } }
+        if !there { fail Trouble.NotFound { text: "attachment '$seat' not found" } }
+    }
+    let id = s.sit(who, seat, fresh, now)?
+    let e = s.grant(id, who, now)
+    Granted { seat: id, writes: true, free: true, epoch: .Some(e), applied: 0, changed: true }
+}
+
+/// True: that one was the writer.
+pub fn Seats.detach(mut s: Seats, who: str, seat: str) -> bool fails { Trouble } {
+    let left: Vec<Seat> = []
+    for a in s.all {
+        if a.id != seat { left.push(a.clone()); continue }
+        if a.who != who { fail Trouble.Unauthorized { text: "attachment belongs to another principal" } }
+    }
+    s.all = left
+    let held = if s.lease is .Some(l) { l.seat == seat } else { false }
+    if held { s.release() }
+    held
+}
+
+pub fn Seats.check(mut s: Seats, seat: str, epoch: u64, now: u64) fails { Trouble } {
+    s.tidy(now)
+    if s.lease is .Some(l) && l.seat == seat && l.epoch == epoch { return }
+    fail Trouble.StaleWriter { epoch: s.epoch }
+}
+
+pub fn Seats.touch(mut s: Seats, seat: str, now: u64) {
+    for a in mut s.all { if a.id == seat { a.active = now } }
+    if s.lease is .Some(l) && l.seat == seat { s.lease = .Some(Lease { active: now, ..l.clone() }) }
+}
+
+pub fn Seats.ack(mut s: Seats, who: str, seat: str, offset: u64, now: u64) fails { Trouble } {
+    let found = false
+    for a in mut s.all {
+        if a.id != seat { continue }
+        if a.who != who { fail Trouble.Unauthorized { text: "attachment belongs to another principal" } }
+        a.acked = std.num.max(a.acked, offset)
+        found = true
+    }
+    if !found { fail Trouble.NotFound { text: "attachment not found" } }
+    s.touch(seat, now)
+}
+
+priv fn mark(bytes: [u8]) -> [u8; 32] { let out: [u8; 32] = [0; 32]; std.crypto.sha256_into(bytes, mut out); out }
+
+/// What to do with batch `seq` of the writer: type it now, keep it for later, or nothing because it is here already.
+pub fn Seats.turn(mut s: Seats, seq: u64, bytes: Vec<u8>) -> Turn fails { Trouble } {
+    if seq == 0 { fail Trouble.Invalid { text: "input seq starts at 1" } }
+    if seq <= s.input.applied {
+        let m = mark(bytes)
+        for (n, known) in s.input.known { if n == seq && known == m { return .Again } }
+        fail Trouble.InputConflict { seq }
+    }
+    if seq == s.input.applied + 1 { return .Type }
+    for (n, parked) in s.input.parked { if n == seq { if parked == bytes { return .Waits }; fail Trouble.InputConflict { seq } } }
+    if s.input.parked.len() >= MOST_PARKED || s.input.bytes + bytes.len() > MOST_PARKED_BYTES { fail Trouble.InputGap { expected: s.input.applied + 1 } }
+    s.input.bytes += bytes.len()
+    s.input.parked.push((seq, bytes.clone()))
+    .Wait
+}
+
+/// Batch `seq` is typed.
+pub fn Seats.typed(mut s: Seats, seq: u64, bytes: [u8]) {
+    s.input.applied = seq
+    if s.input.known.len() >= KNOWN { let _ = s.input.known.remove(0) catch { _ => return } }
+    s.input.known.push((seq, mark(bytes)))
+}
+
+/// The next batch, when it waits already.
+pub fn Seats.next(mut s: Seats) -> Option<(u64, Vec<u8>)> {
+    let want = s.input.applied + 1
+    let out: Option<(u64, Vec<u8>)> = .None
+    let left: Vec<(u64, Vec<u8>)> = []
+    for (n, b) in s.input.parked { if n == want { s.input.bytes -= b.len(); out = .Some((n, b.clone())) } else { left.push((n, b.clone())) } }
+    s.input.parked = left
+    out
+}

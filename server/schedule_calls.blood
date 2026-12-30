@@ -1,0 +1,70 @@
+/// The calls for schedules. The clock itself is in scheduler.blood.
+namespace proc.jobs
+
+priv const OLD_NAME: str = "schedule requires a non-empty sid (this method took `name` before hero_proc#265; the two are the same string)"
+
+pub fn the_schedule(sid: str) -> Schedule needs { sql.Db } fails { rpcbin.Fault } { if schedule_row(sid)? is .Some(s) { s.clone() } else { fail said_gone("schedule '$sid' not found") } }
+
+pub fn enable_schedule(sid: str, on: bool) needs { sql.Db, std.sys.Clock } fails { rpcbin.Fault } {
+    if sid.trim() == "" { fail store.refused(OLD_NAME) }
+    let s = the_schedule(sid)?
+    if on && s.policy.cron.trim() == "" && s.policy.interval_ms == 0 { fail store.refused("schedule '$sid' has neither a cron nor an interval") }
+    put_schedule(Schedule { enabled: on, ..s })?
+}
+
+/// Runs its job now, whatever the clock says.
+pub fn trigger(sid: str) -> str needs { sql.Db, Keeper, rpcbin.Caller, std.sys.Clock } fails { rpcbin.Fault } {
+    if sid.trim() == "" { fail store.refused(OLD_NAME) }
+    check_headroom(1)?
+    let s = the_schedule(sid)?
+    let j = row_for(ExecSpec { name: s.name.clone(), ..s.job.clone() }, .None)
+    let tags = texts_of(j.tags_json)
+    if !tags.contains("scheduled") { tags.push("scheduled") }
+    sid_of(add_job(JobRow { tags_json: std.json.encode(tags), ..j })?)
+}
+
+/// Takes away the schedules that will never start a job again, and the jobs that they made.
+pub fn clean_schedules() -> u64 needs { sql.Db, Keeper, Places, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.ProcSys } fails { rpcbin.Fault } {
+    let n: u64 = 0
+    let now = now_ms() / 1000
+    for s in all_schedules()? {
+        let ended = if s.policy.end_time is .Some(t) { t.secs < now } else { false }
+        if s.enabled && (s.policy.cron.trim() != "" || s.policy.interval_ms > 0) && !ended { continue }
+        let _ = delete_jobs(jobs_wanted(Wanted { name: .Some(s.name.clone()), not_service: true, archived: .All })?)?
+        if drop_schedule(s.name)? { n += 1 }
+    }
+    n
+}
+
+priv fn how_many(n: Option<u32>) -> u64 { std.num.max(std.num.min(n ?? 3, 50), 1).to_u64() }
+
+priv fn at_seconds(ts: Vec<i64>) -> Vec<rpcbin.Time> { [rpcbin.Time { secs: t } for t in ts] }
+
+pub fn next_starts(req: ScheduleNextArgs) -> Vec<rpcbin.Time> needs { sql.Db, std.sys.Clock } fails { rpcbin.Fault } {
+    let s = the_schedule(req.sid)?
+    let p = s.policy
+    let most = how_many(req.count)
+    if !s.enabled { return [] }
+    let now = now_ms()
+    let from = std.num.max(ms_of(p.start_time), now)
+    let found: Vec<i64> = []
+    if p.cron.trim() != "" {
+        let c = job_rules.Cron.of(p.cron) catch { job_rules.BadCron { why } => fail store.refused("schedule '${s.name}' has an invalid cron line: $why") }
+        found = c.coming(from / 1000, most)
+    } else if p.interval_ms > 0 {
+        let step = p.interval_ms.to_i64()
+        let last = jobs_wanted(Wanted { name: .Some(s.name.clone()), archived: .All, limit: 1 })?
+        let next = if last.is_empty() { now } else { last[0].created_at + step }
+        if next < from { next += (from - next + step - 1) / step * step }
+        for i in 0..most { found.push((next + i.to_i64() * step) / 1000) }
+    }
+    let end = if p.end_time is .Some(t) { t.secs } else { 0 }
+    at_seconds([t for t in found if end == 0 || t <= end])
+}
+
+pub fn check_cron(req: CronCheckArgs) -> CronCheck needs { std.sys.Clock } {
+    let line = req.cron.trim().clone()
+    let normalized = job_rules.full_line(line)
+    let c = job_rules.Cron.of(line) catch { job_rules.BadCron { why } => return CronCheck { valid: false, error: why, normalized, next: [] } }
+    CronCheck { valid: true, normalized, next: at_seconds(c.coming(now_ms() / 1000, how_many(req.count))) }
+}

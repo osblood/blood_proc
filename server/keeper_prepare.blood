@@ -1,0 +1,197 @@
+/// What goes before the start of some jobs and takes its time: the secrets of its service, and making room. It is done
+/// beside the keeper, so nobody else waits for it.
+namespace proc.jobs
+
+/// hero_router may start at the same moment as we do. So long a service waits for it.
+priv const ROUTER_WAIT_MS: i64 = 60000
+priv const ROUTER: str = "hero_router"
+
+/// Never killed for a port, though they hold it: a container may have nothing to do with us.
+priv const NOT_OURS: Vec<str> = ["docker-proxy", "dockerd", "containerd", "rootlessport", "conmon", "podman"]
+
+pub shareable service Router { fn peer() -> rpcbin.Peer }
+pub layer Router.At(at: rpcbin.Peer): Router { fn peer() -> rpcbin.Peer { at.clone() } }
+
+/// A service of this Hero, through hero_router, with a session of ours. `leave` ends it.
+pub fn enter(name: str) -> rpcbin.Peer needs { Router, std.sys.Net } fails { rpcbin.Fault } {
+    let router = Router.peer()
+    let opened = provide { rpcbin.Sessions.Remote(router) } { rpcbin.Sessions.session_open_local(rpcbin.LocalSession { r#service: proc.NAME, clients: [rpcbin.ClientVersion { r#service: name.clone(), commit: rpcbin.Bin { bytes: [] } }] })? }
+    rpcbin.Peer { r#service: name.clone(), path: router.path.replace("/hero_router/", "/$name/"), session: opened.rpc_session.bytes }
+}
+
+pub fn leave(p: rpcbin.Peer) needs { Router, std.sys.Net } {
+    let _ = provide { rpcbin.Sessions.Remote(Router.peer()) } { rpcbin.Sessions.session_close(rpcbin.Bin { bytes: p.session.clone() }) ?? false }
+}
+
+/// One secret of hero_router; none when it is not set.
+pub fn secret(key: str) -> Option<str> needs { Router, std.sys.Net } fails { rpcbin.Fault } {
+    let peer = enter(ROUTER)?
+    let said: Result<proc.router_secrets.Secret, rpcbin.Fault> = try { provide { proc.router_secrets.SecretsCalls.Remote(peer) } { proc.router_secrets.SecretsCalls.secret_get_by_key(key)? } }
+    leave(peer)
+    match said {
+        .Ok(s) => if s.value.trim() == "" { .None } else { .Some(s.value.clone()) },
+        .Err(e) => if e.text.contains("not found") || e.text.contains("not_found") { .None } else { fail e },
+    }
+}
+
+/// Every stored value: to take them out of a text.
+pub fn all_secrets() -> Vec<str> needs { Router, std.sys.Net } fails { rpcbin.Fault } {
+    let peer = enter(ROUTER)?
+    let said: Result<Vec<proc.router_secrets.Secret>, rpcbin.Fault> = try { provide { proc.router_secrets.SecretsCalls.Remote(peer) } { proc.router_secrets.SecretsCalls.secret_query(proc.router_secrets.SecretFilter {})? } }
+    leave(peer)
+    match said { .Ok(all) => [s.value.clone() for s in all], .Err(e) => fail e }
+}
+
+priv enum Trouble { Says { text: str } }
+
+/// All that a service declares, or why it cannot start.
+priv fn secrets_of(s: Service) -> Vec<(str, str)> needs { Router, std.sys.Net, std.sys.Clock, std.tasks.Tasks } fails { Trouble } {
+    let got: Vec<(str, str)> = []
+    let .Some(keys) = s.secrets else { return got }
+    // The router gives them out itself, so it cannot ask for one.
+    if s.name == ROUTER { return got }
+    let until = now_ms() + ROUTER_WAIT_MS
+    for key in keys {
+        while true {
+            let value = secret(key) catch {
+                e => {
+                    if now_ms() >= until { fail Trouble.Says { text: "service '${s.name}': could not read declared secret '$key': ${e.text}" } }
+                    std.tasks.sleep(std.time.seconds(1)) catch { _ => fail Trouble.Says { text: "the supervisor stops" } }
+                    continue
+                },
+            }
+            let .Some(v) = value else { fail Trouble.Says { text: "service '${s.name}' declares secret '$key', which is not set: set it with `lab secrets set $key`" } }
+            got.push((key.clone(), v.clone()))
+            break
+        }
+    }
+    got
+}
+
+/// Kills what stands in the way: who holds a port, who has a name, and the sockets they leave.
+priv fn make_room(k: KillOther) needs { std.sys.Fs, std.sys.Stdio, std.sys.ProcSys } {
+    for port in k.port {
+        for pid in process.listeners(port) {
+            let name = std.path.file_name(process.program_of(pid)) ?? ""
+            if NOT_OURS.contains(name) { say("port $port is held by $name (pid $pid), which is left alone"); continue }
+            say("port $port: killing pid $pid ($name)")
+            let _ = process.signal(pid, process.SIGKILL, false)
+        }
+    }
+    for filter in k.process_filters { for pid in process.named(filter) { say("$filter: killing pid $pid"); let _ = process.signal(pid, process.SIGKILL, false) } }
+    for path in k.socket { std.sys.Fs.remove(path) ?? () }
+}
+
+/// The file with the pid of a job that may run only once; hero_proc writes the same.
+@derive(std.Json)
+priv struct PidRecord {
+    priv pid: i32, priv service_name: str, priv action_name: str, priv started_at: str, priv command: str, priv working_directory: str,
+    @std.Json(omit_empty: true) priv pid_start: Option<u64> = .None,
+}
+
+priv fn end_previous(path: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.ProcSys } {
+    let text = std.sys.Fs.read_text(path) catch { _ => return }
+    let r = std.json.decode<PidRecord>(text) catch { _ => return }
+    if process.is_live(r.pid, r.pid_start) {
+        say("${r.action_name}: ends its previous process ${r.pid}")
+        let stop = process.begin_stop(r.pid, process.SIGTERM, 2000, false, now_ms())
+        while !stop.is_over(now_ms()) { std.sys.Clock.sleep(std.time.millis(50)) }
+    }
+    std.sys.Fs.remove(path) ?? ()
+}
+
+/// Written whole or not at all: a reader never sees half a file.
+pub fn write_pid(j: JobRow, f: Fresh) needs { Places, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+    let owner = service_of(j) ?? j.action
+    let path = pid_file(owner, j.action)
+    let r = PidRecord { pid: f.started.pid, service_name: owner, action_name: j.action.clone(), started_at: std.time.format_rfc3339(std.sys.Clock.wall()), command: if j.script != "" { j.script.clone() } else { f.spec.script.clone() }, working_directory: if f.spec.dir != "" { f.spec.dir.clone() } else { "/" }, pid_start: f.since }
+    try {
+        std.sys.Fs.make_dir_all(std.path.parent(path) ?? "/")?
+        std.sys.write_text("$path.tmp", std.json.encode(r))?
+        std.sys.Fs.rename("$path.tmp", path)?
+    } catch { e => say("$path: ${e.kind}") }
+}
+
+/// Sockets nobody answers on are removed, or the service could not listen. When somebody answers, he keeps it.
+pub fn clear_sockets(s: Service) needs { Places, std.sys.Fs, std.sys.Net, std.sys.Stdio } {
+    let live = false
+    for declared in s.sockets {
+        let path = socket_path(s.name, declared)
+        if !(std.sys.Fs.exists(path) catch { _ => false }) { continue }
+        if answers(path) { say("${s.name}: another process answers on $path, which is left"); live = true } else { std.sys.Fs.remove(path) ?? () }
+    }
+    if !live { std.sys.Fs.remove(socket_path(s.name, ".ready")) ?? () }
+}
+
+pub fn answers(path: str) -> bool needs { std.sys.Net } {
+    let fd = provide { std.sys.Unix.Live } { std.sys.Unix.connect(path) catch { _ => return false } }
+    std.sys.Net.close_quiet(move fd)
+    true
+}
+
+/// One start with all that goes before it.
+priv fn prepare(id: i64) -> Option<Fresh>
+    needs { Keeper, std.sys.Random, sql.Db, Places, Router, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.ProcSys, std.os.Libc, std.tasks.Tasks }
+{
+    let .Some(j) = (job_row(id) catch { e => { say("job $id: ${e.text}"); return .None } }) else { return .None }
+    let spec = spec_of(j.spec_json)
+    if is_far(spec) {
+        return start_far(j, spec, proc.trip.run_for(j, spec))
+    }
+    let of: Option<Service> = if service_of(j) is .Some(name) { service_row(name) catch { _ => .None } } else { .None }
+    let secrets: Vec<(str, str)> = []
+    if of is .Some(s) { secrets = secrets_of(s) catch { Trouble.Says { text } => { cannot_start(j, text); return .None } } }
+    // The first process of a handover lives beside the old one, so it clears nothing.
+    let beside = is_beside(j)
+    if !beside {
+        if spec.kill_other is .Some(k) { make_room(k) }
+        if spec.singleton { end_previous(pid_file(service_of(j) ?? j.action, j.action)) }
+        if j.is_process && of is .Some(s) { clear_sockets(s) }
+    }
+    let f = start_job(j, spec, secrets)
+    if spec.singleton && f is .Some(x) { write_pid(j, x) }
+    f
+}
+
+/// Takes the starts that need time, each in a task of its own.
+pub fn prepare_apart(apart: std.sync.Channel<Errand>)
+    needs { std.sys.Random, Audience, Ttys, rpcbin.Live, sql.Db, Keeper, Healths, Places, Router, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.ProcSys, std.os.Libc, std.tasks.Tasks }
+{
+    let todo: std.sync.Channel<Errand> = std.sync.Channel.unbounded()
+    defer std.sync.Channel.release(move todo)
+    scope {
+        let going = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+        while !std.tasks.scope_cancelled() {
+            let left = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+            for t in move going { if std.tasks.Task.is_finished(t) { std.tasks.Task.join_ok(move t) } else { left.push_linear(move t) } }
+            going = move left
+            if std.sync.Channel.recv_timeout(apart, 500000000) is .Ok(e) {
+                // A task cannot take a value with it, so it fetches its own.
+                let _ = todo.try_send(e.clone())
+                going.push_linear(fork { if todo.try_recv() is .Ok(own) { run_errand(own) } })
+            }
+        }
+        for t in move going { std.tasks.Task.cancel(move t) }
+    }
+}
+
+priv fn run_errand(e: Errand)
+    needs { std.sys.Random, Audience, Ttys, rpcbin.Live, sql.Db, Keeper, Healths, Places, Router, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.ProcSys, std.os.Libc, std.tasks.Tasks }
+{
+    match e {
+        .Start { id } => prepare_one(id),
+        .Watch { id, pid } => watch_job(id, pid),
+        .Farewell { id } => end_lines(id),
+        .TtyOver { id } => tell_tty_over(id),
+        .HangUp { id } => hang_up_job(id),
+        .Tell { notice } => proc.notices.send(notice),
+        .Service { name } => try { start_service(the_service(name)?, .None, true)? } catch { rpcbin.Fault { text, .. } => say("$name does not start: $text") },
+    }
+}
+
+priv fn prepare_one(id: i64)
+    needs { std.sys.Random, sql.Db, Keeper, Places, Router, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.ProcSys, std.os.Libc, std.tasks.Tasks }
+{
+    let kept = prepare(id)
+    Keeper.begun(Begun { id, kept })
+}

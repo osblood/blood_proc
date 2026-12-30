@@ -1,0 +1,11 @@
+namespace proc.jobs
+
+test "how long a run is kept" {
+    let hour: i64 = 3600000
+    let r = RunRow { name: "r", status: "succeeded", created_at: 1 }
+    let j = JobRow { phase: "succeeded", finished_at: hour }
+    assert !is_old_run(r, [j.clone()], hour + 1000) && is_old_run(r, [j.clone()], 2 * hour)
+    let bad = JobRow { phase: "failed", ..j.clone() }
+    assert !is_old_run(r, [j.clone(), bad.clone()], 20 * hour) && is_old_run(r, [j.clone(), bad], 25 * hour)
+    assert !is_old_run(r, [JobRow { phase: "running", ..j }], 100 * hour) && is_old_run(r, [], 2 * hour)
+}

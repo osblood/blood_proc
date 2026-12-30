@@ -1,0 +1,55 @@
+/// What must be right in a spec, in the words of hero_proc.
+namespace proc.jobs
+
+priv fn blank(t: Option<str>) -> bool { if t is .Some(x) { x.trim() == "" } else { true } }
+
+/// Why this is no host, or none.
+pub fn host_problem(host: str) -> Option<str> {
+    let h = host.trim().clone()
+    if h.contains("@") { return .Some("target.host '$h' carries a user: give it in target.user") }
+    let no = "target.host '$h' is not a host name or address"
+    let port = "$no: give a port in target.port"
+    let bare = h.clone()
+    if h.starts_with("[") {
+        let close = h.find("]") catch { NotFound {} => return .Some(no) }
+        if close + 1 != h.len() { return .Some(port) }
+        bare = h[1..close].clone()
+    }
+    for c in [" ", "\t", "\n", "/", "[", "]"] { if bare.contains(c) { return .Some(no) } }
+    if bare.contains(":") && ssh.ipv6(bare) is .None { return .Some(port) }
+    .None
+}
+
+/// All that is wrong, not only the first.
+pub fn spec_errors(s: ExecSpec) -> Vec<str> {
+    let bad: Vec<str> = []
+    let ssh_work = s.ssh_copy is .Some(_) || s.ssh_tunnel is .Some(_)
+    let kind = if s.target is .Some(t) { t.kind } else { ExecTargetKind.Local }
+    if s.script == "" && !ssh_work { bad.push("'script' must be provided and non-empty") }
+    if s.ai is .Some(_) && s.interpreter != Interpreter.Ai { bad.push("ai options need interpreter \"ai\"") }
+    if s.interpreter == Interpreter.Ai && s.tty { bad.push("an ai job runs one non-interactive turn: tty is not supported") }
+    if ssh_work && kind != ExecTargetKind.Ssh { bad.push("ssh_copy / ssh_tunnel need an ssh target") }
+    if s.ssh_copy is .Some(_) && s.ssh_tunnel is .Some(_) { bad.push("set ssh_copy or ssh_tunnel, not both") }
+    if s.ssh_copy is .Some(c) { if c.local_path.trim() == "" || c.remote_path.trim() == "" { bad.push("ssh_copy needs local_path and remote_path") } }
+    if s.ssh_tunnel is .Some(t) {
+        if t.bind_port == 0 && blank(t.bind_socket) { bad.push("ssh_tunnel needs bind_port or bind_socket") }
+        if t.dest_port == 0 && blank(t.dest_socket) { bad.push("ssh_tunnel needs dest_port or dest_socket") }
+        if (!blank(t.bind_socket) || !blank(t.dest_socket)) && t.direction != SshTunnelDirection.Local { bad.push("bind_socket / dest_socket apply to local forwards only") }
+    }
+    if s.target is .Some(t) {
+        if kind == ExecTargetKind.Ssh { if blank(t.host) { bad.push("target.host is required for an ssh target") } else if host_problem(t.host ?? "") is .Some(p) { bad.push(p.clone()) } }
+        if kind == ExecTargetKind.Router { if blank(t.node) { bad.push("target.node is required for a router target") } else if (t.node.clone() ?? "").trim() == "local" { bad.push("target.node \"local\" is this box: use a local target instead") } }
+    }
+    if kind != ExecTargetKind.Local {
+        if s.singleton { bad.push("singleton applies to local targets only") }
+        if s.kill_other is .Some(_) { bad.push("kill_other applies to local targets only") }
+        if !s.health_checks.is_empty() { bad.push("health_checks apply to local targets only") }
+    }
+    if s.retry_policy is .Some(r) { if r.max_attempts == 0 { bad.push("retry_policy.max_attempts must be >= 1") } }
+    bad
+}
+
+pub fn check_spec(s: ExecSpec, what: str) fails { rpcbin.Fault } {
+    let bad = spec_errors(s)
+    if !bad.is_empty() { fail store.refused("$what '${s.name}': ${std.text.join(bad, "; ")}") }
+}

@@ -1,0 +1,18 @@
+namespace proc.jobs
+
+priv fn needing(name: str, needed: Vec<str>, after: Vec<str>) -> Service { Service { name: name.clone(), dependency_names: needed.clone(), after: .Some(after.clone()), status: .Start, restart: .OnFailure, class: .User } }
+
+test "services start after what they need" {
+    let names = [s.name.clone() for s in in_order([needing("api", ["db"], []), needing("worker", ["api", "db"], []), needing("db", [], []), needing("web", [], ["worker"]), needing("lone", ["elsewhere"], [])])]
+    assert names == ["db", "lone", "api", "worker", "web"]
+}
+
+test "a circle comes last, and whole" {
+    let names = [s.name.clone() for s in in_order([needing("a", ["b"], []), needing("b", ["a"], []), needing("c", [], []), needing("self", ["self"], [])])]
+    assert names == ["c", "self", "a", "b"]
+}
+
+test "who is stopped first" {
+    let waves = stop_order([needing("db", [], []), needing("api", ["db"], []), needing("web", [], ["api"]), needing("lone", [], [])])
+    assert waves == [["web", "lone"], ["api"], ["db"]]
+}

@@ -1,0 +1,72 @@
+namespace job_rules
+
+priv fn json(s: str) -> std.json.Value { std.json.Value.parse(s) ?? std.json.Value.Null }
+
+priv fn map(pairs: Vec<(str, str)>) -> Map<str, str> {
+    let m: Map<str, str> = Map.new()
+    for (k, v) in pairs { m.insert(k.clone(), v.clone()) }
+    m
+}
+
+test "names are filled in, and what is not known stays" {
+    let v = json("{\"name\":\"alice\",\"count\":3,\"user\":{\"first\":\"bob\"},\"on\":true,\"l\":[1,2]}")
+    assert filled("hi {{name}}! {{ count }} {{user.first}} {{on}} {{l}}", v) == "hi alice! 3 bob true [1,2]"
+    assert filled("{{no}} {{user.last}} {{l.0}}", v) == "{{no}} {{user.last}} {{l.0}}"
+    assert filled("{{ {\"x\":1} }} {{ wild text }} {{", v) == "{{ {\"x\":1} }} {{ wild text }} {{"
+}
+
+test "text that is not ASCII stays whole beside a name" {
+    assert filled("é {{name}} 日本 {{no}}", json("{\"name\":\"zoë\"}")) == "é zoë 日本 {{no}}"
+}
+
+test "what is filled in is not filled in again" {
+    assert filled("{{a}}", json("{\"a\":\"{{b}}\",\"b\":\"x\"}")) == "{{b}}"
+}
+
+test "words as exec splits them" {
+    assert split_words("a  b\tc") == ["a", "b", "c"]
+    assert split_words("run 'a b' \"c \\\"d\\\"\" e\\ f ''") == ["run", "a b", "c \"d\"", "e f", ""]
+    assert split_words("'a\\b' é\"ü x\"") == ["a\\b", "éü x"]
+    assert split_words("   ").is_empty()
+}
+
+test "who runs a script" {
+    assert interpreter_of("bash", "#!/usr/bin/env python3\nprint(1)") == "python3"
+    assert interpreter_of("bash", "#!/usr/bin/env nu\nls") == "nushell"
+    assert interpreter_of("bash", "#!/usr/bin/env node\n1") == "bash"
+    assert interpreter_of("sh", "#!/usr/bin/python3") == "sh"
+    let w = words_of("exec", "/bin/echo 'a b' c")
+    assert w.program == "/bin/echo" && w.args == ["a b", "c"]
+    assert words_of("bash", "ls").program == "/bin/bash" && words_of("bash", "ls").args == ["-c", "ls"]
+}
+
+test "the level a line says it has" {
+    assert level_of("2026-08-09T09:06:56.123456Z  INFO hero_x: opening") == INFO
+    assert level_of("[2026-08-09T09:06:56Z ERROR hero_x] connect failed") == ERROR
+    assert level_of("\u{1b}[2m2026\u{1b}[0m \u{1b}[33m WARN\u{1b}[0m x") == WARNING
+    assert level_of("Error: no such file") == ERROR
+    assert level_of("no error found") == INFO && level_of("") == INFO
+    assert level_of("one two three four ERROR") == INFO
+}
+
+test "waits double up to the most, and only from the second retry" {
+    let r = Retry { max_attempts: 9, delay_ms: 1000, backoff: true, max_delay_ms: .None, stability_period_ms: 0 }
+    assert delay_before(r, 2) == 1000 && delay_before(r, 3) == 2000 && delay_before(r, 4) == 4000
+    assert delay_before(r, 40) == 300_000
+    assert delay_before(Retry { max_delay_ms: .Some(1500), ..r }, 3) == 1500
+    assert delay_before(Retry { backoff: false, ..r }, 9) == 1000
+}
+
+test "a process that ran long begins anew, but not when we killed it" {
+    assert spent(3, true, 30_000, 0, false) == 0
+    assert spent(3, true, 29_999, 0, false) == 3
+    assert spent(3, true, 99_000, 0, true) == 3
+    assert spent(3, false, 99_000, 0, false) == 3
+    assert !has_budget(.None, 0)
+}
+
+test "the job wins over a secret, and a secret over a default" {
+    let e = environment(["A=own", "P=/bin"], map([("A", "default"), ("B", "default")]), [("B", "secret"), ("C", "secret")], map([("C", "job")]))
+    assert e.all.contains("A=default") && e.all.contains("B=secret") && e.all.contains("C=job") && e.all.contains("P=/bin")
+    assert e.all.len() == 4 && e.hidden == ["C"]
+}

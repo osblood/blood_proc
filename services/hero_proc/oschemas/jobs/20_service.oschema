@@ -1,0 +1,67 @@
+# hero_proc.jobs — service enums, structs & Service
+
+# ignore=unmanaged; spec=def-only
+ServiceWantedStatus = "start" | "stop" | "ignore" | "spec"
+
+# user=normal service; system=core, skipped by bulk start/stop/restart operations
+ServiceClass = "user" | "system"
+
+# never=no restarts; always/on-failure defer to process retry_policy
+ServiceRestartPolicy = "always" | "on-failure" | "never"
+
+# tcp=port connect, http=GET, open_rpc_socket=rpc over unix socket, open_rpc_http=rpc over http
+ServiceProbeKind = "tcp" | "http" | "open_rpc_socket" | "open_rpc_http"
+
+# endpoint by kind: tcp=host:port | http=url or http+unix://.../x.sock/path | open_rpc_socket=path | open_rpc_http=url
+ServiceProbe = {
+  kind:                        ServiceProbeKind
+  endpoint:                    str
+  interval_ms:                 u64  # ms, =5000
+  timeout_ms:                  u64  # ms, =1000
+  consecutive_failures_to_red: u32  # =3
+  start_period_ms?:            u64  # ms grace; ?=keep stored (=15000 new)
+  expect_status?:              u16  # http only; ?=keep stored; 0=any <500 (mismatch kills)
+}
+
+# fields by kind: forge_release=repo,tag,asset | git=repo,git_ref,subpath | url=url,digest | local_path=path
+ServiceSourceKind = "forge_release" | "git" | "url" | "local_path"
+
+# tracked upstream record only (never auto-fetches)
+ServiceSource = {
+  kind:    ServiceSourceKind
+  repo:    str # "owner/repo"
+  tag:     str # release tag
+  asset:   str # ""=single asset or <service>_server
+  git_ref: str # branch/tag/sha
+  subpath: str # ""=whole tree
+  url:     str
+  path:    str # abs local path
+  digest:  str # "sha256:<hex>"
+  dest:    str # ""=$PATH_ROOT/bin/<asset|basename>
+}
+
+# Service [rootobject]
+# service_set merges: omitted optional field=keep stored; []=clear
+Service = {
+  name:             str                  # unique key
+  description:      str
+  status:           ServiceWantedStatus
+  restart:          ServiceRestartPolicy
+  class:            ServiceClass
+  critical:         bool                 # failure logs error + prefixes status error
+  processes:        [ExecSpec]           # target must be local
+  dependency_names: [str]                # hard deps (must run first)
+  after?:           [str]                # soft ordering only
+  wants?:           [str]                # started detached after; failures ignored
+  conflicts?:       [str]                # stopped before start; first up wins at boot
+  probes:           [ServiceProbe]
+  sources?:         [ServiceSource]      # at most 1 honoured
+  sockets:          [str]
+  ipv6_ports:       [u16]
+  ipv4_ports:       [u16]
+  require_ready:    bool                 # block dependents until probes pass
+  handover?:        bool                 # ?=false; opt-in for service_restart_handover (<socket>.next)
+  tags:             [str]
+  secrets?:         [str]                # secret keys delivered to env; missing key fails spawn
+  sleep?:           ServiceSleep
+}

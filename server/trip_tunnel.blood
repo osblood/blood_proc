@@ -1,0 +1,74 @@
+/// Holding a tunnel open, and looking whether what is behind it still answers.
+namespace proc.trip
+
+priv const HEALTH_MS: i64 = 10000
+priv const MOST_FAILURES: u32 = 3
+
+/// What `ssh` runs here when the way is there and we listen: a line that is no output of anybody.
+priv const SAYS_UP: str = "echo $UP"
+
+fn text_or(t: Option<str>, other: str) -> str { let x = (t ?? "").trim().clone(); if x == "" { other.clone() } else { x } }
+
+pub fn bind_of(t: proc.jobs.SshTunnel) -> str { text_or(t.bind_socket, "${if t.bind_host.trim() == "" { "127.0.0.1" } else { t.bind_host.trim() }}:${t.bind_port}") }
+pub fn dest_of(t: proc.jobs.SshTunnel) -> str { text_or(t.dest_socket, "${if t.dest_host.trim() == "" { "127.0.0.1" } else { t.dest_host.trim() }}:${t.dest_port}") }
+
+/// An address for `ssh`: one of IPv6 needs its brackets.
+fn end_of(socket: Option<str>, host: str, port: u16) -> str {
+    let path = text_or(socket, "")
+    if path != "" { return path }
+    let h = if host.trim() == "" { "127.0.0.1" } else { ssh.bare(host) }
+    if h.contains(":") { "[$h]:$port" } else { "$h:$port" }
+}
+
+fn hold_tunnel(t: Trip, x: proc.jobs.SshTunnel, watch: std.sys.SignalWatcher) -> u8 needs { std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Stdio, std.sys.Signals, std.sys.ProcSys, std.os.Libc, std.tasks.Tasks } {
+    let local = x.direction == proc.jobs.SshTunnelDirection.Local
+    let own = text_or(x.bind_socket, "")
+    if local && own != "" {
+        if (try std.sys.Fs.stat(own)) is .Ok(s) { if s.kind is .Other { std.sys.Fs.remove(own) ?? () } else { std.sys.Stdio.eprintln("listen on $own: exists and is not a socket"); return LOST } }
+        std.sys.Fs.make_dir_all(std.path.parent(own) ?? "/") ?? ()
+    }
+    let ways = "${end_of(x.bind_socket, x.bind_host, x.bind_port)}:${end_of(x.dest_socket, x.dest_host, x.dest_port)}"
+    let more: Vec<str> = ["-N", "-T", "-o", "ExitOnForwardFailure=yes", "-o", "PermitLocalCommand=yes", "-o", "LocalCommand=$SAYS_UP", if local { "-L" } else { "-R" }, ways, "--", t.host.clone()]
+    let .Some(c) = call(t, t.ssh, more, "", watch) else { return LOST }
+    defer { c.close(); if local && own != "" { std.sys.Fs.remove(own) ?? () } }
+    let (up, said) = (false, "")
+    let failures: u32 = 0
+    let ask_at: i64 = 0
+    let probe = health_probe.Probe { kind: .Http, at: "", expect: 2 }
+    if text_or(x.health_path, "") != "" && local { probe.at = if own != "" { "unix:$own|localhost${text_or(x.health_path, "/")}" } else { "http://${end_of(.None, if x.bind_host.trim() == "0.0.0.0" { "" } else { x.bind_host }, x.bind_port)}${text_or(x.health_path, "/")}" } }
+    while c.exit() is .None {
+        let now = proc.jobs.now_ms()
+        let wait: u64 = if up && probe.at != "" { std.num.max(ask_at - now, 0).to_u64() } else { 60000 }
+        for h in c.hear(wait) {
+            if h.err { said.push("${h.line}\n"); if up { std.sys.Stdio.eprintln(h.line) }; continue }
+            if h.line.trim() != UP { continue }
+            up = true
+            said = ""
+            // Two lines: one is for the keeper, one for people.
+            out(UP)
+            out(if local { "tunnel up: listening on ${bind_of(x)}, forwarding via ${t.who} to ${dest_of(x)}" } else { "tunnel up: ${t.who} listens on ${bind_of(x)}, forwarding to ${dest_of(x)} on this box" })
+        }
+        if told(watch) {
+            let _ = process.signal(c.pid, process.SIGTERM, true)
+            out("tunnel closed")
+            return STOPPED
+        }
+        if !up || probe.at == "" || proc.jobs.now_ms() < ask_at { continue }
+        ask_at = proc.jobs.now_ms() + HEALTH_MS
+        let answer: Result<(), health_probe.Trouble> = try { health_probe.ask(probe)? }
+        if answer is .Err(.No { why }) {
+            failures += 1
+            out("health check failed ($failures/$MOST_FAILURES): $why")
+            if failures >= MOST_FAILURES {
+                let _ = process.signal(c.pid, process.SIGTERM, true)
+                std.sys.Stdio.eprintln("${dest_of(x)} unhealthy: $why; reconnecting")
+                return LOST
+            }
+        } else { if failures > 0 { out("health check recovered after $failures failure(s)") }; failures = 0 }
+    }
+    if up { std.sys.Stdio.eprintln("ssh session to ${t.who} dropped"); return LOST }
+    // It got in, and then it could not listen.
+    if said.contains("forwarding") || said.contains("bind") { std.sys.Stdio.eprintln("listen on ${bind_of(x)}: ${said.trim().split("\n")[0].trim()}"); return LOST }
+    std.sys.Stdio.eprintln(why_not(t, said))
+    LOST
+}

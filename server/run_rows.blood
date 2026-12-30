@@ -1,0 +1,100 @@
+/// The table `runs`: a run is a list of jobs that belong together.
+namespace proc.jobs
+
+/// A row of `runs`. `service_id` is from before services had generations, and is never written.
+@derive(sql.Row)
+pub struct RunRow {
+    pub id: i64 = 0,
+    pub name: str = "",
+    pub created_at: i64 = 0,
+    pub started_at: i64 = 0,
+    pub finished_at: i64 = 0,
+    pub status: str = "pending",
+    pub deps_json: str = "[]",
+    pub archived: bool = false,
+    pub tags_json: str = "[]",
+    pub job_sequence_json: str = "[]",
+    pub max_concurrency: Option<i64> = .None,
+    pub cleanup_on_success: bool = false,
+    pub archive_on_finish: bool = false,
+    pub submitter: Option<str> = .None,
+}
+
+priv const RUN_COLUMNS: str = "id, name, created_at, started_at, finished_at, status, deps_json, archived, tags_json, job_sequence_json, max_concurrency, cleanup_on_success, archive_on_finish, submitter"
+
+pub fn run_row(id: i64) -> Option<RunRow> needs { sql.Db } fails { rpcbin.Fault } {
+    sql"SELECT ${sql.unsafe_raw(RUN_COLUMNS)} FROM runs WHERE id = $id".query_opt<RunRow>() catch { e => fail store.broken(e) }
+}
+
+/// Every run, the newest first.
+pub fn all_runs() -> Vec<RunRow> needs { sql.Db } fails { rpcbin.Fault } {
+    sql"SELECT ${sql.unsafe_raw(RUN_COLUMNS)} FROM runs ORDER BY id DESC".query_as<RunRow>() catch { e => fail store.broken(e) }
+}
+
+/// The runs that are not over.
+pub fn open_runs() -> Vec<RunRow> needs { sql.Db } fails { rpcbin.Fault } {
+    sql"SELECT ${sql.unsafe_raw(RUN_COLUMNS)} FROM runs WHERE status IN ('pending', 'waiting_deps', 'starting', 'running')".query_as<RunRow>() catch { e => fail store.broken(e) }
+}
+
+/// A new row for id 0, else the row with this id anew.
+pub fn put_run(r: RunRow) -> i64 needs { sql.Db } fails { rpcbin.Fault } {
+    if r.id == 0 {
+        let made = sql"INSERT INTO runs (name, created_at, started_at, finished_at, status, deps_json, archived, tags_json, job_sequence_json, max_concurrency, cleanup_on_success, archive_on_finish, submitter)
+            VALUES (${r.name}, ${r.created_at}, ${r.started_at}, ${r.finished_at}, ${r.status}, ${r.deps_json}, ${r.archived}, ${r.tags_json}, ${r.job_sequence_json}, ${r.max_concurrency}, ${r.cleanup_on_success}, ${r.archive_on_finish}, ${r.submitter}) RETURNING id".returning_one<NewId>() catch { e => fail store.broken(e) }
+        return made.id
+    }
+    let _ = sql"UPDATE runs SET name = ${r.name}, created_at = ${r.created_at}, started_at = ${r.started_at}, finished_at = ${r.finished_at}, status = ${r.status}, deps_json = ${r.deps_json}, archived = ${r.archived}, tags_json = ${r.tags_json}, job_sequence_json = ${r.job_sequence_json}, max_concurrency = ${r.max_concurrency}, cleanup_on_success = ${r.cleanup_on_success}, archive_on_finish = ${r.archive_on_finish}, submitter = ${r.submitter} WHERE id = ${r.id}".exec() catch { e => fail store.broken(e) }
+    r.id
+}
+
+/// The run on the wire.
+pub fn run_shown(r: RunRow) -> Run {
+    Run {
+        sid: .Some(sid_of(r.id)),
+        created_at: .Some("${r.created_at / 1000}"),
+        name: r.name.clone(),
+        started_at: time_of(r.started_at),
+        finished_at: time_of(r.finished_at),
+        status: status_of(r.status),
+        job_sequence: [sid_of(id) for id in numbers_of(r.job_sequence_json)],
+        dependencies: [sid_of(id) for id in numbers_of(r.deps_json)],
+        archived: r.archived,
+        tags: texts_of(r.tags_json),
+        max_concurrency: (r.max_concurrency ?? 0).to_u32(),
+        cleanup_on_success: r.cleanup_on_success,
+        archive_on_finish: r.archive_on_finish,
+        submitter: r.submitter.clone(),
+    }
+}
+
+/// As many jobs of one run at the same time as hero_proc allows.
+pub const MOST_AT_ONCE: u32 = 100
+
+pub fn check_at_once(n: u32) fails { rpcbin.Fault } {
+    if n > MOST_AT_ONCE { fail store.refused("max_concurrency $n is out of range: use 0 for unlimited, or 1..=$MOST_AT_ONCE") }
+}
+
+pub fn no_service_for_run(sid: Option<str>) fails { rpcbin.Fault } {
+    if sid is .Some(s) && s != "" { fail store.refused("a run cannot belong to a service (service_sid '$s'): services are started with service_start and their processes are listed with service_process_list") }
+}
+
+/// The run of a caller as a row. Who submitted it is what we saw of the call, so it is not taken from the caller.
+pub fn run_taken(r: Run) -> RunRow needs { std.sys.Clock } fails { rpcbin.Fault } {
+    check_at_once(r.max_concurrency)?
+    no_service_for_run(r.service_sid)?
+    RunRow {
+        id: if r.sid is .Some(s) && s != "" { job_id(s)? } else { 0 },
+        name: r.name.clone(),
+        created_at: now_ms(),
+        started_at: ms_of(r.started_at),
+        finished_at: ms_of(r.finished_at),
+        status: store.word(r.status),
+        deps_json: std.json.encode([job_id(s)? for s in r.dependencies]),
+        archived: r.archived,
+        tags_json: std.json.encode(r.tags),
+        job_sequence_json: std.json.encode([job_id(s)? for s in r.job_sequence]),
+        max_concurrency: if r.max_concurrency > 0 { .Some(r.max_concurrency.to_i64()) } else { .None },
+        cleanup_on_success: r.cleanup_on_success,
+        archive_on_finish: r.archive_on_finish,
+    }
+}

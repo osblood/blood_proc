@@ -1,0 +1,48 @@
+/// The help, from the same table.
+namespace words
+
+pub fn Program.usage(p: Program, path: str) -> str {
+    let begin = if path == "" { p.name.clone() } else { "${p.name} $path" }
+    let .Some(c) = p.command(path) else { return "$begin [OPTIONS] <COMMAND>" }
+    let out = "$begin [OPTIONS]"
+    for m in c.marks { if m.must { out.push(" ${m.shown()}") } }
+    for w in c.places { out.push(if w.must { " <${w.name}>" } else { " [${w.name}]" }); if w.rest { out.push("...") } }
+    out
+}
+
+pub fn Program.help(p: Program, path: str) -> str {
+    let out = ""
+    let marks: Vec<Mark> = []
+    if p.command(path) is .Some(c) {
+        out.push("${c.line}\n\nUsage: ${p.usage(c.path)}\n")
+        if !c.places.is_empty() { out.push("\nArguments:\n${columns([(if w.must { "<${w.name}>" } else { "[${w.name}]" }, w.line.clone()) for w in c.places])}") }
+        for m in c.marks { marks.push(m.clone()) }
+    } else {
+        if p.group(path) is .Some(g) { out.push("${g.line}\n\n") }
+        out.push("Usage: ${p.usage(path)}\n\nCommands:\n${columns(p.below(path))}")
+    }
+    for m in p.marks { marks.push(m.clone()) }
+    let rows: Vec<(str, str)> = []
+    for m in marks { if !m.hidden { rows.push((left(m), right(m))) } }
+    rows.push(("-h, --help", "Print help"))
+    out.push("\nOptions:\n${columns(rows)}")
+    out.trim_end().clone()
+}
+
+priv fn left(m: Mark) -> str { "${if m.short == "" { "    " } else if m.long == "" { "" } else { "-${m.short}, " }}${m.shown()}${if m.many { "..." } else { "" }}" }
+
+priv fn right(m: Mark) -> str {
+    let out = m.line.clone()
+    if m.usual != "" { out.push(" [default: ${m.usual}]") }
+    if !m.among.is_empty() { out.push(" [possible values: ${std.text.join(m.among, ", ")}]") }
+    out
+}
+
+/// Two columns, the second one as wide as the longest of the first allows.
+fn columns(rows: Vec<(str, str)>) -> str {
+    let widest: u64 = 0
+    for (a, _) in rows { widest = std.num.max(widest, a.len()) }
+    let out = ""
+    for (a, b) in rows { out.push("  $a${std.text.repeat(" ", widest + 2 - a.len())}$b\n") }
+    out
+}

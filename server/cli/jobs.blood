@@ -1,0 +1,212 @@
+/// `job ...` and `run ...`: work that ends.
+namespace proc.cli
+
+priv const MOST_AT_ONCE: u64 = 100
+/// Of how many jobs with one name `job logs --name` shows the lines.
+priv const JOBS_OF_NAME: u32 = 20
+
+fn job_command(g: words.Got, tool: str) needs { proc.jobs.JobsApi, proc.jobs.JobsRows, Term, Reach, std.sys.Stdio, std.sys.Clock, std.sys.Net, std.tasks.Tasks } fails { Trouble } {
+    let sid = g.one("JOB_ID")
+    match last_word(g) {
+        "list" => list_jobs(g)?,
+        "get" => { let j = job_of(g)?; if Term.json() { say_json(j); return }; Term.say("Job Details: ${g.one("SERVICE")}/${g.one("JOB")}"); Term.say(rule(37)); say_fields(value_of(j)) },
+        "create" => add_process(g.one("SERVICE"), g.one("JOB"), g, tool)?,
+        "submit" => submit(g, tool)?,
+        "delete" => {
+            let _ = job_of(g)?
+            let label = "${g.one("SERVICE")}/${g.one("JOB")}"
+            if !g.has("yes") && !sure("Delete job $label?") { Term.say("Cancelled"); return }
+            let _ = proc.jobs.JobsRows.job_delete(g.one("JOB")) catch { f => fail because("Failed to delete job", f) }
+            Term.say("Job '$label' deleted")
+        },
+        "status" => job_status(sid)?,
+        "logs" => if g.maybe("name") is .Some(name) { logs_of_name(name, g, tool)? } else { logs_of_job(sid, g, tool)? },
+        "retry" => { let _ = proc.jobs.JobsApi.job_restart(sid) catch { f => fail because("Failed to retry job $sid", f) }; Term.say("Retrying job $sid") },
+        _ => { let _ = proc.jobs.JobsApi.job_stop(sid) catch { f => fail because("Failed to cancel job $sid", f) }; Term.say("Cancelled job $sid") },
+    }
+}
+
+fn run_command(g: words.Got, tool: str) needs { proc.jobs.JobsApi, proc.jobs.JobsRows, Term, Reach, std.sys.Stdio, std.sys.Clock, std.sys.Net, std.tasks.Tasks } fails { Trouble } {
+    match last_word(g) {
+        "list" => list_runs(g, tool)?,
+        "get" => { let r = the_run(g)?; if Term.json() { say_json(r); return }; Term.say("Run Details"); Term.say(rule(37)); say_fields(value_of(r)) },
+        "logs" => logs_of_run(g.one("RUN_ID"), g.number("tail") ?? 100, g.has("follow"), tool)?,
+        "stats" => {
+            let s = proc.jobs.JobsApi.run_stats(g.one("NAME")) catch { f => fail because("Failed to get run stats", f) }
+            if Term.json() { say_json(s); return }
+            Term.say("Run Statistics: ${g.one("NAME")}")
+            Term.say(rule(37))
+            Term.say("pid           ${number_or_dash(s.pid)}")
+            Term.say("memory_bytes  ${s.memory_bytes}")
+            Term.say("cpu_percent   ${short_number(s.cpu_percent.to_f64())}")
+        },
+        _ => {
+            let label = "${g.one("RUN_ID")} (${the_run(g)?.name})"
+            if !g.has("yes") && !sure("Delete run $label with its jobs and logs?") { Term.say("Cancelled"); return }
+            let _ = proc.jobs.JobsRows.run_delete(g.one("RUN_ID")) catch { f => fail because("Failed to delete run", f) }
+            Term.say("Run '$label' deleted")
+        },
+    }
+}
+
+fn value_of<T: std.Json>(x: T) -> std.json.Value { std.json.decode<std.json.Value>(std.json.encode(x)) ?? std.json.Value.Null }
+
+/// The job that is named, when it belongs to the service that is named: else the service would be a label on any job.
+priv fn job_of(g: words.Got) -> proc.jobs.Job needs { proc.jobs.JobsRows } fails { Trouble } {
+    let (job, asked) = (g.one("JOB"), g.one("SERVICE"))
+    let j = proc.jobs.JobsRows.job_get(job) catch { f => fail because("Failed to get job", f) }
+    let owner = j.service_sid.clone() ?? ""
+    if owner == asked { return j }
+    fail bad(if owner == "" { "job $job belongs to no service, not '$asked'" } else { "job $job belongs to service '$owner', not '$asked'" })
+}
+
+priv fn the_run(g: words.Got) -> proc.jobs.Run needs { proc.jobs.JobsRows } fails { Trouble } { proc.jobs.JobsRows.run_get(g.one("RUN_ID")) catch { f => fail because("Failed to get run", f) } }
+
+priv fn list_jobs(g: words.Got) needs { proc.jobs.JobsApi, Term } fails { Trouble } {
+    let owner: Option<proc.jobs.JobOwner> = match g.one("owner") { "service" => .Some(.Service), "run" => .Some(.Run), "standalone" => .Some(.Standalone), _ => .None }
+    let of = g.one("SERVICE")
+    let only = g.has("archived-only")
+    let filter = proc.jobs.JobFilter { service_sid: if of == "" { .None } else { .Some(of) }, owner, limit: .Some(100), include_archived: only || g.has("archived"), archived_only: only }
+    let all = proc.jobs.JobsApi.job_query_info(filter) catch { f => fail because("Failed to list jobs", f) }
+    if Term.json() { say_json(all); return }
+    if all.is_empty() { Term.say("No jobs found"); return }
+    Term.say(cells([("SID", 24), ("NAME", 30), ("PHASE", 12), ("PID", 8), ("SERVICE", 16), ("TARGET", 10)]))
+    Term.say(rule(106))
+    for x in all {
+        let j = x.job.clone()
+        Term.say(cells([(j.sid.clone() ?? "—", 24), (if j.name == "" { "?" } else { j.name.clone() }, 30), (store.word(j.status), 12), (number_or_dash(j.pid), 8), (j.service_sid.clone() ?? "—", 16), (if j.target == "" { "local" } else { j.target.clone() }, 10)]))
+    }
+}
+
+priv fn job_status(sid: str) needs { proc.jobs.JobsApi, Term } fails { Trouble } {
+    let x = proc.jobs.JobsApi.job_info(sid) catch { f => fail because("Failed to get job status $sid", f) }
+    if Term.json() { say_json(x); return }
+    Term.say("Job ${x.job.sid ?? sid}")
+    Term.say(rule(37))
+    Term.say("Phase:     ${store.word(x.job.status)}")
+    Term.say("PID:       ${number_or_dash(x.job.pid)}")
+    Term.say("Exit Code: ${if x.job.exit_code is .Some(c) { "$c" } else { "— (not exited)" }}")
+    if x.job.error != "" { Term.say("Error:     ${x.job.error}") }
+}
+
+priv fn line_text(l: proc.jobs.JobLogLine) -> str { "${if l.stream == proc.jobs.JobLogStream.Stderr { "[stderr] " } else { "" }}${l.line}" }
+
+fn lines_of(sid: str, lines: u64) -> Vec<proc.jobs.JobLogLine> needs { proc.jobs.JobsApi } fails { rpcbin.Fault } { proc.jobs.JobsApi.job_logs(proc.jobs.JobLogsArgs { sid: sid.clone(), lines: .Some(lines.to_i32()) })? }
+
+priv fn logs_of_job(sid: str, g: words.Got, tool: str) needs { proc.jobs.JobsApi, Term, Reach, std.sys.Stdio, std.sys.Clock, std.sys.Net, std.tasks.Tasks } fails { Trouble } {
+    let lines = g.number("tail") ?? 100
+    if g.has("follow") { follow_all(Whose.Job { sid: sid.clone(), lines }, tool)?; return }
+    let all = lines_of(sid, lines) catch { f => fail because("Failed to get job logs", f) }
+    if all.is_empty() { Term.say("No logs for job $sid") }
+    for l in all { Term.say(line_text(l)) }
+}
+
+/// The last lines of the newest jobs with this name, the oldest first.
+fn name_lines(name: str, lines: u64) -> Vec<str> needs { proc.jobs.JobsApi } fails { Trouble } {
+    let all = proc.jobs.JobsApi.job_query_info(proc.jobs.JobFilter { name: .Some(name.clone()), limit: .Some(JOBS_OF_NAME) }) catch { f => fail because("Failed to list jobs named '$name'", f) }
+    let out: Vec<str> = []
+    for i in 0..all.len() {
+        let .Some(sid) = all[all.len() - 1 - i].job.sid.clone() else { continue }
+        for l in lines_of(sid, lines) catch { f => fail because("Failed to get logs of job $sid", f) } { out.push(line_text(l)) }
+    }
+    let from = if out.len() > lines { out.len() - lines } else { 0 }
+    [out[i].clone() for i in from..out.len()]
+}
+
+priv fn logs_of_name(name: str, g: words.Got, tool: str) needs { proc.jobs.JobsApi, Term, Reach, std.sys.Stdio, std.sys.Clock, std.sys.Net, std.tasks.Tasks } fails { Trouble } {
+    let lines = g.number("tail") ?? 100
+    if g.has("follow") { follow_all(Whose.Name { name: name.clone(), lines }, tool)?; return }
+    let all = name_lines(name, lines)?
+    if all.is_empty() { Term.say("No logs for jobs named '$name'"); return }
+    Term.say("[job:$name]")
+    for l in all { Term.say(l) }
+}
+
+priv fn name_at(name: str, place: str, many: bool) -> str { if many { "$name@$place" } else { name.clone() } }
+
+/// One spec for each place where it runs. With more than one, the name says where.
+fn spread(spec: proc.jobs.ExecSpec, g: words.Got) -> Vec<proc.jobs.ExecSpec> fails { Trouble } {
+    let out: Vec<proc.jobs.ExecSpec> = []
+    let (hosts, nodes) = (g.all("ssh"), g.all("node"))
+    for x in hosts {
+        let h = host_of(x)?
+        let s = spec.clone()
+        s.name = name_at(spec.name, x, hosts.len() > 1)
+        s.target = .Some(proc.jobs.ExecTarget { kind: .Ssh, host: .Some(h.host.clone()), user: if h.user is .Some(u) { .Some(u.clone()) } else { g.maybe("ssh-user") }, port: if g.number("ssh-port") is .Some(p) { .Some(p.to_u16()) } else { .None }, ssh_key: g.maybe("ssh-key") })
+        out.push(s)
+    }
+    for x in nodes {
+        let s = spec.clone()
+        s.name = name_at(spec.name, x, nodes.len() > 1)
+        s.target = .Some(proc.jobs.ExecTarget { kind: .Router, node: .Some(x.clone()) })
+        out.push(s)
+    }
+    if out.is_empty() { out.push(spec.clone()) }
+    out
+}
+
+/// The script with what `--interpreter ai` can have beside it.
+fn work_of(g: words.Got) -> proc.jobs.ExecSpec fails { Trouble } {
+    let spec = script_of(g.one("NAME"), g)?
+    spec.interpreter = std.json.decode<proc.jobs.Interpreter>("\"${g.one("interpreter")}\"") ?? proc.jobs.Interpreter.Bash
+    let (persona, config, agent, yolo) = (g.maybe("persona"), g.maybe("aiconfig"), g.has("agent"), g.has("yolo"))
+    if persona is .None && config is .None && !agent && !yolo { return spec }
+    if spec.interpreter != proc.jobs.Interpreter.Ai { fail bad("--persona / --aiconfig / --agent / --yolo need --interpreter ai") }
+    spec.ai = .Some(proc.jobs.AiOptions { persona, aiconfig: config, mode: if agent || yolo { .Some(.Agent) } else { .None }, approval: if yolo { .Some(.Yolo) } else { .None } })
+    spec
+}
+
+priv fn submit(g: words.Got, tool: str) needs { proc.jobs.JobsApi, proc.jobs.JobsRows, Term, Reach, std.sys.Stdio, std.sys.Clock, std.sys.Net, std.tasks.Tasks } fails { Trouble } {
+    let name = g.one("NAME")
+    let at: Option<i64> = if g.maybe("at") is .Some(t) { .Some(at_time(t, proc.jobs.now_ms() / 1000)?) } else { .None }
+    let most = g.number("max-concurrency")
+    if (most ?? 0) > MOST_AT_ONCE { fail bad("--max-concurrency must be 0 (unlimited) or 1..=$MOST_AT_ONCE") }
+    let all = spread(work_of(g)?, g)?
+    if at is .Some(t) {
+        // A run has no time to start; a job has, and waits for it.
+        for s in all {
+            let sid = proc.jobs.JobsApi.job_create(proc.jobs.JobCreate { spec: s.clone(), run_at: .Some(rpcbin.Time { secs: t }) }) catch { f => fail because("Failed to schedule job ${s.name}", f) }
+            Term.say("Scheduled job $sid (${s.name}) for ${time_text(t)} UTC")
+        }
+        Term.say("Watch with: $tool job status <sid>")
+        return
+    }
+    let count = count_of(all.len(), "job")
+    let sid = proc.jobs.JobsApi.run_quick_submit(proc.jobs.RunSpec { name, jobs: all, max_concurrency: (most ?? 5).to_u32() }) catch { f => fail because("Failed to submit job", f) }
+    Term.say("Submitted run $sid ($count)")
+    if g.has("follow") { logs_of_run(sid, 100, true, tool)? } else { Term.say("Follow with: $tool run logs $sid -f") }
+}
+
+priv fn list_runs(g: words.Got, tool: str) needs { proc.jobs.JobsRows, Term } fails { Trouble } {
+    let of = g.one("service")
+    if of != "" { fail bad("a run never belongs to a service; list $of's processes with `$tool service ps $of`") }
+    let sids = proc.jobs.JobsRows.run_list() catch { f => fail because("Failed to list runs", f) }
+    let only = g.has("archived-only")
+    let most = g.number("limit") ?? 4294967295
+    let all: Vec<(str, proc.jobs.Run)> = []
+    for sid in sids {
+        if all.len() >= most { break }
+        // One that went in the meantime is not in the list.
+        let r = proc.jobs.JobsRows.run_get(sid) catch { _ => continue }
+        if if r.archived { only || g.has("archived") } else { !only } { all.push((sid.clone(), r)) }
+    }
+    if Term.json() { say_json([r.1.clone() for r in all]); return }
+    if all.is_empty() { Term.say("No runs found"); return }
+    Term.say(cells([("SID", 24), ("STATUS", 12), ("NAME", 20), ("JOBS", 6)]))
+    Term.say(rule(63))
+    for (sid, r) in all { Term.say(cells([(sid.clone(), 24), (store.word(r.status), 12), (if r.name == "" { "—" } else { r.name.clone() }, 20), ("${r.job_sequence.len()}", 6)])) }
+}
+
+/// The last lines of the newest run with this name.
+fn run_lines(name: str, lines: u64) -> Vec<str> needs { proc.jobs.JobsApi } fails { Trouble } {
+    proc.jobs.JobsApi.run_logs(proc.jobs.LogsTailInput { sid: name.clone(), lines: .Some(lines.to_i32()) }) catch { f => fail because("Failed to get run logs", f) }
+}
+
+priv fn logs_of_run(sid: str, lines: u64, follow: bool, tool: str) needs { proc.jobs.JobsApi, proc.jobs.JobsRows, Term, Reach, std.sys.Stdio, std.sys.Clock, std.sys.Net, std.tasks.Tasks } fails { Trouble } {
+    let r = proc.jobs.JobsRows.run_get(sid) catch { f => fail because("Failed to get run", f) }
+    if r.name == "" { fail bad("run $sid has no name; its logs cannot be read") }
+    if follow { follow_all(Whose.Run { sid: sid.clone(), name: r.name.clone(), lines }, tool)?; return }
+    let all = run_lines(r.name, lines)?
+    if all.is_empty() { Term.say("No logs for run $sid") }
+    for l in all { Term.say(l) }
+}

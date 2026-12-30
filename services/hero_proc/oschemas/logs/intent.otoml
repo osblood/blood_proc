@@ -1,0 +1,151 @@
+O:
+format  = "hero.intent/1"
+level   = "domain"
+module  = "hero_proc"
+domain  = "logs"
+summary = "Query, insert, and manage hero_proc log entries."
+source_hash = "sha256:d4006c42addd2844badeb54e7365297eb0bb1f881e560d7692f485440a825125"
+
+purposes = [
+  "show me the error logs from the last hour",
+  "delete the log entries older than Monday",
+  "give me the last 200 log lines for the hero_indexer service",
+  "count how many warning logs came in today",
+  "how do I find logs from a specific job",
+  "can I stream logs live as they come in",
+  "which services have written logs in the last day",
+  "I can't find any log lines for my service",
+  "the logs stopped coming in an hour ago",
+  "my log search returns nothing even though the job ran",
+  "looking to watch logs from a job as it runs",
+  "need a list of every log source that has written something",
+  "the logs from my service are missing",
+  "I need the log output from my service",
+  "tail logs for hero_indexer",
+  "purge logs before epoch 1700000000",
+  "delete all logs tagged release from yesterday",
+  "find log lines containing timeout for job sid abc123",
+  "script needs to insert a batch of log entries and get their ids",
+  "CI job wants to pull the last 50 log lines as plain text",
+]
+
+[[method]]
+name    = "log_find"
+summary = "Log entries matching a filter, full records (src, level, tags, epoch, job_sid); limit default 1000"
+purposes = [
+  "pull the structured log records for the deploy job",
+  "list the actual log entries from the last hour",
+  "I need to retrieve log entries that match a specific source and level",
+  "fetch the complete log entries for a source prefix and time range",
+  "show me every log entry tagged deploy that came from job abc123",
+]
+
+[[method]]
+name    = "log_find_content"
+summary = "Only the content text of entries matching a filter; use log_find when metadata is needed"
+purposes = [
+  "give me just the log messages as plain text",
+  "can I get only the text of matching log lines without the metadata",
+  "my log dump includes timestamps and ids when all I want is the message",
+  "I want the raw log text for a time window",
+  "extract message text for logs containing timeout from today",
+]
+
+[[method]]
+name    = "log_tail"
+summary = "Last filter.limit lines"
+purposes = [
+  "tail the last 100 lines of the hero_indexer logs",
+  "just give me the newest log lines from my service",
+  "I keep getting old log lines when I only care about the newest",
+  "what are the most recent log lines from my job",
+  "show the last 50 log lines for job sid abc123",
+]
+
+[[method]]
+name    = "log_insert"
+summary = "Returns assigned id"
+purposes = [
+  "write a log entry for the deploy step",
+  "what id did my new log entry get",
+  "store a log message and tell me the id it got",
+  "I want to add a log line from my script and know its id",
+  "insert an error log entry tagged release with content build failed",
+]
+
+[[method]]
+name    = "log_insert_batch"
+summary = "Returns assigned ids"
+purposes = [
+  "add a batch of log entries in one go",
+  "can I insert many log lines at once and get all their ids",
+  "inserting log entries one by one is too slow for my job",
+  "I want to push a whole list of log entries in a single call",
+  "my job produces many log lines and I need their ids back",
+]
+
+[[method]]
+name    = "log_count"
+summary = "Number of entries matching a filter"
+purposes = [
+  "count the error logs from the last hour",
+  "how many warning logs came in today",
+  "tell me the total number of log entries for my service",
+  "give me a count of log entries for a filter",
+  "what is the total count of log entries tagged deploy from job sid abc123",
+]
+
+[[method]]
+name    = "log_sources"
+summary = "Cached 5s"
+purposes = [
+  "list every source that has written logs",
+  "which services are currently logging",
+  "a new service isn't showing up in the log sources list",
+  "I want an up to date list of log sources right now",
+  "refresh the log source list because hero_indexer just started",
+]
+
+[[method]]
+name    = "log_sources_children"
+summary = "Immediate child segments"
+purposes = [
+  "show the child segments under the svc log prefix",
+  "what are the immediate children of the hero_proc log source",
+  "the source tree only shows the top level and I can't see what's underneath",
+  "I want to drill into one level of the log source hierarchy",
+  "list children of the svc.job log prefix",
+]
+
+[[method]]
+name    = "log_delete"
+summary = "Count deleted"
+purposes = [
+  "delete the log entries older than Monday",
+  "how do I clear out old log lines",
+  "clean up the log entries from last month",
+  "I want to purge log entries matching a filter",
+  "remove all logs tagged debug from before 2024-01-01",
+]
+
+[[method]]
+name    = "log_stream_job"
+summary = "SSE GET /events?job_sid=<sid>"
+purposes = [
+  "stream the logs of job sid abc123 live",
+  "can I watch a job's log output as it runs",
+  "I keep refreshing to see new job log lines",
+  "watch the log output of job sid abc123 as it happens",
+  "follow the log lines of a running task in real time",
+]
+
+[[method]]
+name    = "log_stream"
+summary = "SSE GET /api/logs/events?service=|job="
+purposes = [
+  "subscribe to the live log feed for the hero_indexer service",
+  "how do I get log lines streamed as they are written for a service",
+  "my log tail doesn't update when new lines arrive for a service",
+  "I want a continuous stream of log entries for a service",
+  "watch logs from service hero_indexer as they arrive",
+]

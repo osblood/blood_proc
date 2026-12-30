@@ -1,0 +1,71 @@
+/// The words for the programs, and the scripts for the other side.
+namespace ssh
+
+/// Where to, as whom, and with what. `known` is a file with the one key that the host may have, under the name [[ALIAS]].
+pub struct Target { pub host: str, pub port: u16, pub user: str, pub key_file: str = "", pub known: str }
+
+const ALIAS: str = "target"
+
+/// How we log in. `First`: with a key, at a host that we do not know yet; its key is written in `known`.
+@derive(Copy) pub enum Login { Key, First, Password }
+
+/// The options, the same for `ssh` and `sftp`. Nothing of the user's own files counts: only what is said here.
+pub fn options(t: Target, by: Login) -> Vec<str> {
+    let set: Vec<str> = [
+        "Port=${t.port}", "User=${t.user}", "HostKeyAlias=$ALIAS", "UserKnownHostsFile=\"${t.known}\"", "GlobalKnownHostsFile=none", "UpdateHostKeys=no", "CheckHostIP=no", "HashKnownHosts=no", "IdentityAgent=none", "ControlPath=none",
+        "ConnectTimeout=20", "ServerAliveInterval=10", "ServerAliveCountMax=3", "LogLevel=ERROR", "ForwardAgent=no", "ForwardX11=no",
+    ]
+    set.push(if by is .Key { "StrictHostKeyChecking=yes" } else { "StrictHostKeyChecking=accept-new" })
+    if by is .Password {
+        for x in ["PubkeyAuthentication=no", "PreferredAuthentications=password,keyboard-interactive", "NumberOfPasswordPrompts=1"] { set.push(x.clone()) }
+    } else { for x in ["IdentitiesOnly=yes", "PreferredAuthentications=publickey", "BatchMode=yes"] { set.push(x.clone()) } }
+    let out: Vec<str> = ["-F", "none"]
+    if !(by is .Password) { out.push("-i"); out.push(t.key_file.clone()) }
+    for x in set { out.push("-o"); out.push(x.clone()) }
+    out
+}
+
+pub fn quoted(word: str) -> str { "'${word.replace("'", "'\\''")}'" }
+
+/// A program there says its process group first: so it can be stopped.
+pub const MARK: str = "HERO_PROC_PID="
+
+/// What `ssh` runs for a script that comes on stdin: so its variables, which can be secrets, are in no list of processes,
+/// and what the program itself reads from stdin is nothing.
+pub const FROM_STDIN: str = "sh -c 'eval \"$$(cat)\"'"
+
+fn is_name(k: str) -> bool {
+    for i in 0..k.len() { let c = k.byte(i); if !(c == '_' || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (i > 0 && c >= '0' && c <= '9')) { return false } }
+    k != ""
+}
+
+/// The script for one program: its folder, its variables, and the program. `marked`: it says its group first, and a signal
+/// that ends the program becomes the code 128 and more. Else the program takes our place.
+pub fn remote_script(dir: str, env: Vec<(str, str)>, words: Vec<str>, marked: bool) -> str fails { Error } {
+    let out = if marked { "echo $MARK$$$$; " } else { "" }
+    if dir != "" { out.push("cd ${quoted(dir)} && ") }
+    out.push(if marked { "env" } else { "exec env" })
+    for (k, v) in env {
+        if !is_name(k) { fail no("environment variable name \"$k\" cannot be passed over ssh") }
+        out.push(" $k=${quoted(v)}")
+    }
+    for w in words { out.push(" ${quoted(w)}") }
+    if marked { out.push("; exit $$?") }
+    out
+}
+
+/// Ends a program there with all of its group, and with force after `wait` tenths of a second. It goes on when we are gone.
+pub fn stop_script(group: u64, signal: str, wait: u64) -> str {
+    let up = signal.trim().upper()
+    let name = if up.starts_with("SIG") { up[3..up.len()].clone() } else { up }
+    let word = if is_word(name) { name } else { "TERM" }
+    "g=$group; kill -$word -$$g 2>/dev/null || kill -$word $$g 2>/dev/null; (n=0; while kill -0 -$$g 2>/dev/null || kill -0 $$g 2>/dev/null; do [ $$n -ge $wait ] && { kill -KILL -$$g 2>/dev/null || kill -KILL $$g; break; }; n=$$((n+1)); sleep 0.1; done) >/dev/null 2>&1 & wait"
+}
+
+/// Puts a public key in the list of who may log in, once. Says `added` or `present`.
+pub fn authorize_script(public: str) -> str fails { Error } {
+    let words = [w.clone() for w in public.trim().split(" ") if w != ""]
+    if words.len() < 2 { fail no("stored public key line is malformed") }
+    let probe = quoted("${words[0]} ${words[1]}")
+    "umask 077; d=\"$$HOME/.ssh\"; f=\"$$d/authorized_keys\"; mkdir -p \"$$d\" && chmod 700 \"$$d\" && touch \"$$f\" && chmod 600 \"$$f\" || exit 3; if grep -qF -- $probe \"$$f\"; then echo present; exit 0; fi; if [ -s \"$$f\" ] && [ -n \"$$(tail -c 1 \"$$f\")\" ]; then echo >> \"$$f\"; fi; printf '%s\\n' ${quoted(public.trim())} >> \"$$f\" && echo added"
+}

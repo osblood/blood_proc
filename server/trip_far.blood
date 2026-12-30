@@ -1,0 +1,203 @@
+/// A job at the hero_proc of another node. Our hero_router brings the calls there, as JSON.
+namespace proc.trip
+
+priv const CREATE_MS: i64 = 150000
+priv const LOOK_MS: u64 = 500
+priv const MOST_MISSES: u32 = 20
+
+/// `Refused`: it was understood, and is not done. Else nobody knows, and we can ask again.
+priv enum Miss { Refused { why: str }, Lost { why: str } }
+
+priv struct Said { priv err: bool, priv line: str }
+
+@derive(std.Json) priv struct FarJob { priv status: str = "", priv exit_code: Option<i64> = .None, priv error: Option<str> = .None }
+@derive(std.Json) priv struct FarRow { priv sid: str = "" }
+@derive(std.Json) priv struct FarLine { priv stream: str = "", priv line: str = "" }
+
+priv fn connect(f: Far) -> std.os.Fd needs { std.sys.Net } fails { Miss } {
+    provide { std.sys.Unix.Live } { std.sys.Unix.connect(f.socket) catch { _ => fail Miss.Lost { why: "hero_router unreachable for node '${f.node}': nobody listens on ${f.socket}" } } }
+}
+
+/// One call. The answer comes whole, and then the connection closes.
+priv fn ask(f: Far, domain: str, method: str, params: str) -> std.json.Value needs { std.sys.Net, std.tasks.Tasks } fails { Miss } {
+    with_timeout(std.time.seconds(30)) {
+        let body = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"$method\",\"params\":$params}"
+        let answer = whole(connect(f)?, "POST /${f.node}/${proc.CONTRACT}/api/$domain/rpc HTTP/1.0\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: ${body.len()}\r\nConnection: close\r\n\r\n$body")?
+        result_in(answer)?
+    } catch { std.tasks.Timeout { .. } => fail Miss.Lost { why: "node '${f.node}' did not answer in 30s" }, Miss.Refused { why } => fail Miss.Refused { why }, Miss.Lost { why } => fail Miss.Lost { why } }
+}
+
+priv fn whole(move fd: std.os.Fd, question: str) -> str needs { std.sys.Net } fails { Miss } {
+    defer std.sys.Net.close_quiet(move fd)
+    let all = std.bytes.Bytes.new()
+    try {
+        std.sys.Net.send(fd, std.bytes.of_str(question))?
+        while std.sys.Net.recv(fd, mut all)? > 0 {}
+    } catch { std.sys.IoError { kind, .. } => fail Miss.Lost { why: "hero_router: $kind" } }
+    std.text.from_utf8_lossy(all.view_of())
+}
+
+priv fn field(v: std.json.Value, name: str) -> Option<std.json.Value> { .Some((v.get(name) catch { _ => return .None }).clone()) }
+priv fn word(v: std.json.Value, name: str) -> Option<str> { if field(v, name) is .Some(x) { x.as_str() } else { .None } }
+
+/// The result, or what the other side said against it.
+fn result_in(answer: str) -> std.json.Value fails { Miss } {
+    let i = answer.find("\r\n\r\n") catch { _ => fail Miss.Lost { why: "no answer" } }
+    let text = answer[i + 4..answer.len()].clone()
+    let v = std.json.decode<std.json.Value>(text) catch { _ => fail Miss.Lost { why: "${answer.split("\r\n")[0]}: ${text.trim()}" } }
+    if field(v, "result") is .Some(r) { return r }
+    if field(v, "error") is .Some(e) {
+        if word(e, "message") is .Some(s) { fail Miss.Refused { why: s } }
+        // hero_router itself: only some of its errors pass by themselves.
+        let name = if e.as_str() is .Some(s) { s } else { "error" }
+        let why = if word(v, "message") is .Some(s) { "$name: $s" } else { name }
+        if name == "upstream_closed" || name == "upstream_timeout" || (if field(v, "retryable") is .Some(r) { r.as_bool() == .Some(true) } else { false }) { fail Miss.Lost { why } }
+        fail Miss.Refused { why }
+    }
+    fail Miss.Lost { why: "an answer without a result" }
+}
+
+priv fn quote(s: str) -> str { std.json.encode(s) }
+
+/// The job with our mark that is there already, the oldest first.
+priv fn marked(f: Far, mark: str) -> Option<str> needs { std.sys.Net, std.tasks.Tasks } fails { Miss } {
+    let rows = ask(f, "jobs", "job_query", "{\"filter\":{\"tags\":[${quote(mark)}],\"limit\":10,\"include_archived\":true}}")?
+    let sids = [r.sid.clone() for r in std.json.decode<Vec<FarRow>>(rows.encode()) catch { _ => [] }]
+    sids.sort()
+    if sids.is_empty() { .None } else { .Some(sids[0].clone()) }
+}
+
+priv fn stop_there(f: Far, sid: str) needs { std.sys.Net, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } {
+    let asked = try ask(f, "jobs", "job_stop", "{\"sid\":${quote(sid)}}")
+    if asked is .Err(m) { std.sys.Stdio.eprintln("job $sid on node '${f.node}' may run on, it could not be stopped: ${match m { .Refused { why } => why.clone(), .Lost { why } => why.clone() }}") }
+}
+
+/// Makes the job there. When an answer is lost, the job can be there all the same: its mark says so, and it is never made twice.
+/// None: we were told to stop before there was an answer. One that is there after all is stopped too.
+priv fn create(f: Far, watch: std.sys.SignalWatcher) -> Option<str> needs { std.sys.Net, std.sys.Clock, std.sys.Stdio, std.sys.Signals, std.tasks.Tasks } fails { Miss } {
+    let mark = "origin:${f.sid}.${proc.jobs.now_ms()}"
+    let spec = f.spec.clone()
+    spec.tags.push(mark.clone())
+    let params = "{\"req\":{\"spec\":${std.json.encode(spec)},\"inputs\":\"\",\"retry\":0}}"
+    let until = proc.jobs.now_ms() + CREATE_MS
+    let (unsure, tries, last) = (false, 0u32, "")
+    while true {
+        let step: Result<Option<str>, Miss> = try {
+            let there: Option<str> = if unsure { marked(f, mark)? } else { .None }
+            if there is .Some(s) { .Some(s.clone()) } else { unsure = true; ask(f, "jobs", "job_create", params)?.as_str() }
+        }
+        match step {
+            .Ok(.Some(sid)) => return .Some(sid.clone()),
+            .Ok(.None) => fail Miss.Refused { why: "job_create on node '${f.node}': no job number came back" },
+            .Err(.Refused { why }) => fail Miss.Refused { why: "job_create on node '${f.node}': $why" },
+            .Err(.Lost { why }) => last = why,
+        }
+        if tries == 0 { std.sys.Stdio.eprintln("$last; trying again") }
+        tries += 1
+        let pause = std.num.min((1u64 << std.num.min(tries - 1, 4).to_u64()).to_i64(), 15) * 1000
+        if proc.jobs.now_ms() + pause >= until { break }
+        let next = proc.jobs.now_ms() + pause
+        while proc.jobs.now_ms() < next {
+            if told(watch) {
+                let there = try marked(f, mark)
+                if there is .Ok(.Some(sid)) { stop_there(f, sid) }
+                return .None
+            }
+            std.tasks.sleep(std.time.millis(100)) catch { _ => return .None }
+        }
+    }
+    fail Miss.Lost { why: "job_create on node '${f.node}': no answer after $tries attempts over ${CREATE_MS / 1000}s: $last" }
+}
+
+/// What the job says there, as it comes, until it is over. A connection that breaks is made again; what is lost in between
+/// comes with [[bring_rest]].
+priv fn listen(f: Far, sid: str, lines: std.sync.Channel<Said>) needs { std.sys.Net, std.tasks.Tasks } {
+    while !listen_once(f, sid, lines) { std.tasks.sleep(std.time.millis(LOOK_MS.to_i64())) catch { _ => return } }
+}
+
+/// Whether the job said that it is over.
+priv fn listen_once(f: Far, sid: str, lines: std.sync.Channel<Said>) -> bool needs { std.sys.Net } {
+    let fd = connect(f) catch { _ => return false }
+    defer std.sys.Net.close_quiet(move fd)
+    let cut = process.Lines.new()
+    let event = ""
+    try {
+        std.sys.Net.send(fd, std.bytes.of_str("GET /${f.node}/${proc.CONTRACT}/api/logs/events?job_sid=$sid HTTP/1.0\r\nHost: localhost\r\nAccept: text/event-stream\r\n\r\n"))?
+        while true {
+            let part = std.bytes.Bytes.new()
+            if std.sys.Net.recv(fd, mut part)? == 0 { return false }
+            for l in cut.take(part.view_of()) {
+                if l.starts_with("event:") { event = l[6..l.len()].trim().clone() }
+                if event == "log.done" { return true }
+                if event == "log.line" && l.starts_with("data:") { let x = std.json.decode<FarLine>(l[5..l.len()]) catch { _ => continue }; let _ = lines.try_send(Said { err: x.stream == "stderr", line: x.line.clone() }) }
+            }
+        }
+        false
+    } catch { _ => return false }
+}
+
+/// The lines that are kept there and that the stream did not bring.
+priv fn bring_rest(f: Far, sid: str, had: Vec<(bool, str)>) needs { std.sys.Net, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } {
+    let kept: Result<std.json.Value, Miss> = try { ask(f, "jobs", "job_logs", "{\"req\":{\"sid\":${quote(sid)},\"lines\":100000}}")? }
+    if kept is .Ok(v) {
+        let all = std.json.decode<Vec<FarLine>>(v.encode()) catch { _ => [] }
+        for (err, line) in missed(had, [(l.stream == "stderr", l.line.clone()) for l in all]) { tell(Said { err, line: line.clone() }) }
+    }
+}
+
+priv fn tell(s: Said) needs { std.sys.Stdio } { if s.err { std.sys.Stdio.eprintln(s.line) } else { out(s.line) } }
+
+/// What the stream did not bring: the lines of the log that are not, in order, among those we had.
+fn missed(had: Vec<(bool, str)>, all: Vec<(bool, str)>) -> Vec<(bool, str)> {
+    let at: u64 = 0
+    let out: Vec<(bool, str)> = []
+    for l in all { if at < had.len() && had[at].0 == l.0 && had[at].1 == l.1 { at += 1 } else { out.push((l.0, l.1.clone())) } }
+    if at < had.len() { [(all[i].0, all[i].1.clone()) for i in std.num.min(had.len(), all.len())..all.len()] } else { out }
+}
+
+fn far_away(f: Far, watch: std.sys.SignalWatcher) -> u8 needs { std.sys.Net, std.sys.Clock, std.sys.Stdio, std.sys.Signals, std.tasks.Tasks } {
+    let made = create(f, watch) catch { Miss.Refused { why } => { std.sys.Stdio.eprintln(why); return LOST }, Miss.Lost { why } => { std.sys.Stdio.eprintln(why); return LOST } }
+    let .Some(sid) = made else { return STOPPED }
+    out("$FAR_SID$sid")
+    let lines: std.sync.Channel<Said> = std.sync.Channel.unbounded()
+    defer std.sync.Channel.release(move lines)
+    scope {
+        let hears = fork { listen(f, sid, lines) }
+        let code = follow(f, sid, lines, watch)
+        std.tasks.Task.cancel(move hears)
+        code
+    }
+}
+
+priv fn follow(f: Far, sid: str, lines: std.sync.Channel<Said>, watch: std.sys.SignalWatcher) -> u8 needs { std.sys.Net, std.sys.Clock, std.sys.Stdio, std.sys.Signals, std.tasks.Tasks } {
+    let had: Vec<(bool, str)> = []
+    let misses: u32 = 0
+    let look_at: i64 = 0
+    let end = FarJob {}
+    while true {
+        if std.sync.Channel.recv_timeout(lines, LOOK_MS / 5 * 1000000) is .Ok(s) { had.push((s.err, s.line.clone())); tell(s); if proc.jobs.now_ms() < look_at { continue } }
+        if told(watch) {
+            stop_there(f, sid)
+            bring_rest(f, sid, had)
+            return STOPPED
+        }
+        if proc.jobs.now_ms() < look_at { continue }
+        look_at = proc.jobs.now_ms() + LOOK_MS.to_i64()
+        let j: Result<FarJob, Miss> = try { std.json.decode<FarJob>(ask(f, "jobs", "job_get", "{\"sid\":${quote(sid)}}")?.encode()) catch { _ => fail Miss.Lost { why: "an answer that is no job" } } }
+        match j {
+            .Ok(x) => { misses = 0; if x.status == "succeeded" || x.status == "failed" || x.status == "cancelled" { end = x.clone(); break } },
+            .Err(m) => {
+                misses += 1
+                let why = match m { .Refused { why } => why.clone(), .Lost { why } => why.clone() }
+                if misses >= MOST_MISSES { std.sys.Stdio.eprintln("node '${f.node}' stopped answering for job $sid: $why"); return LOST }
+            },
+        }
+    }
+    while std.sync.Channel.recv_timeout(lines, 200000000) is .Ok(s) { had.push((s.err, s.line.clone())); tell(s) }
+    bring_rest(f, sid, had)
+    if end.status == "succeeded" { return 0 }
+    let code = end.exit_code ?? 1
+    let why = end.error ?? ""
+    if end.status == "cancelled" { std.sys.Stdio.eprintln(if why == "" { "cancelled on the remote node" } else { why }) } else if code == 0 { std.sys.Stdio.eprintln("remote job $sid on ${f.node}: $why") }
+    if code > 0 && code < 256 { code.to_u8() } else { LOST }
+}

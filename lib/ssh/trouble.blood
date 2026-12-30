@@ -1,0 +1,27 @@
+/// What went wrong, from what `ssh` says on stderr.
+namespace ssh
+
+pub enum Trouble {
+    /// The host shows another key than the one we know. Which one, when `ssh` said it.
+    OtherKey { shown: str },
+    /// It knows us not.
+    Refused,
+    /// Nobody there, or no way to it.
+    Unreachable { why: str },
+}
+
+pub fn trouble_in(said: str) -> Trouble {
+    if said.contains("HOST IDENTIFICATION HAS CHANGED") || said.contains("Host key verification failed") {
+        let from = said.find("SHA256:") catch { _ => return Trouble.OtherKey { shown: "" } }
+        let rest = said[from..said.len()].clone()
+        if (try rest.find("\n")) is .Ok(i) { rest = rest[0..i].trim().clone() }
+        return Trouble.OtherKey { shown: if rest.ends_with(".") { rest[0..rest.len() - 1].clone() } else { rest } }
+    }
+    if said.contains("Permission denied") || said.contains("Too many authentication failures") { return Trouble.Refused }
+    let lines = [l.trim().clone() for l in said.split("\n") if l.trim() != ""]
+    if lines.is_empty() { return Trouble.Unreachable { why: "ssh said nothing" } }
+    let last = lines[lines.len() - 1].clone()
+    // `ssh: connect to host X port 22: Connection refused`
+    if last.starts_with("ssh: connect to host ") { let i = last.rfind(": ") catch { _ => 0 }; last = last[i + 2..last.len()].clone() } else if last.starts_with("ssh: ") { last = last[5..last.len()].clone() }
+    Trouble.Unreachable { why: last }
+}

@@ -1,0 +1,80 @@
+# hero_proc.jobs — job filters, logs & dependency graph types
+
+# which output stream a log line came from
+JobLogStream = "stdout" | "stderr"
+
+# fields ANDed; ?=unconstrained; service jobs excluded unless service_sid or owner="service"
+JobFilter = {
+  phase?:           Status
+  owner?:           JobOwner
+  service_sid?:     str @ref(Service)
+  name?:            str
+  name_contains?:   str               # case-insensitive
+  run_sid?:         str @ref(Run)
+  tags:             [str]             # all required; []=any
+  created_after?:   otime
+  created_before?:  otime
+  limit?:           u32               # ?=default (1000 query, 100 info)
+  offset:           u64
+  include_archived: bool
+  archived_only:    bool              # implies include_archived
+}
+
+# input of job_graph_for
+JobGraphForArgs = {
+  sid:    str
+  depth?: i32 # ?=0 = ∞
+}
+
+# input of job_purge
+JobPurgeArgs = {
+  older_than_ms: u64  # ms age since finished (or created)
+  dry_run:       bool # true=count only
+}
+
+# input of job_logs
+JobLogsArgs = {
+  sid:    str
+  lines?: i32 # ?=0 = server default
+}
+
+# answer of job_why_waiting; waiting=false means the job is not pending
+WhyWaiting = {
+  job_sid: str
+  waiting: bool
+  reason:  str
+}
+
+# a job together with its live stats and spec
+JobInfo = {
+  job:  Job
+  stat: JobStats
+  spec: ExecSpec
+}
+
+# one job in a dependency graph
+JobGraphNode = {
+  id:    str    # job sid
+  name?: str
+  phase: Status
+}
+
+# dependency edge: from_sid waits on to_sid
+JobGraphEdge = {
+  from_sid: str # depends on to_sid
+  to_sid:   str
+  dep_type: str # "after" | "requires"
+}
+
+# job dependency graph
+JobGraph = {
+  nodes: [JobGraphNode]
+  edges: [JobGraphEdge]
+}
+
+# one captured log line of a job
+JobLogLine = {
+  timestamp_ms: u64          # epoch ms (sub-second merge ordering)
+  stream:       JobLogStream
+  line:         str # text without trailing newline
+}

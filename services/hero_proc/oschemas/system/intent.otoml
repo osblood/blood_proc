@@ -1,0 +1,184 @@
+O:
+format  = "hero.intent/1"
+level   = "domain"
+module  = "hero_proc"
+domain  = "system"
+summary = "Daemon-wide control and introspection for hero_proc."
+source_hash = "sha256:c0e6323e92c99ebd9d963211b8258722c9cd7f5f29aa05fb60e22bba4c7015bf"
+
+purposes = [
+  "apply my new daemon settings with a graceful hero_proc reboot",
+  "my machine is crawling and I need to see the load from all the managed processes",
+  "kill everything running under hero_proc and clear its state",
+  "my deployment gate needs a ping response from the hero_proc system daemon",
+  "what is the memory footprint of the daemon process itself",
+  "how do I upgrade the daemon without dropping the jobs that are running",
+  "show me the process tree for everything the daemon is managing",
+  "which hero_proc runs are driving the daemon's cpu and memory usage right now",
+  "shut down hero_proc immediately because the daemon is ignoring the graceful stop",
+  "my machine is out of memory because of all the child processes",
+  "I need a full picture of the daemon's load and all the jobs it is running",
+  "I want to restart the daemon cleanly without losing the processes it supervises",
+  "is the hero_proc system daemon alive after yesterday's crash",
+  "how much network traffic has hero_proc handled since the daemon started",
+  "pull the daemon's performance numbers for the capacity planning meeting",
+  "install the new daemon build while the supervised jobs keep running",
+  "restart hero_proc on the box after the 0.6.0 upgrade",
+  "reset the supervisor to a blank slate by removing all its state and processes",
+  "set up a monitor that pings the daemon every thirty seconds and alerts me when it stops",
+  "before the nightly deploy I need to clear every trace of the daemon's jobs and logs",
+]
+
+[[method]]
+name    = "ping"
+summary = "Liveness check; always true when the daemon answers"
+purposes = [
+  "does the hero_proc daemon respond to a liveness probe",
+  "is the hero_proc daemon accepting connections right now",
+  "my health check keeps timing out on the daemon socket",
+  "is the daemon process alive right now",
+  "my deploy script needs to know the hero_proc daemon is answering",
+]
+
+[[method]]
+name    = "info"
+summary = "Daemon version, commit, pid, start time and binary path"
+purposes = [
+  "tell me which version of hero_proc is running",
+  "what build and process id is this daemon running as",
+  "I can't tell what binary is actually running or when it started",
+  "grab the hero_proc daemon version and start time for my ticket",
+  "what version and binary path is the daemon running from",
+]
+
+[[method]]
+name    = "shutdown"
+summary = "Stop all services then exit the daemon; force skips the grace period"
+purposes = [
+  "stop the hero_proc daemon so I can patch the host",
+  "can you stop the daemon without waiting for the grace period",
+  "the daemon won't go away and my restart script hangs",
+  "I want hero_proc to stop entirely so I can swap the binary",
+  "force stop the hero_proc daemon now, skip the grace period",
+]
+
+[[method]]
+name    = "reboot"
+summary = "Unix only: graceful stop + re-exec"
+purposes = [
+  "bring the hero_proc daemon back up with its autostart services after maintenance",
+  "how do I get hero_proc to come back up with all its autostart services",
+  "after restarting the daemon none of my services came back",
+  "I want the daemon to cycle itself and bring the services back",
+  "restart the daemon and bring back everything that was set to autostart",
+]
+
+[[method]]
+name    = "stats"
+summary = "Host memory, CPU, network, service and job counters; use performance for per-run figures"
+purposes = [
+  "pull the hero_proc daemon's cpu, memory and job counters for my report",
+  "how much memory and cpu is the whole box using",
+  "the numbers in my dashboard look wrong for memory and network",
+  "I need a snapshot of load, memory and job totals",
+  "print the daemon's memory, cpu and job totals for the dashboard",
+]
+
+[[method]]
+name    = "performance"
+summary = "Host totals plus per-run/service CPU and memory"
+purposes = [
+  "show me per-process cpu and memory for everything running",
+  "which of the running processes is hogging the cpu",
+  "one service is pegging a core and I can't tell which process it is",
+  "I want a live breakdown of resource use per running process",
+  "list the cpu and memory of every active run right now",
+]
+
+[[method]]
+name    = "upgrade"
+summary = "Unix only: re-exec in place keeping running processes"
+purposes = [
+  "swap the hero_proc daemon to the new build without dropping running jobs",
+  "can I update hero_proc without killing the jobs that are running",
+  "the new binary is on disk but the daemon is still the old one",
+  "move the daemon to the freshly compiled binary while its jobs stay up",
+  "keep the supervised jobs alive while the hero_proc daemon moves to the new build",
+]
+
+[[method]]
+name    = "prepare_restart"
+summary = "Checkpoint SQLite WAL"
+purposes = [
+  "checkpoint the daemon state before I restart it",
+  "is the state file ready for a restart",
+  "the restart keeps failing because the state database is busy",
+  "flush the hero_proc database to disk before I take the daemon down",
+  "did the hero_proc database checkpoint finish cleanly",
+]
+
+[[method]]
+name    = "wipe_all"
+summary = "DESTRUCTIVE: kill every job process, truncate state tables, delete core logs and orphan sockets"
+purposes = [
+  "wipe everything the supervisor knows",
+  "how do I get rid of all jobs, logs and state in one go",
+  "delete every job record, log file and running process the supervisor has",
+  "I want a totally clean supervisor with nothing left behind",
+  "clear out every job, log and process the supervisor is holding",
+]
+
+[[method]]
+name    = "state"
+summary = "Human-readable dump of supervisor state"
+purposes = [
+  "give me a plain text snapshot of the hero_proc daemon for the bug report",
+  "read out everything the hero_proc daemon is currently tracking",
+  "the daemon's text dump doesn't show one of my services",
+  "I need a readable snapshot of everything the daemon tracks",
+  "save the hero_proc daemon's internals to a file I can attach",
+]
+
+[[method]]
+name    = "process_tree"
+summary = "Running job tree of one service, or of all services when none is named"
+purposes = [
+  "show the process tree of everything the daemon manages",
+  "which processes belong to which service",
+  "I can't see how my services' child processes relate to each other",
+  "map out the parent and child processes the hero_proc daemon is running",
+  "draw the process tree for the hero_proc services",
+]
+
+[[method]]
+name    = "job_counts"
+summary = "Number of jobs per status (total, active, archived, running, failed...)"
+purposes = [
+  "count the jobs the supervisor has, archived ones included",
+  "how many jobs are running versus failed right now",
+  "my job totals don't add up between active and archived",
+  "I want the overall job tally across every state",
+  "give me a per-status tally of jobs for the weekly report",
+]
+
+[[method]]
+name    = "system_job_stats"
+summary = "DEPRECATED→job_counts"
+purposes = [
+  "show the daemon-wide job statistics",
+  "what's the total number of jobs the supervisor has ever tracked",
+  "my monitoring tool asks for job stats and gets an empty answer",
+  "I need a full tally of pending, running and finished jobs",
+  "report the daemon-wide job tallies to the monitoring agent",
+]
+
+[[method]]
+name    = "wipe_all_stream"
+summary = "SSE GET /api/system/events"
+purposes = [
+  "stream the wipe progress as it happens",
+  "can I watch the wipe finish live instead of polling",
+  "the wipe takes ages and I have no idea if it's still going",
+  "I want live progress of the wipe and install steps",
+  "tail the wipe log stream until it reports done",
+]

@@ -1,0 +1,39 @@
+/// Where a probe goes, from the text in a spec.
+namespace health_probe
+
+pub enum Target {
+    Tcp { at: str, host: str, path: str },
+    Unix { socket: str, host: str, path: str },
+    /// We speak no TLS here: that something listens is all we can see.
+    Tls { at: str },
+}
+
+priv fn cut(rest: str) -> (str, str) { if (try rest.find("/")) is .Ok(i) { (rest[0..i].clone(), rest[i..rest.len()].clone()) } else { (rest.clone(), "/") } }
+
+/// `http://host:port/path`, `host:port`, `http+unix:///a/b.sock/path`, `unix:/a/b.sock|host/path` or `https://...`.
+pub fn target_of(text: str) -> Target {
+    if text.starts_with("http+unix://") {
+        let rest = text[12..text.len()].clone()
+        if (try rest.find(".sock/")) is .Ok(i) { return .Unix { socket: rest[0..i + 5].clone(), host: "localhost", path: rest[i + 5..rest.len()].clone() } }
+        return .Unix { socket: rest, host: "localhost", path: "/" }
+    }
+    if text.starts_with("unix:") {
+        let rest = text[5..text.len()].clone()
+        if (try rest.find("|")) is .Ok(i) { return .Unix { socket: rest[0..i].clone(), host: cut(rest[i + 1..rest.len()].clone()).0, path: cut(rest[i + 1..rest.len()].clone()).1 } }
+        return .Unix { socket: rest, host: "localhost", path: "/" }
+    }
+    if text.starts_with("https://") { let (at, _) = cut(text[8..text.len()].clone()); return .Tls { at } }
+    let (at, path) = cut(if text.starts_with("http://") { text[7..text.len()].clone() } else { text.clone() })
+    .Tcp { host: at.clone(), at, path }
+}
+
+/// The number in `HTTP/1.1 200 OK`.
+pub fn status_in(line: str) -> Option<u16> {
+    let parts = [p.clone() for p in line.trim().split(" ") if p != ""]
+    if parts.len() < 2 || !parts[0].starts_with("HTTP/") { return .None }
+    let n = std.num.parse_u64(parts[1]) catch { _ => return .None }
+    if n <= 65535 { .Some(n.to_u16()) } else { .None }
+}
+
+/// 0 takes all but a failure of the server, and 2 all that begin with a 2.
+pub fn is_wanted(status: u16, expect: u16) -> bool { if expect == 0 { status < 500 } else if expect < 10 { status / 100 == expect } else { status == expect } }

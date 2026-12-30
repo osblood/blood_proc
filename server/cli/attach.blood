@@ -1,0 +1,75 @@
+/// `attach NAME`: the terminal of a service, here.
+namespace proc.cli
+
+/// Ctrl-]
+priv const LEAVE: u8 = 29
+priv const READ_WAIT_MS: u32 = 5000
+
+fn attach(name: str) needs { proc.jobs.JobsApi, proc.pty.PtyApi, Reach, std.os.Libc, std.sys.Tty, std.sys.Fs, std.sys.Stdio, std.sys.Net, std.tasks.Tasks } fails { Trouble } {
+    let sid = terminal_of(name)?
+    note("Connecting to service '$name'...\nPress Ctrl+] to detach.")
+    let seat = sit_down(sid)?
+    let k = Keyboard.open()?
+    defer k.close()
+    let peer = Reach.peer()
+    let over = std.sync.Atomic.new(false)
+    let end: Result<(), Trouble> = scope {
+        let shows = fork { provide { proc.pty.PtyApi.Remote(peer) } { show_output(sid, seat, over) } }
+        let end = try { type_on(sid, seat, k, over)? }
+        std.tasks.Task.cancel(move shows)
+        end
+    }
+    let _ = try proc.pty.PtyApi.pty_detach(proc.pty.PtyDetach { sid: sid.clone(), attachment_id: seat.attachment_id.clone() })
+    note("\r\nDetached from '$name'.")
+    end?
+}
+
+/// The job of the service that has a terminal and runs.
+priv fn terminal_of(name: str) -> str needs { proc.jobs.JobsApi } fails { Trouble } {
+    let all = proc.jobs.JobsApi.service_process_list(proc.jobs.ServiceProcessListArgs { sid: name.clone() }) catch { f => fail because("", f) }
+    for x in all { if x.job.tty && store.word(x.job.status) == "running" { return x.job.sid.clone() ?? "" } }
+    fail bad("service '$name' has no terminal that runs. Is it started, with tty=true?")
+}
+
+/// A seat with the right to type. Who has it now becomes a viewer.
+priv fn sit_down(sid: str) -> proc.pty.PtyAttachResult needs { proc.pty.PtyApi } fails { Trouble } {
+    let a = proc.pty.PtyApi.pty_attach(proc.pty.PtyAttach { sid: sid.clone(), role: .Writer }) catch { f => fail because("", f) }
+    if a.writer_epoch is .Some(_) { return a }
+    proc.pty.PtyApi.pty_takeover(proc.pty.PtyTakeover { sid: sid.clone(), attachment_id: .Some(a.attachment_id.clone()) }) catch { f => fail because("", f) }
+}
+
+/// All that is kept of the output, and then what comes.
+priv fn show_output(sid: str, seat: proc.pty.PtyAttachResult, over: std.sync.Atomic<bool>) needs { proc.pty.PtyApi, std.sys.Stdio } {
+    let at = seat.ring_start.clone()
+    while !std.tasks.scope_cancelled() {
+        let c = proc.pty.PtyApi.pty_read(proc.pty.PtyRead { sid: sid.clone(), r#from: at.clone(), wait_ms: .Some(READ_WAIT_MS) }) catch { _ => break }
+        show_bytes(std.enc.base64_decode_vec(c.data_b64, .Standard) ?? [])
+        at = c.next.clone()
+        if c.eof { break }
+    }
+    over.store(true, .Release)
+}
+
+priv fn type_on(sid: str, seat: proc.pty.PtyAttachResult, k: Keyboard, over: std.sync.Atomic<bool>) needs { proc.pty.PtyApi, std.os.Libc, std.sys.Tty } fails { Trouble } {
+    let epoch = seat.writer_epoch.clone() ?? ""
+    let size: (u16, u16) = (0, 0)
+    let seq: u64 = 0
+    while !over.load(.Acquire) {
+        let now = k.size()
+        if now != size {
+            size = now
+            let _ = try proc.pty.PtyApi.pty_resize(proc.pty.PtyResize { sid: sid.clone(), attachment_id: seat.attachment_id.clone(), writer_epoch: epoch.clone(), after_seq: "0", cols: now.0, rows: now.1 })
+        }
+        let .Some(bytes) = k.typed(200) else { return }
+        if bytes.is_empty() { continue }
+        let leaves = bytes.contains(LEAVE)
+        let said: Vec<u8> = []
+        for b in bytes { if b == LEAVE { break }; said.push(b) }
+        if !said.is_empty() {
+            seq += 1
+            let batch = proc.pty.PtyBatch { seq: "$seq", data_b64: std.enc.base64_str(said, .Standard) }
+            let _ = proc.pty.PtyApi.pty_write(proc.pty.PtyWrite { sid: sid.clone(), attachment_id: seat.attachment_id.clone(), writer_epoch: epoch.clone(), incarnation: seat.incarnation.clone(), batches: [batch] }) catch { f => { if over.load(.Acquire) { return }; fail because("", f) } }
+        }
+        if leaves { return }
+    }
+}

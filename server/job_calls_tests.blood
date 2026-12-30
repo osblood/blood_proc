@@ -1,0 +1,25 @@
+namespace proc.jobs
+
+test "a flow number is that of hero_proc" {
+    // What herolib_core::flow makes of the counts 0, 1 and 466560 for the third party.
+    assert flow_sid(0) == "0003" && flow_sid(1) == "0006" && flow_sid(466560) == "u003"
+}
+
+test "inputs go into the script and the environment" {
+    let s = ExecSpec { name: "t", script: "echo {{who}}", env: Map.new(), ..spec_of("{}") }
+    let _ = s.env.insert("A", "{{who}}")
+    let made = with_inputs(s, inputs_of("{\"who\":\"é\",\"n\":3}")?)
+    assert made.script == "echo é" && made.env.lookup("A") == .Some("é") && made.env.lookup("HERO_INPUT_WHO") == .Some("é") && made.env.lookup("HERO_INPUT_N") == .Some("3")
+    let bad = try inputs_of("[1]")
+    assert bad is .Err(e) && e.text == "inputs must be a JSON object, got an array"
+    assert with_inputs(s, inputs_of(" ")?).script == "echo {{who}}"
+}
+
+test "all that is wrong in a spec is said at once" {
+    let s = ExecSpec { name: "t", script: "", ..spec_of("{}") }
+    assert spec_errors(s) == ["'script' must be provided and non-empty"]
+    let far = ExecSpec { script: "x", singleton: true, target: .Some(ExecTarget { kind: .Ssh, host: .Some("me@box") }), ..s }
+    assert spec_errors(far) == ["target.host 'me@box' carries a user: give it in target.user", "singleton applies to local targets only"]
+    assert host_problem("fe80::1") is .None && host_problem("[fe80::1]") is .None && host_problem("box") is .None
+    assert host_problem("box:22") == .Some("target.host 'box:22' is not a host name or address: give a port in target.port")
+}

@@ -1,0 +1,285 @@
+# hero_proc.pty — remote PTY protocol (u64=decimal str, bytes=*_b64)
+# Remote ACL via HERO_PROC_PTY_ACL; errors carry data.kind.
+
+# lost=daemon restart lost track
+PtyState = "starting" | "running" | "exited" | "lost"
+
+# viewer=read-only; writer=exclusive lease for input/resize/signal
+PtyRole = "viewer" | "writer"
+
+# server limits and features of the PTY protocol; read once before opening sessions
+PtyCaps = {
+  version:             str
+  ring_bytes_default:  u64  # output ring size when open omits ring_bytes
+  ring_bytes_max:      u64  # upper bound for ring_bytes
+  max_batch_bytes:     u64  # decoded bytes/batch
+  max_reorder_batches: u32  # out-of-order input batches buffered
+  max_reorder_bytes:   u64  # bytes of out-of-order input buffered
+  max_read_bytes:      u64  # cap for one pty_read
+  max_wait_ms:         u32  # ms max long-poll
+  max_cols:            u16
+  max_rows:            u16
+  lease_ttl_ms:        u64  # ms inactivity before grace
+  writer_grace_ms:     u64  # ms grace resumable
+  termios:             bool # termios reporting supported
+  snapshot:            bool # screen snapshots supported
+}
+
+# terminal mode flags sampled from the pty
+PtyTermios = {
+  icanon:            bool
+  echo:              bool
+  isig:              bool
+  iexten:            bool
+  sampled_at_offset: str  # u64 decimal str
+}
+
+# one client attached to a session
+PtyAttachment = {
+  attachment_id:    str
+  principal:        str
+  role:             PtyRole
+  created_ms:       u64     # epoch ms
+  last_activity_ms: u64     # epoch ms
+  acked_offset:     str     # u64 decimal str
+}
+
+# the exclusive writer lease of a session
+PtyLease = {
+  attachment_id:    str
+  principal:        str
+  writer_epoch:     str  # u64 decimal str
+  last_activity_ms: u64  # epoch ms
+  in_grace:         bool # resumable by holder only
+}
+
+# state and geometry of one PTY session
+PtyInfo = {
+  sid:          str             # job sid
+  name:         str             # ""=unnamed tty job
+  owner:        str             # "local" if not opened via pty_open
+  tags:         [str]
+  argv:         [str]           # command line the session runs
+  state:        PtyState
+  incarnation:  str             # u64 decimal str; bumps per process start
+  pid:          u32             # 0=not running
+  cols:         u16
+  rows:         u16
+  geometry_gen: str             # u64 decimal str; bumps per resize
+  ring_start:   str             # u64 decimal str; oldest retained offset
+  ring_end:     str             # u64 decimal str; next write offset
+  ring_bytes:   u64
+  writer_epoch: str             # u64 decimal str; "0"=never granted
+  lease?:       PtyLease
+  attachments:  [PtyAttachment]
+  termios?:     PtyTermios
+  exit_code?:   i32             # ?=still running or killed by a signal
+  exit_signal?: str             # signal name that ended it; ?=none
+  created_ms:   u64             # epoch ms
+}
+
+# a resize and the output offset where it took effect
+PtyResizeRec = {
+  geometry_gen: str # u64 decimal str
+  cols:         u16
+  rows:         u16
+  prev_cols:    u16
+  prev_rows:    u16
+  at_offset:    str # u64 decimal str; offset resize took effect
+}
+
+# what an attach or takeover grants: role, epoch, current geometry and replay offsets
+PtyAttachResult = {
+  attachment_id:    str
+  role:             PtyRole
+  writer_available: bool           # false if writer requested while lease held
+  writer_epoch?:    str            # present when role=writer
+  applied_seq:      str            # u64 decimal str; "0"=fresh stream
+  incarnation:      str
+  cols:             u16
+  rows:             u16
+  geometry_gen:     str
+  ring_start:       str
+  ring_end:         str
+  termios?:         PtyTermios
+  lease?:           PtyLease
+  resizes:          [PtyResizeRec] # >=ring_start, oldest first
+}
+
+# outcome of pty_write input batches
+PtyWriteResult = {
+  applied_seq: str # highest contiguous seq written
+  duplicates:  u32
+  queued:      u32 # in reorder buffer
+}
+
+# geometry after pty_resize
+PtyResizeResult = {
+  cols:         u16
+  rows:         u16
+  geometry_gen: str
+  at_offset:    str # offset resize took effect
+}
+
+# output range lost because the ring buffer evicted it
+PtyGap = {
+  lost_from: str
+  lost_to:   str # first offset still retained
+}
+
+# a slice of session output starting at an offset
+PtyChunk = {
+  from:       str            # requested start offset
+  data_b64:   str            # output bytes, base64
+  next:       str            # offset to pass as from on the next read
+  ring_start: str
+  ring_end:   str
+  eof:        bool           # session exited and all output delivered
+  gap?:       PtyGap         # set if requested offset evicted
+  resizes:    [PtyResizeRec] # in [from, next), oldest first
+}
+
+# traffic and protocol counters of one session
+PtySessionStats = {
+  sid:             str
+  bytes_out:       u64
+  bytes_in:        u64
+  batches_applied: u64
+  duplicates:      u64
+  conflicts:       u64
+  gaps:            u64
+  stale_rejects:   u64
+  sse_lag_drops:   u64
+  static_answers:  u64 # terminal queries answered by hero_proc
+}
+
+# counters across all PTY sessions
+PtyStats = {
+  sessions_running: u32
+  sessions_exited:  u32
+  attachments:      u32
+  sessions:         [PtySessionStats]
+}
+
+# input of pty_open
+PtyOpen = {
+  op_id:                str        # UUID; idempotent per (principal, op_id)
+  name:                 str        # unique per owner among live sessions
+  argv:                 [str]      # no shell interpolation; empty = user's login shell
+  cwd?:                 str        # must exist
+  env?:                 {str: str}
+  cols?:                u16        # =80
+  rows?:                u16        # =24
+  ring_bytes?:          u64        # =ring_bytes_default
+  tags?:                [str]
+  idle_close_after_ms?: u64        # ms unattached before close; 0=never
+}
+
+# fields ANDed; ?=unconstrained
+PtyListFilter = {
+  owner?: str
+  name?:  str
+  tag?:   str
+}
+
+# input of pty_attach
+PtyAttach = {
+  sid:                   str     # session sid
+  role:                  PtyRole
+  resume_attachment_id?: str     # same principal only
+  resume_epoch?:         str
+  incarnation?:          str     # mismatch → wrong_incarnation
+  op_id?:                str     # idempotent retry key
+}
+
+# input of pty_takeover
+PtyTakeover = {
+  sid:            str
+  attachment_id?: str # promote existing; ?=new attachment
+}
+
+# input of pty_detach
+PtyDetach = {
+  sid:           str
+  attachment_id: str
+}
+
+# one sequenced chunk of input bytes
+PtyBatch = {
+  seq:      str  # 1-based per (attachment, epoch)
+  data_b64: str  # <=max_batch_bytes decoded
+  reply?:   bool # terminal-query reply from replica
+}
+
+# input of pty_write
+PtyWrite = {
+  sid:           str
+  attachment_id: str
+  writer_epoch:  str        # epoch from attach/takeover; stale epochs are rejected
+  incarnation:   str        # process incarnation the input targets
+  batches:       [PtyBatch] # applied in seq order
+}
+
+# input of pty_resize
+PtyResize = {
+  sid:           str
+  attachment_id: str
+  writer_epoch:  str
+  after_seq:     str # "0"=immediate
+  cols:          u16
+  rows:          u16
+}
+
+# input of pty_read
+PtyRead = {
+  sid:          str
+  incarnation?: str
+  from:         str # output offset to read from
+  max_bytes?:   u64 # default/cap: max_read_bytes
+  wait_ms?:     u32 # ms long-poll at ring_end
+}
+
+# input of pty_ack
+PtyAck = {
+  sid:           str
+  attachment_id: str
+  offset:        str # highest output offset the client has consumed
+}
+
+# input of pty_signal
+PtySignal = {
+  sid:            str
+  signal:         str # INT | TERM | HUP | KILL
+  attachment_id?: str # owners may omit
+}
+
+# input of pty_close
+PtyClose = {
+  sid:         str
+  op_id:       str # idempotent UUID
+  signal?:     str # TERM | HUP | KILL; ?=TERM
+  timeout_ms?: u32 # ms before KILL; ?=3000
+}
+
+service PtyService {
+  version:     "1.0.0"
+  description: "Remote PTY protocol over tty jobs: offset output, sequenced input, writer leases, resize, termios."
+
+  pty_capabilities()               -> PtyCaps         # limits (batch size, ring size, geometry, lease timers) and features of this server
+  pty_open(req: PtyOpen)           -> PtyInfo         # idempotent on (principal, op_id)
+  pty_list(filter?: PtyListFilter) -> [PtyInfo]       # PTY sessions visible to the caller, optionally filtered by owner, name or tag
+  pty_info(sid: str)               -> PtyInfo         # state, geometry, lease and attachments of one session
+  pty_attach(req: PtyAttach)       -> PtyAttachResult # never steals lease
+  pty_takeover(req: PtyTakeover)   -> PtyAttachResult # fences old writer (epoch+1)
+  pty_detach(req: PtyDetach)       -> bool            # releases lease if held
+  pty_write(req: PtyWrite)         -> PtyWriteResult  # send sequenced input batches to the session; requires the writer lease and current epoch; duplicates are ignored
+  pty_resize(req: PtyResize)       -> PtyResizeResult # change terminal size; writer only; after_seq 0 applies immediately
+  pty_read(req: PtyRead)           -> PtyChunk        # long-polls at ring_end
+  pty_ack(req: PtyAck)             -> bool            # record how far this attachment has consumed output; owner of the attachment only
+  pty_signal(req: PtySignal)       -> bool            # send a signal (INT/TERM/HUP/KILL) to the session foreground process group; owner or writer only; false if already exited
+  pty_close(req: PtyClose)         -> PtyInfo         # idempotent on op_id
+  pty_stats()                      -> PtyStats        # counters for all sessions: running, exited, attachments, per-session traffic
+
+  # SSE GET /api/pty/events?sid=<sid>[&from=<offset>]; replays resizes >=from
+  pty_subscribe(sid: str) @sse(emits = ["pty.output", "pty.resize", "pty.lease", "pty.termios", "pty.state", "pty.gap", "pty.exit"], filter = "sid", endpoint = "/events", done = "pty.exit")
+}

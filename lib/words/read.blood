@@ -1,0 +1,156 @@
+/// From what was typed to a command with its values.
+namespace words
+
+/// `Wrong`: what is wrong, and how it should be. `Asked`: the help that was asked for.
+pub enum Halt { Wrong { text: str }, Asked { text: str } }
+
+pub struct Got { pub command: Command, priv values: Map<str, Vec<str>> }
+
+pub fn Got.all(g: Got, key: str) -> Vec<str> { g.values.lookup(key.clone()) ?? [] }
+pub fn Got.maybe(g: Got, key: str) -> Option<str> { let all = g.all(key); if all.is_empty() { .None } else { .Some(all[all.len() - 1].clone()) } }
+/// Empty when it is not there.
+pub fn Got.one(g: Got, key: str) -> str { g.maybe(key) ?? "" }
+pub fn Got.has(g: Got, key: str) -> bool { g.values.contains(key.clone()) }
+/// `Program.read` refused what is no number, or too big a one.
+pub fn Got.number(g: Got, key: str) -> Option<u64> { if g.maybe(key) is .Some(s) { .Some(std.text.parse_u64(s) ?? 0) } else { .None } }
+
+pub fn Program.read(p: Program, args: Vec<str>) -> Got fails { Halt } {
+    let r = Reading { path: "", command: .None, values: Map.new(), words: [], open: true }
+    let i: u64 = 0
+    while i < args.len() { i = p.take(mut r, args, i)? }
+    let .Some(c) = r.command else { fail if r.path == "" || p.group(r.path) is .Some(_) { Halt.Wrong { text: p.help(r.path) } } else { p.unknown(r.path) } }
+    p.settle(mut r, c)?
+    p.check(r, c)?
+    Got { command: c.clone(), values: r.values.clone() }
+}
+
+priv struct Reading {
+    priv path: str,
+    priv command: Option<Command>,
+    priv values: Map<str, Vec<str>>,
+    priv words: Vec<str>,
+    /// False after `--`, or in what takes all the rest.
+    priv open: bool,
+}
+
+/// Takes the word at `i`, with its value when it has one. Gives where the next is.
+priv fn Program.take(p: Program, mut r: Reading, args: Vec<str>, i: u64) -> u64 fails { Halt } {
+    let a = args[i].clone()
+    if !r.open { r.words.push(a); return i + 1 }
+    if a == "--" { r.open = false; return i + 1 }
+    if a == "--help" || a == "-h" { fail Halt.Asked { text: p.help(r.path) } }
+    if a.starts_with("--") { return p.take_long(mut r, args, i)? }
+    if a.starts_with("-") && a.len() > 1 { return p.take_short(mut r, args, i)? }
+    if r.command is .Some(c) {
+        r.words.push(a)
+        if takes_rest(c, r.words.len()) { r.open = false }
+        return i + 1
+    }
+    if a == "help" { let asked = r.path.clone(); for j in i + 1..args.len() { asked.push(" ${args[j]}") }; fail Halt.Asked { text: p.help(std.text.trim(asked)) } }
+    let path = if r.path == "" { a.clone() } else { "${r.path} $a" }
+    if p.command(path) is .Some(c) { r.command = .Some(c.clone()); r.path = c.path.clone() } else if p.group(path) is .Some(g) { r.path = g.path.clone() } else { fail p.unknown(path) }
+    i + 1
+}
+
+priv fn takes_rest(c: Command, had: u64) -> bool { had > 0 && had <= c.places.len() && c.places[had - 1].rest }
+
+priv fn Program.known(p: Program, r: Reading) -> Vec<Mark> {
+    let out: Vec<Mark> = []
+    if r.command is .Some(c) { for m in c.marks { out.push(m.clone()) } }
+    for m in p.marks { out.push(m.clone()) }
+    out
+}
+
+priv fn Program.take_long(p: Program, mut r: Reading, args: Vec<str>, i: u64) -> u64 fails { Halt } {
+    let a = args[i][2..args[i].len()].clone()
+    let cut = a.find("=") ?? a.len()
+    let name = a[0..cut].clone()
+    for m in p.known(r) {
+        if m.long != name { continue }
+        if m.value == "" {
+            if cut < a.len() { fail p.wrong(r.path, "unexpected value '${a[cut + 1..a.len()]}' for '--$name' found; no more were expected") }
+            r.values.insert(name.clone(), [])
+            return i + 1
+        }
+        if cut < a.len() { let value = a[cut + 1..a.len()].clone(); p.keep(mut r, m, value)?; return i + 1 }
+        if i + 1 >= args.len() { fail p.wrong(r.path, "a value is required for '${m.shown()}' but none was supplied") }
+        p.keep(mut r, m, args[i + 1])?
+        return i + 2
+    }
+    p.stray(mut r, args[i])?
+    i + 1
+}
+
+/// `-n 5`, `-n5`, and more than one without a value together: `-yf`.
+priv fn Program.take_short(p: Program, mut r: Reading, args: Vec<str>, i: u64) -> u64 fails { Halt } {
+    let a = args[i].clone()
+    let at: u64 = 1
+    while at < a.len() {
+        let letter = std.text.from_utf8_lossy([a.byte(at)])
+        let found: Option<Mark> = .None
+        for m in p.known(r) { if m.short == letter { found = .Some(m.clone()); break } }
+        let .Some(m) = found else { p.stray(mut r, a)?; return i + 1 }
+        at += 1
+        if m.value == "" { r.values.insert(m.key(), []); continue }
+        if at < a.len() { let value = a[if a.byte(at) == 61 { at + 1 } else { at }..a.len()].clone(); p.keep(mut r, m, value)?; return i + 1 }
+        if i + 1 >= args.len() { fail p.wrong(r.path, "a value is required for '${m.shown()}' but none was supplied") }
+        p.keep(mut r, m, args[i + 1])?
+        return i + 2
+    }
+    i + 1
+}
+
+/// An option that nobody knows: the beginning of what takes all the rest, or a mistake.
+priv fn Program.stray(p: Program, mut r: Reading, a: str) fails { Halt } {
+    if r.command is .Some(c) { if takes_rest(c, r.words.len() + 1) { r.words.push(a.clone()); r.open = false; return } }
+    fail p.wrong(r.path, "unexpected argument '$a' found")
+}
+
+priv fn Program.keep(p: Program, mut r: Reading, m: Mark, value: str) fails { Halt } {
+    let had = r.values.lookup(m.key()) ?? []
+    if had.len() > 0 && !m.many { fail p.wrong(r.path, "the argument '${m.shown()}' cannot be used multiple times") }
+    if !m.among.is_empty() && !m.among.contains(value) { fail p.wrong(r.path, "invalid value '$value' for '${m.shown()}'\n  [possible values: ${std.text.join(m.among, ", ")}]") }
+    if m.most is .Some(most) {
+        let n = std.text.parse_u64(value) catch { std.Overflow { .. } => fail p.wrong(r.path, "invalid value '$value' for '${m.shown()}': number too large"), _ => fail p.wrong(r.path, "invalid value '$value' for '${m.shown()}': it is no whole number") }
+        if n > most { fail p.wrong(r.path, "invalid value '$value' for '${m.shown()}': $value is not in 0..=$most") }
+    }
+    if m.commas { for x in std.text.split(value, ",") { had.push(x.clone()) } } else { had.push(value.clone()) }
+    r.values.insert(m.key(), had)
+}
+
+/// The words that stand by themselves get their names, and what was not given its usual value.
+priv fn Program.settle(p: Program, mut r: Reading, c: Command) fails { Halt } {
+    for i in 0..r.words.len() {
+        if i < c.places.len() && !c.places[i].rest { r.values.insert(c.places[i].name.clone(), [r.words[i].clone()]); continue }
+        if c.places.is_empty() || !c.places[c.places.len() - 1].rest { fail p.wrong(r.path, "unexpected argument '${r.words[i]}' found") }
+        r.values.insert(c.places[c.places.len() - 1].name.clone(), [r.words[j].clone() for j in c.places.len() - 1..r.words.len()])
+        break
+    }
+    for m in p.known(r) { if m.usual != "" && !r.values.contains(m.key()) { r.values.insert(m.key(), [m.usual.clone()]) } }
+}
+
+priv fn Program.check(p: Program, r: Reading, c: Command) fails { Halt } {
+    let missing: Vec<str> = []
+    let known = p.known(r)
+    for m in known {
+        let here = r.values.contains(m.key())
+        if !here && (m.must || (m.unless != "" && !r.values.contains(m.unless.clone()))) { missing.push(m.shown()) }
+        if !here { continue }
+        if m.needs != "" && !r.values.contains(m.needs.clone()) { missing.push(shown(known, m.needs)) }
+        for x in m.not_with { if r.values.contains(x.clone()) { fail p.wrong(r.path, "the argument '${m.shown()}' cannot be used with '${shown(known, x)}'") } }
+    }
+    for w in c.places {
+        let here = r.values.contains(w.name.clone())
+        if w.unless != "" && here && r.values.contains(w.unless.clone()) { fail p.wrong(r.path, "the argument '<${w.name}>' cannot be used with '${shown(known, w.unless)}'") }
+        if !here && w.must && !(w.unless != "" && r.values.contains(w.unless.clone())) { missing.push("<${w.name}>") }
+    }
+    if !missing.is_empty() { fail p.wrong(r.path, "the following required arguments were not provided:\n  ${std.text.join(missing, "\n  ")}") }
+}
+
+priv fn shown(known: Vec<Mark>, key: str) -> str { for m in known { if m.key() == key { return m.shown() } }; "--$key" }
+
+priv fn Program.wrong(p: Program, path: str, what: str) -> Halt {
+    Halt.Wrong { text: "error: $what\n\nUsage: ${p.usage(path)}\n\nFor more information, try '--help'." }
+}
+
+priv fn Program.unknown(p: Program, path: str) -> Halt { p.wrong(above(path), "unrecognized subcommand '${last(path)}'") }

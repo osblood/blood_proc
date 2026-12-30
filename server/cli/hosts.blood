@@ -1,0 +1,109 @@
+/// The hosts, paths and forwards that a person writes: `me@box`, `box:/etc/hosts`, `8080:localhost:80`.
+namespace proc.cli
+
+struct Host { user: Option<str>, host: str }
+
+/// `[user@]host`. The port is never in it: after an IPv6 address nobody could tell it from the address.
+fn host_of(typed: str) -> Host fails { Trouble } {
+    let arg = std.text.trim(typed)
+    if std.text.split_whitespace(arg).len() > 1 { fail bad("'$arg': a host argument has no spaces") }
+    let user: Option<str> = .None
+    let rest = arg.clone()
+    if (try arg.find("@")) is .Ok(i) {
+        if i == 0 { fail bad("'$arg': empty user before '@'") }
+        user = .Some(arg[0..i].clone())
+        rest = arg[i + 1..arg.len()].clone()
+        if rest.contains("@") { fail bad("'$arg': more than one '@'; give a user that has one with --user / --ssh-user") }
+    }
+    if rest.starts_with("[") {
+        if !rest.ends_with("]") { fail bad("'$arg': write an IPv6 host as [addr], and its port with --port / --ssh-port") }
+        rest = rest[1..rest.len() - 1].clone()
+    }
+    if rest == "" { fail bad("'$arg': empty host") }
+    if rest.contains("/") || rest.contains("[") || rest.contains("]") { fail bad("'$arg': not a host") }
+    if ssh.ipv6(rest) is .None {
+        if rest.contains(":") { fail bad("'$arg': give the port with --port / --ssh-port, not as host:port") }
+        if rest.contains("%") { fail bad("'$arg': not a host") }
+    }
+    Host { user, host: rest }
+}
+
+struct Far { user: Option<str>, host: str, path: str }
+
+/// The far side of a copy: `[user@]host:path`. None: it is a path here, as `scp` sees it.
+fn far_side(arg: str) -> Option<Far> fails { Trouble } {
+    if arg.starts_with("/") || arg.starts_with("./") || arg.starts_with("../") { return .None }
+    let user: Option<str> = .None
+    let rest = arg.clone()
+    if (try arg.find("@")) is .Ok(i) {
+        let before = arg[0..i].clone()
+        if !before.contains(":") && !before.contains("/") && !before.contains("[") { user = .Some(before); rest = arg[i + 1..arg.len()].clone() }
+    }
+    let host = ""
+    let path = ""
+    if rest.starts_with("[") {
+        let close = rest.find("]") catch { _ => fail bad("'$arg': unclosed '[' in host") }
+        let after = rest[close + 1..rest.len()].clone()
+        if !after.starts_with(":") { fail bad("'$arg': expected ':' after ']' ([addr]:path)") }
+        host = rest[1..close].clone()
+        path = after[1..after.len()].clone()
+    } else {
+        let colon = rest.find(":") catch { _ => { if user is .Some(_) { fail bad("'$arg': missing ':path' after host") }; return .None } }
+        host = rest[0..colon].clone()
+        if host.contains("/") { return .None }
+        path = rest[colon + 1..rest.len()].clone()
+    }
+    if host == "" { fail bad("'$arg': empty host") }
+    if user == Option.Some("") { fail bad("'$arg': empty user before '@'") }
+    .Some(Far { user, host, path })
+}
+
+struct Copying { upload: bool, far: Far, here: str }
+
+/// One of the two is far away.
+fn copying(src: str, dst: str) -> Copying fails { Trouble } {
+    match (far_side(src)?, far_side(dst)?) {
+        (.Some(_), .Some(_)) => fail bad("both sides are remote; one side of `ssh copy` must be a local path"),
+        (.None, .None) => fail bad("neither side is remote; write the remote side as [user@]host:path"),
+        (.Some(far), .None) => Copying { upload: false, far: far.clone(), here: dst.clone() },
+        (.None, .Some(far)) => Copying { upload: true, far: far.clone(), here: src.clone() },
+    }
+}
+
+/// A path as the service needs it, that does not know where we are. It need not exist. A `/` at the end stays: it means into that folder.
+fn whole_path(path: str, cwd: str) -> str {
+    if path == "" { return cwd.clone() }
+    let parts: Vec<str> = []
+    for x in std.text.split(if path.starts_with("/") { path.clone() } else { "$cwd/$path" }, "/") {
+        if x == ".." { if parts.len() > 0 { let _ = try parts.pop() } } else if x != "" && x != "." { parts.push(x.clone()) }
+    }
+    let out = "/${std.text.join(parts, "/")}"
+    if out != "/" && (path.ends_with("/") || path == "." || path == ".." || path.ends_with("/.")) { out.push("/") }
+    out
+}
+
+struct Forward { bind_host: Option<str>, bind_port: u16, dest_host: str, dest_port: u16 }
+
+/// `[bind_host:]bind_port:dest_host:dest_port`, as for `ssh -L`. An IPv6 address stands in brackets.
+fn forward_of(spec: str) -> Forward fails { Trouble } {
+    let fields: Vec<str> = [""]
+    let inside = false
+    for i in 0..spec.len() {
+        let c = spec[i..i + 1].clone()
+        let k = fields.len() - 1
+        if c == "[" && !inside && fields[k] == "" { inside = true } else if c == "]" && inside { inside = false } else if c == ":" && !inside { fields.push("") } else { fields[k].push(c) }
+    }
+    if inside { fail bad("'$spec': unclosed '['") }
+    if fields.len() != 3 && fields.len() != 4 { fail bad("'$spec': expected [bind_host:]bind_port:dest_host:dest_port") }
+    let f = fields.len() - 3
+    if fields[f + 1] == "" { fail bad("'$spec': empty dest_host") }
+    // An empty name and `*` are all addresses of this machine, as for ssh.
+    let bind_host: Option<str> = if f == 0 { .None } else if fields[0] == "" || fields[0] == "*" { .Some("0.0.0.0") } else { .Some(fields[0].clone()) }
+    Forward { bind_host, bind_port: port_of(fields[f], "bind_port", spec)?, dest_host: fields[f + 1].clone(), dest_port: port_of(fields[f + 2], "dest_port", spec)? }
+}
+
+priv fn port_of(s: str, what: str, spec: str) -> u16 fails { Trouble } {
+    let n = std.text.parse_u64(s) ?? 0
+    if n == 0 || n > 65535 { fail bad("'$spec': $what '$s' is not a port (1-65535)") }
+    n.to_u16()
+}

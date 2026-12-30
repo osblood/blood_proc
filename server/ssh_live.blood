@@ -1,0 +1,76 @@
+/// What the domain `ssh` does: keys, hosts, and work on other boxes.
+namespace proc.ssh
+
+priv fn shown_key(k: KeyRow) -> SshKey { SshKey { name: k.name.clone(), key_type: k.key_type.clone(), public_key: k.public_key.clone(), fingerprint: k.fingerprint.clone(), comment: k.comment.clone(), is_default: k.is_default != 0, created_at: rpcbin.Time { secs: k.created_at } } }
+
+/// Logs in, does nothing, and says how that went.
+priv fn test_host(r: SshTestArgs) -> SshTestResult needs { sql.Db, proc.jobs.Places, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.ProcSys, std.os.Libc } {
+    let began = proc.jobs.now_ms()
+    let said: Result<Answer, rpcbin.Fault> = try { ask(way_to(proc.jobs.ExecTarget { kind: .Ssh, host: .Some(r.host.clone()), port: r.port, user: r.user.clone(), ssh_key: r.ssh_key.clone() }, true)?, "true", .None)? }
+    let elapsed_ms = (proc.jobs.now_ms() - began).to_u64()
+    match said {
+        .Err(e) => SshTestResult { elapsed_ms, error: e.text.clone() },
+        .Ok(a) => if a.code == 0 { SshTestResult { ok: true, host_fingerprint: a.fingerprint.clone(), new_host: a.new_host, elapsed_ms } } else { SshTestResult { elapsed_ms, error: "`true` exited ${a.code} on the remote host" } },
+    }
+}
+
+/// Once with the password, to put our key there; and then with the key, to see that it works.
+priv fn authorize(r: SshAuthorizeArgs) -> SshAuthorizeResult needs { sql.Db, proc.jobs.Places, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.ProcSys, std.os.Libc } fails { rpcbin.Fault } {
+    if r.password == "" { fail store.refused("password is required") }
+    let target = target_of(r.host, r.port, r.user, r.ssh_key)?
+    let wanted = target.ssh_key ?? ""
+    let row = if wanted == "" { usual_key()? } else { key_row(wanted)? }
+    let .Some(key) = row else { fail if wanted == "" { rpcbin.Fault { status: 1, code: -32002, text: "no ssh key stored: create one with ssh_key_ensure" } } else { no_key(wanted) } }
+    let script = ssh.authorize_script(key.public_key) catch { ssh.Error.Says { text } => fail proc.jobs.broke(text) }
+    let a = ask(way_to(target, false)?, "( $script )", .Some(r.password.clone()))?
+    let word = a.out.trim().clone()
+    if a.code != 0 || (word != "added" && word != "present") { fail proc.jobs.broke("could not update ~/.ssh/authorized_keys on ${proc.jobs.target_label(.Some(target))}: exit ${a.code} $word") }
+    let again: Result<Answer, rpcbin.Fault> = try { ask(way_to(proc.jobs.ExecTarget { ssh_key: .Some(key.name.clone()), ..target.clone() }, true)?, "true", .None)? }
+    SshAuthorizeResult { added: word == "added", host_fingerprint: a.fingerprint.clone(), new_host: a.new_host, key_login_ok: if again is .Ok(x) { x.code == 0 } else { false } }
+}
+
+/// Both names of a host: the one in the list, and what a person writes for it.
+priv fn forget_host(host: str) needs { sql.Db } fails { rpcbin.Fault } {
+    let raw = host.trim().clone()
+    let listed = host_row(raw)? is .Some(_)
+    let names: Vec<str> = [raw.clone()]
+    match (try ssh.ids_of(raw)) {
+        .Ok(both) => { let (id, old) = both; if !listed || id == raw || old == .Some(raw.clone()) { names = [id.clone()]; if old is .Some(o) { names.push(o.clone()) } } },
+        .Err(ssh.Error.Says { text }) => if !listed { fail store.refused(text) },
+    }
+    let gone = false
+    for n in names { if remove_host(n)? { gone = true } }
+    if !gone { fail rpcbin.Fault { status: 1, code: -32002, text: "no known host key for '${names[0]}'" } }
+}
+
+pub layer SshApi.Live: SshApi
+    needs { sql.Db, proc.jobs.Keeper, proc.jobs.Places, rpcbin.Caller, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.ProcSys, std.os.Libc, std.tasks.Tasks, std.sys.Random }
+{
+    fn ssh_key_list() -> std.Vec<SshKey> fails { rpcbin.Fault } { [shown_key(k) for k in all_keys()?] }
+    fn ssh_key_get(name: str) -> SshKey fails { rpcbin.Fault } { if key_row(name)? is .Some(k) { shown_key(k) } else { fail no_key(name) } }
+    fn ssh_key_generate(req: SshKeyGenerateArgs) -> SshKey fails { rpcbin.Fault } {
+        check_name(req.name)?
+        let comment = comment_or_default(req.comment)
+        let (private, public) = new_key(comment)?
+        shown_key(store_key(req.name, private, public, .Some(comment), req.r#default ?? false)?)
+    }
+    fn ssh_key_import(req: SshKeyImportArgs) -> SshKey fails { rpcbin.Fault } {
+        check_name(req.name)?
+        let (private, public) = taken_key(req.private_key, req.passphrase)?
+        shown_key(store_key(req.name, private, public, filled(req.comment), req.r#default ?? false)?)
+    }
+    fn ssh_key_ensure(req: SshKeyEnsureArgs) -> SshKey fails { rpcbin.Fault } { shown_key(ensure_key(req)?) }
+    fn ssh_key_set_default(name: str) -> bool fails { rpcbin.Fault } { if !choose_key(name)? { fail no_key(name) }; true }
+    fn ssh_key_delete(name: str) -> bool fails { rpcbin.Fault } { if !remove_key(name)? { fail no_key(name) }; drop_key_file(name); true }
+    fn ssh_key_authorize(req: SshAuthorizeArgs) -> SshAuthorizeResult fails { rpcbin.Fault } { authorize(req)? }
+    fn ssh_known_host_list() -> std.Vec<SshKnownHost> fails { rpcbin.Fault } { [SshKnownHost { host: h.host.clone(), key_type: h.key_type.clone(), fingerprint: h.fingerprint.clone(), first_seen: rpcbin.Time { secs: h.first_seen } } for h in all_hosts()?] }
+    fn ssh_known_host_delete(host: str) -> bool fails { rpcbin.Fault } { forget_host(host)?; true }
+    fn ssh_test(req: SshTestArgs) -> SshTestResult fails { rpcbin.Fault } { test_host(req) }
+    fn ssh_run(req: SshRunArgs) -> SshRunResult fails { rpcbin.Fault } { run_there(req)? }
+    fn ssh_run_result(req: SshRunWait) -> SshRunResult fails { rpcbin.Fault } { outcome(proc.jobs.job_id(req.sid.trim())?, req.wait_ms)? }
+    fn ssh_exec(req: SshExecArgs) -> str fails { rpcbin.Fault } { exec_there(req)? }
+    fn ssh_copy(req: SshCopyArgs) -> str fails { rpcbin.Fault } { copy_there(req)? }
+    fn ssh_tunnel_open(req: SshTunnelArgs) -> str fails { rpcbin.Fault } { open_tunnel(req)? }
+    fn ssh_tunnel_list() -> std.Vec<SshTunnelInfo> fails { rpcbin.Fault } { shown_tunnels()? }
+    fn ssh_tunnel_close(sid: str) -> bool fails { rpcbin.Fault } { close_tunnel(sid)?; true }
+}

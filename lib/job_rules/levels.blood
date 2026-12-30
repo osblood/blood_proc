@@ -1,0 +1,71 @@
+/// The level that a line of output says it has. The stream it came by says nothing: `tracing` writes all to stderr.
+namespace job_rules
+
+pub const DEBUG: u8 = 0
+pub const INFO: u8 = 1
+pub const NOTICE: u8 = 2
+pub const WARNING: u8 = 3
+pub const CRITICAL: u8 = 4
+pub const ERROR: u8 = 5
+
+/// Without the colours. Only `ESC [ ... letter` is known; of all else just the ESC and what follows it goes.
+pub fn plain(line: str) -> str {
+    if !line.contains("\u{1b}") { return line.clone() }
+    let from = std.bytes.of_str(line)
+    let out = std.bytes.Bytes.with_capacity(from.len())
+    let i: u64 = 0
+    while i < from.len() {
+        if from[i] != 27 { out.push_byte(from[i]); i += 1; continue }
+        i += 1
+        if i >= from.len() { break }
+        if from[i] != '[' {
+            // The whole character after ESC.
+            i += 1
+            while i < from.len() && from[i] >= 128 && from[i] < 192 { i += 1 }
+            continue
+        }
+        i += 1
+        while i < from.len() && !(from[i] >= '@' && from[i] <= '~') { i += 1 }
+        i += 1
+    }
+    out.to_str() ?? line.clone()
+}
+
+priv fn is_word_byte(b: u8) -> bool { (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') }
+
+priv fn named(word: str) -> Option<u8> {
+    match word {
+        "TRACE" | "DEBUG" => .Some(DEBUG),
+        "INFO" => .Some(INFO),
+        "NOTICE" => .Some(NOTICE),
+        "WARN" | "WARNING" => .Some(WARNING),
+        "CRIT" | "CRITICAL" | "FATAL" => .Some(CRITICAL),
+        "ERROR" | "ERR" => .Some(ERROR),
+        _ => .None,
+    }
+}
+
+/// Only in the first four words: after that it is what the line tells, and no level.
+pub fn level_of(line: str) -> u8 {
+    let clean = plain(line)
+    let seen: u64 = 0
+    let at: u64 = 0
+    let bytes = std.bytes.of_str(clean)
+    while seen < 4 {
+        while at < bytes.len() && (bytes[at] == ' ' || (bytes[at] >= 9 && bytes[at] <= 13)) { at += 1 }
+        if at >= bytes.len() { break }
+        let from = at
+        while at < bytes.len() && !(bytes[at] == ' ' || (bytes[at] >= 9 && bytes[at] <= 13)) { at += 1 }
+        let a = from
+        let z = at
+        while a < z && !is_word_byte(bytes[a]) { a += 1 }
+        while z > a && !is_word_byte(bytes[z - 1]) { z -= 1 }
+        let word = clean[a..z].clone()
+        if named(word) is .Some(l) { return l }
+        if seen == 0 && bytes[at - 1] == ':' && (word == "Error" || word == "error") { return ERROR }
+        seen += 1
+    }
+    INFO
+}
+
+pub fn is_error(level: u8) -> bool { level >= CRITICAL }

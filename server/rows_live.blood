@@ -1,0 +1,251 @@
+/// The row methods of the domain jobs, over the tables of hero_proc in place of those of `store`.
+namespace proc.jobs
+
+/// Rust gives at most this many in a list; a page gives all.
+priv const MOST_LISTED: i64 = 1000
+
+priv fn new_first(p: Option<PageOrder>) -> bool { p == Option.Some(PageOrder.SidDesc) }
+
+/// Which jobs a filter means. A process of a service is only shown to who asks for that service.
+priv fn jobs_found(verb: str, given: Option<JobFindParams>, most: i64) -> Vec<JobRow> needs { sql.Db } fails { rpcbin.Fault } {
+    let f = given ?? JobFindParams {}
+    let of: Option<str> = if f.service_sid is .Some(t) { t.exact() } else { .None }
+    let name: Option<str> = if f.name is .Some(t) { t.exact() } else { .None }
+    let run: Option<i64> = .None
+    if f.run_sid is .Some(t) { if t.exact() is .Some(sid) { run = .Some(job_id(sid)?) } }
+    let rows = jobs_wanted(Wanted { r#service: of, name, run, not_service: f.service_sid is .None && f.owner is .None, archived: .All, limit: if given is .None { most } else { -1 } })?
+    let kept = if given is .None { rows } else { [r.clone() for r in rows if job_fits(f, shown(r)?)] }
+    if given is .Some(_) && kept.len() > store.FIND_MOST { fail store.too_many(verb) }
+    kept
+}
+
+priv fn job_window(verb: str, r: JobPageReq, most: u64) -> store.Window needs { sql.Db } fails { rpcbin.Fault } {
+    store.window([sid_of(j.id) for j in jobs_found(verb, r.filter, -1)?], r.offset, r.limit, new_first(r.order), most)?
+}
+
+priv fn stats_found(verb: str, given: Option<JobStatsFindParams>) -> Vec<JobRow> needs { Healths, sql.Db } fails { rpcbin.Fault } {
+    let f = given ?? JobStatsFindParams {}
+    let kept = [j.clone() for j in jobs_wanted(Wanted { archived: .All })? if stats_fit(f, stats_of(j))]
+    if given is .Some(_) && kept.len() > store.FIND_MOST { fail store.too_many(verb) }
+    kept
+}
+
+priv fn runs_found(verb: str, given: Option<RunFindParams>) -> Vec<Run> needs { sql.Db } fails { rpcbin.Fault } {
+    let all = [run_shown(r) for r in all_runs()?]
+    let Option.Some(f) = given else { return all }
+    let kept = [r.clone() for r in all if run_fits(f, r)]
+    if kept.len() > store.FIND_MOST { fail store.too_many(verb) }
+    kept
+}
+
+/// The names of services and schedules are their sids: a page has them in the order of the alphabet.
+priv fn named_window(names: Vec<str>, offset: Option<u64>, limit: Option<u64>, last_first: bool, most: u64) -> store.Window fails { rpcbin.Fault } {
+    // `store.window` orders by number: so it gets the places, and we put the names back.
+    let w = store.window([rpcbin.sid_of(i) for i in 0..names.len()], offset, limit, last_first, most)?
+    store.Window { sids: [names[rpcbin.number_of(s) ?? 0].clone() for s in w.sids], total: w.total, next: w.next }
+}
+
+/// A schedule with what its jobs say of it.
+pub fn schedule_shown(s: Schedule) -> Schedule needs { sql.Db } fails { rpcbin.Fault } {
+    let active = active_of_schedule(s.name)?
+    let last = jobs_wanted(Wanted { name: .Some(s.name.clone()), tags: ["scheduled"], archived: .All, limit: 1 })?
+    Schedule { active_jobs: active, last_run: if last.is_empty() { .None } else { time_of(last[0].created_at) }, ..s.clone() }
+}
+
+priv fn schedules_found(given: Option<ScheduleFindParams>) -> Vec<Schedule> needs { sql.Db } fails { rpcbin.Fault } {
+    let all = [schedule_shown(s)? for s in all_schedules()?]
+    if given is .Some(f) { [s.clone() for s in all if schedule_fits(f, s)] } else { all }
+}
+
+priv fn services_found(given: Option<ServiceFindParams>) -> Vec<Service> needs { sql.Db } fails { rpcbin.Fault } {
+    let all = all_services()?
+    if given is .Some(f) { [s.clone() for s in all if service_fits(f, s)] } else { all }
+}
+
+/// A caller can say all of a job but what it runs and who made it.
+priv fn save_job(data: Job) -> str needs { sql.Db, rpcbin.Caller, std.sys.Clock } fails { rpcbin.Fault } {
+    if data.service_sid is .Some(s) && s != "" { fail store.refused("a service's processes are created by service_start, not job_set; a job set here belongs to a run or to nothing") }
+    let id = if data.sid is .Some(s) && s != "" { job_id(s)? } else { 0 }
+    let kept: Option<JobRow> = if id == 0 { .None } else { job_row(id)? }
+    if kept is .Some(k) { not_of_service(k, "change")? }
+    let run: Option<i64> = if data.run_sid is .Some(r) && r != "" { .Some(job_id(r)?) } else { .None }
+    let j = JobRow {
+        action: data.name.clone(), action_id: if data.name == "" { .None } else { .Some(data.name.clone()) }, description: if data.description == "" { .None } else { .Some(data.description.clone()) },
+        spec_json: spec_text(spec_of("{}")), phase: store.word(data.status), attempt: data.attempt.to_i64(), created_at: now_ms(), started_at: ms_of(data.started_at), finished_at: ms_of(data.finished_at),
+        exit_code: (data.exit_code ?? 0).to_i64(), error: data.error.clone(), tags_json: std.json.encode(data.tags), run_id: run, run_at: ms_of(data.run_at), is_process: data.is_process,
+        archived: data.archived, step: data.step.clone(), steps_done: data.steps_done.to_i64(), steps_total: data.steps_total.to_i64(),
+    }
+    let .Some(k) = kept else {
+        check_headroom(1)?
+        let flow = rpcbin.Caller.who().flow
+        let tags = data.tags.clone()
+        if flow != "" && !tags.contains("flow:$flow") { tags.push("flow:$flow") }
+        return sid_of(add_job(JobRow { tags_json: std.json.encode(tags), ..j })?)
+    }
+    // Its process and when it was made are what we know, not what a caller says.
+    let _ = sql"UPDATE jobs SET description = ${j.description}, phase = ${j.phase}, attempt = ${j.attempt}, started_at = ${j.started_at}, finished_at = ${j.finished_at}, exit_code = ${j.exit_code}, error = ${j.error},
+        tags_json = ${j.tags_json}, run_id = ${j.run_id}, run_at = ${j.run_at}, is_process = ${j.is_process}, archived = ${j.archived}, step = ${j.step}, steps_done = ${j.steps_done}, steps_total = ${j.steps_total} WHERE id = ${k.id}".exec() catch { e => fail store.broken(e) }
+    sid_of(k.id)
+}
+
+priv fn save_stats(id: i64, cpu: Option<f64>, memory: Option<i64>, uptime: Option<i64>, samples: Option<i64>) needs { sql.Db } fails { rpcbin.Fault } {
+    let _ = sql"UPDATE jobs SET cpu_percent = $cpu, memory_bytes = $memory, uptime_secs = $uptime, stats_samples = $samples WHERE id = $id".exec() catch { e => fail store.broken(e) }
+}
+
+priv fn put_stats(data: JobStats) -> str needs { sql.Db } fails { rpcbin.Fault } {
+    let j = the_job(data.job_sid)?
+    save_stats(j.id, .Some(data.cpu_percent.to_f64()), .Some(data.memory_bytes.to_i64()), .Some(data.uptime_secs.to_i64()), .Some(data.stats_samples.to_i64()))?
+    data.job_sid.clone()
+}
+
+priv fn save_run(data: Run) -> str needs { sql.Db, rpcbin.Caller, std.sys.Clock } fails { rpcbin.Fault } {
+    let r = run_taken(data)?
+    if r.id == 0 { return sid_of(put_run(RunRow { submitter: submitter(), ..r })?) }
+    if run_row(r.id)? is .Some(k) { r.submitter = k.submitter.clone(); r.created_at = k.created_at }
+    sid_of(put_run(r)?)
+}
+
+priv fn save_schedule(data: Schedule) -> str needs { sql.Db, std.sys.Clock } fails { rpcbin.Fault } {
+    let name = if data.name.trim() != "" { data.name.clone() } else { data.sid.clone() ?? "" }
+    if name.trim() == "" { fail store.refused("schedule requires a name") }
+    check_spec(ExecSpec { name: name.clone(), ..data.job.clone() }, "schedule")?
+    let line = data.policy.cron.trim().clone()
+    if line != "" { let _ = job_rules.Cron.of(line) catch { job_rules.BadCron { why } => fail store.refused("invalid cron ${std.json.encode(line)}: $why") } }
+    put_schedule(Schedule { name: name.clone(), ..data.clone() })?
+    name
+}
+
+pub layer JobsRows.Own: JobsRows needs { Healths, sql.Db, store.Place, Keeper, Places, rpcbin.Caller, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Stdio, std.sys.ProcSys } {
+    fn job_get(sid: str) -> Job fails { rpcbin.Fault } { shown(the_job(sid)?)? }
+    fn job_set(data: Job) -> str fails { rpcbin.Fault } { save_job(data)? }
+    fn job_delete(sid: str) -> bool fails { rpcbin.Fault } {
+        let .Some(j) = job_row(job_id(sid)?)? else { return false }
+        not_of_service(j, "remove")?
+        delete_job(j)?
+    }
+    fn job_list() -> Vec<str> fails { rpcbin.Fault } { [sid_of(j.id) for j in jobs_found("list", .None, MOST_LISTED)?] }
+    fn job_list_full() -> Vec<Job> fails { rpcbin.Fault } { [shown(j)? for j in jobs_found("list", .None, MOST_LISTED)?] }
+    fn job_exists(sid: str) -> bool fails { rpcbin.Fault } { job_row(job_id(sid)?)? is .Some(_) }
+    fn job_find(params: Option<JobFindParams>) -> Vec<str> fails { rpcbin.Fault } { [sid_of(j.id) for j in jobs_found("job_find", params, MOST_LISTED)?] }
+    fn job_page(req: Option<JobPageReq>) -> SidPage fails { rpcbin.Fault } {
+        let w = job_window("job_page", req ?? JobPageReq {}, store.PAGE_MOST)?
+        SidPage { sids: w.sids.clone(), total: .Some(w.total), next_offset: w.next }
+    }
+    fn job_page_full(req: Option<JobPageReq>) -> JobPageResult fails { rpcbin.Fault } {
+        let w = job_window("job_page_full", req ?? JobPageReq {}, store.PAGE_FULL_MOST)?
+        JobPageResult { items: [shown(the_job(s)?)? for s in w.sids], total: .Some(w.total), next_offset: w.next }
+    }
+    fn job_stats_get(sid: str) -> JobStats fails { rpcbin.Fault } { stats_of(the_job(sid)?) }
+    fn job_stats_set(data: JobStats) -> str fails { rpcbin.Fault } { put_stats(data)? }
+    fn job_stats_delete(sid: str) -> bool fails { rpcbin.Fault } {
+        let .Some(j) = job_row(job_id(sid)?)? else { return false }
+        save_stats(j.id, .None, .None, .None, .None)?
+        true
+    }
+    fn job_stats_list() -> Vec<str> fails { rpcbin.Fault } { [sid_of(j.id) for j in jobs_wanted(Wanted { limit: MOST_LISTED })?] }
+    fn job_stats_list_full() -> Vec<JobStats> fails { rpcbin.Fault } { [stats_of(j) for j in jobs_wanted(Wanted { limit: MOST_LISTED })?] }
+    fn job_stats_exists(sid: str) -> bool fails { rpcbin.Fault } { job_row(job_id(sid)?)? is .Some(_) }
+    fn job_stats_find(params: Option<JobStatsFindParams>) -> Vec<str> fails { rpcbin.Fault } { [sid_of(j.id) for j in stats_found("job_stats_find", params)?] }
+    fn job_stats_page(req: Option<JobStatsPageReq>) -> SidPage fails { rpcbin.Fault } {
+        let r = req ?? JobStatsPageReq {}
+        let w = store.window([sid_of(j.id) for j in stats_found("job_stats_page", r.filter)?], r.offset, r.limit, new_first(r.order), store.PAGE_MOST)?
+        SidPage { sids: w.sids.clone(), total: .Some(w.total), next_offset: w.next }
+    }
+    fn job_stats_page_full(req: Option<JobStatsPageReq>) -> JobStatsPageResult fails { rpcbin.Fault } {
+        let r = req ?? JobStatsPageReq {}
+        let w = store.window([sid_of(j.id) for j in stats_found("job_stats_page_full", r.filter)?], r.offset, r.limit, new_first(r.order), store.PAGE_FULL_MOST)?
+        JobStatsPageResult { items: [stats_of(the_job(s)?) for s in w.sids], total: .Some(w.total), next_offset: w.next }
+    }
+
+    fn run_get(sid: str) -> Run fails { rpcbin.Fault } { run_shown(the_run(sid)?) }
+    fn run_set(data: Run) -> str fails { rpcbin.Fault } { save_run(data)? }
+    fn run_delete(sid: str) -> bool fails { rpcbin.Fault } {
+        let r = the_run(sid)?
+        let _ = delete_jobs(jobs_of_run(r.id)?)?
+        drop_run(r.id)?
+    }
+    fn run_list() -> Vec<str> fails { rpcbin.Fault } { [r.sid.clone() ?? "" for r in newest_runs()?] }
+    fn run_list_full() -> Vec<Run> fails { rpcbin.Fault } { newest_runs()? }
+    fn run_exists(sid: str) -> bool fails { rpcbin.Fault } { run_row(job_id(sid)?)? is .Some(_) }
+    fn run_find(params: Option<RunFindParams>) -> Vec<str> fails { rpcbin.Fault } { [r.sid.clone() ?? "" for r in runs_found("run_find", params)?] }
+    fn run_page(req: Option<RunPageReq>) -> SidPage fails { rpcbin.Fault } {
+        let r = req ?? RunPageReq {}
+        let w = store.window([x.sid.clone() ?? "" for x in runs_found("run_page", r.filter)?], r.offset, r.limit, new_first(r.order), store.PAGE_MOST)?
+        SidPage { sids: w.sids.clone(), total: .Some(w.total), next_offset: w.next }
+    }
+    fn run_page_full(req: Option<RunPageReq>) -> RunPageResult fails { rpcbin.Fault } {
+        let r = req ?? RunPageReq {}
+        let w = store.window([x.sid.clone() ?? "" for x in runs_found("run_page_full", r.filter)?], r.offset, r.limit, new_first(r.order), store.PAGE_FULL_MOST)?
+        RunPageResult { items: [run_shown(the_run(s)?) for s in w.sids], total: .Some(w.total), next_offset: w.next }
+    }
+
+    fn schedule_get(sid: str) -> Schedule fails { rpcbin.Fault } { if schedule_row(sid)? is .Some(s) { schedule_shown(s)? } else { fail said_gone("schedule '$sid' not found") } }
+    fn schedule_set(data: Schedule) -> str fails { rpcbin.Fault } { save_schedule(data)? }
+    fn schedule_delete(sid: str) -> bool fails { rpcbin.Fault } { if drop_schedule(sid)? { true } else { fail said_gone("schedule '$sid' not found") } }
+    fn schedule_list() -> Vec<str> fails { rpcbin.Fault } { [s.name.clone() for s in all_schedules()?] }
+    fn schedule_list_full() -> Vec<Schedule> fails { rpcbin.Fault } { schedules_found(.None)? }
+    fn schedule_exists(sid: str) -> bool fails { rpcbin.Fault } { schedule_row(sid)? is .Some(_) }
+    fn schedule_find(params: Option<ScheduleFindParams>) -> Vec<str> fails { rpcbin.Fault } { [s.name.clone() for s in schedules_found(params)?] }
+    fn schedule_page(req: Option<SchedulePageReq>) -> SidPage fails { rpcbin.Fault } {
+        let r = req ?? SchedulePageReq {}
+        let w = named_window([s.name.clone() for s in schedules_found(r.filter)?], r.offset, r.limit, new_first(r.order), store.PAGE_MOST)?
+        SidPage { sids: w.sids.clone(), total: .Some(w.total), next_offset: w.next }
+    }
+    fn schedule_page_full(req: Option<SchedulePageReq>) -> SchedulePageResult fails { rpcbin.Fault } {
+        let r = req ?? SchedulePageReq {}
+        let w = named_window([s.name.clone() for s in schedules_found(r.filter)?], r.offset, r.limit, new_first(r.order), store.PAGE_FULL_MOST)?
+        let items: Vec<Schedule> = []
+        for name in w.sids { if schedule_row(name)? is .Some(s) { items.push(schedule_shown(s)?) } }
+        SchedulePageResult { items, total: .Some(w.total), next_offset: w.next }
+    }
+
+    fn service_get(sid: str) -> Service fails { rpcbin.Fault } { the_service(sid)? }
+    fn service_set(data: Service) -> str fails { rpcbin.Fault } { save_service(data)? }
+    fn service_delete(sid: str) -> bool fails { rpcbin.Fault } {
+        if service_row(sid)? is .None { fail said_gone("service '$sid' not found") }
+        // Those that need it cannot be without it: they go first, each with its jobs.
+        for d in dependents_of(sid, all_services()?) { let _ = delete_service(d)? }
+        delete_service(sid)?
+    }
+    fn service_list() -> Vec<str> fails { rpcbin.Fault } { [s.name.clone() for s in all_services()?] }
+    fn service_list_full() -> Vec<Service> fails { rpcbin.Fault } { all_services()? }
+    fn service_exists(sid: str) -> bool fails { rpcbin.Fault } { service_row(sid)? is .Some(_) }
+    fn service_find(params: Option<ServiceFindParams>) -> Vec<str> fails { rpcbin.Fault } { [s.name.clone() for s in services_found(params)?] }
+    fn service_page(req: Option<ServicePageReq>) -> SidPage fails { rpcbin.Fault } {
+        let r = req ?? ServicePageReq {}
+        let w = named_window([s.name.clone() for s in services_found(r.filter)?], r.offset, r.limit, new_first(r.order), store.PAGE_MOST)?
+        SidPage { sids: w.sids.clone(), total: .Some(w.total), next_offset: w.next }
+    }
+    fn service_page_full(req: Option<ServicePageReq>) -> ServicePageResult fails { rpcbin.Fault } {
+        let r = req ?? ServicePageReq {}
+        let found = services_found(r.filter)?
+        let w = named_window([s.name.clone() for s in found], r.offset, r.limit, new_first(r.order), store.PAGE_FULL_MOST)?
+        let items: Vec<Service> = []
+        for name in w.sids { for s in found { if s.name == name { items.push(s.clone()) } } }
+        ServicePageResult { items, total: .Some(w.total), next_offset: w.next }
+    }
+
+    fn export(dir: str) -> i64 fails { rpcbin.Fault } {
+        store.export_folder(dir, "jobs")?
+        let jobs = jobs_found("export", .None, MOST_LISTED)?
+        write_rows(dir, [shown(j)? for j in jobs])? + write_rows(dir, [stats_of(j) for j in jobs])? + write_rows(dir, newest_runs()?)? + write_rows(dir, schedules_found(.None)?)? + write_rows(dir, all_services()?)?
+    }
+    fn seed(dir: str) -> i64 fails { rpcbin.Fault } {
+        store.need_folder(dir)?
+        let n: i64 = 0
+        for (file, x) in read_rows<Job>(dir) { n += seeded(file, try save_job(x)) }
+        for (file, x) in read_rows<JobStats>(dir) { n += seeded(file, try put_stats(x)) }
+        for (file, x) in read_rows<Run>(dir) { n += seeded(file, try save_run(x)) }
+        for (file, x) in read_rows<Schedule>(dir) { n += seeded(file, try save_schedule(x)) }
+        for (file, x) in read_rows<Service>(dir) { n += seeded(file, try save_service(x)) }
+        n
+    }
+    fn plan(dir: str) -> i64 fails { rpcbin.Fault } { fail cannot_converge("plan") }
+    fn apply(dir: str) -> i64 fails { rpcbin.Fault } { fail cannot_converge("apply") }
+}
+
+priv fn newest_runs() -> Vec<Run> needs { sql.Db } fails { rpcbin.Fault } { let all = all_runs()?; [run_shown(all[i]) for i in 0..std.num.min(all.len(), MOST_LISTED.to_u64())] }
+
+pub fn the_run(sid: str) -> RunRow needs { sql.Db } fails { rpcbin.Fault } { if run_row(job_id(sid)?)? is .Some(r) { r.clone() } else { fail gone("run", sid) } }
+
+pub fn drop_run(id: i64) -> bool needs { sql.Db } fails { rpcbin.Fault } { (sql"DELETE FROM runs WHERE id = $id".exec() catch { e => fail store.broken(e) }) > 0 }

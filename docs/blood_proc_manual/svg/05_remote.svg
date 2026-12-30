@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 330" width="960" height="330" font-family="ui-monospace, Menlo, Consolas, 'DejaVu Sans Mono', monospace" role="img" aria-label="A job on another box, over ssh">
+<defs><marker id="r" markerWidth="9" markerHeight="8" refX="8" refY="4" orient="auto"><path d="M0 0L9 4L0 8z" fill="#ff4258"/></marker><marker id="d" markerWidth="9" markerHeight="8" refX="8" refY="4" orient="auto"><path d="M0 0L9 4L0 8z" fill="#c9c3bc"/></marker></defs>
+<rect width="960" height="330" fill="#0a0a0a"/>
+<rect x="20" y="60" width="230" height="130" rx="6" fill="#161413" stroke="#3a3431" stroke-width="1.5"/>
+<text x="34" y="86" font-size="15" fill="#f4f1ee" font-weight="600">The job here</text>
+<text x="34" y="109" font-size="13" fill="#c9c3bc">its log, its time, its</text>
+<text x="34" y="129" font-size="13" fill="#c9c3bc">retries: as any job</text>
+<rect x="330" y="60" width="240" height="130" rx="6" fill="#161413" stroke="#ff4258" stroke-width="2"/>
+<text x="344" y="86" font-size="15" fill="#f4f1ee" font-weight="600">Helper, then ssh</text>
+<text x="344" y="109" font-size="13" fill="#c9c3bc">our key, our known</text>
+<text x="344" y="129" font-size="13" fill="#c9c3bc">hosts; nothing of</text>
+<text x="344" y="149" font-size="13" fill="#c9c3bc">your ~/.ssh</text>
+<rect x="690" y="60" width="250" height="130" rx="6" fill="#161413" stroke="#3a3431" stroke-width="1.5"/>
+<text x="704" y="86" font-size="15" fill="#f4f1ee" font-weight="600">The other box</text>
+<text x="704" y="109" font-size="13" fill="#c9c3bc">the first time its key is</text>
+<text x="704" y="129" font-size="13" fill="#c9c3bc">kept, later it must show</text>
+<text x="704" y="149" font-size="13" fill="#c9c3bc">the same one</text>
+<polyline points="250,125 328,125" fill="none" stroke="#ff4258" stroke-width="2" marker-end="url(#r)"/>
+<polyline points="570,125 688,125" fill="none" stroke="#ff4258" stroke-width="2" marker-end="url(#r)"/>
+<rect x="20" y="16" width="85" height="24" fill="#ff4258"/>
+<text x="28" y="33" font-size="14" fill="#0a0a0a" font-weight="600">THIS BOX</text>
+<rect x="690" y="16" width="102" height="24" fill="#ff4258"/>
+<text x="698" y="33" font-size="14" fill="#0a0a0a" font-weight="600">OVER THERE</text>
+<rect x="20" y="220" width="179" height="24" fill="#ff4258"/>
+<text x="28" y="237" font-size="14" fill="#0a0a0a" font-weight="600">THREE KINDS OF WORK</text>
+<rect x="20" y="254" width="290" height="64" rx="6" fill="#161413" stroke="#3a3431" stroke-width="1.5"/>
+<text x="34" y="280" font-size="15" fill="#f4f1ee" font-weight="600">A command</text>
+<text x="34" y="303" font-size="13" fill="#c9c3bc">with its exit code</text>
+<rect x="335" y="254" width="290" height="64" rx="6" fill="#161413" stroke="#3a3431" stroke-width="1.5"/>
+<text x="349" y="280" font-size="15" fill="#f4f1ee" font-weight="600">A copy</text>
+<text x="349" y="303" font-size="13" fill="#c9c3bc">files or folders, by sftp</text>
+<rect x="650" y="254" width="290" height="64" rx="6" fill="#161413" stroke="#3a3431" stroke-width="1.5"/>
+<text x="664" y="280" font-size="15" fill="#f4f1ee" font-weight="600">A tunnel</text>
+<text x="664" y="303" font-size="13" fill="#c9c3bc">held open, connects again</text>
+</svg>

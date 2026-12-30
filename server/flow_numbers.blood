@@ -1,0 +1,36 @@
+/// The number of a flow: what a caller, a run and its jobs have in common, so that their logs can be found together.
+/// hero_router, hero_reflex and hero_proc each count by themselves, and no two give out the same.
+namespace proc.jobs
+
+priv const PARTIES: u64 = 3
+/// We are the third.
+priv const OURS: u64 = 2
+priv const MOST: u64 = 2176782335
+/// So many numbers are taken from the file at once. Those of a program that ends are lost, never given twice.
+priv const BLOCK: u64 = 64
+
+@derive(Copy) pub struct FlowNumbers { priv next: u64, priv until: u64 }
+
+/// `count` as others see it: at least four of `0-9a-z`.
+pub fn flow_sid(count: u64) -> str {
+    let n = (count * PARTIES + OURS + 1) % MOST
+    if n == 0 { n = OURS + 1 }
+    let digits = "0123456789abcdefghijklmnopqrstuvwxyz"
+    let out = ""
+    while n > 0 || out.len() < 4 { let d = n % 36; out = "${digits[d..d + 1]}$out"; n /= 36 }
+    out
+}
+
+pub fn FlowNumbers.take(mut f: FlowNumbers, folder: str) -> str needs { std.sys.Fs } {
+    if f.next >= f.until {
+        let path = "$folder/contributor_3.seq"
+        let kept: u64 = std.num.parse_u64((std.sys.Fs.read_text(path) catch { _ => "0" }).trim()) catch { _ => 0 }
+        f.next = std.num.max(f.next, kept)
+        f.until = f.next + BLOCK
+        // Without the folder we count on by ourselves: better a number twice than no job.
+        std.sys.Fs.make_dir_all(folder) ?? ()
+        std.sys.Fs.write_atomic(path, std.bytes.of_str("${f.until}\n").view_of()) ?? ()
+    }
+    f.next += 1
+    flow_sid(f.next - 1)
+}

@@ -1,0 +1,37 @@
+/// A session as a caller sees it, and the errors of this domain. Numbers of 64 bits are text: JavaScript cannot hold them.
+namespace proc.pty
+
+pub fn fault_of(t: tty.Trouble) -> rpcbin.Fault {
+    let (status, code) = match t { .NotFound { .. } => (1u8, -32002i64), .Unauthorized { .. } => (4u8, -32001i64), .Invalid { .. } => (1u8, -32602i64), .Limit { .. } => (1u8, -32602i64), .Internal { .. } => (1u8, -32603i64), _ => (1u8, -32000i64) }
+    rpcbin.Fault { status, code, text: t.text(), data: .Some(t.data()) }
+}
+
+fn modes_shown(s: Option<proc.jobs.Sampled>) -> Option<PtyTermios> {
+    if s is .Some(x) { .Some(PtyTermios { icanon: x.modes.icanon, echo: x.modes.echo, isig: x.modes.isig, iexten: x.modes.iexten, sampled_at_offset: "${x.at}" }) } else { .None }
+}
+
+/// The resizes from byte `from` up to `to`.
+fn resizes_between(t: proc.jobs.Tty, from: u64, to: Option<u64>) -> Vec<PtyResizeRec> {
+    let last = to ?? t.ring.end()
+    [PtyResizeRec { geometry_gen: "${r.number}", cols: r.cols, rows: r.rows, prev_cols: r.cols_before, prev_rows: r.rows_before, at_offset: "${r.at}" } for r in t.resizes if r.at >= from && r.at <= last]
+}
+
+fn shown_of(mut t: proc.jobs.Tty, now: u64) -> PtyInfo {
+    let seats = [PtyAttachment { attachment_id: s.id.clone(), principal: s.who.clone(), role: if s.writes { .Writer } else { .Viewer }, created_ms: s.since, last_activity_ms: s.active, acked_offset: "${s.acked}" } for s in t.seats.list(now)]
+    let lease: Option<PtyLease> = .None
+    if t.seats.lease(now) is .Some(l) { lease = .Some(PtyLease { attachment_id: l.seat.clone(), principal: l.who.clone(), writer_epoch: "${l.epoch}", last_activity_ms: l.active, in_grace: t.seats.hold(now) is .Grace }) }
+    let over = t.gone is .Some(_)
+    PtyInfo {
+        sid: proc.jobs.sid_of(t.id), name: t.launch.name.clone(), owner: t.launch.owner.clone(), tags: t.launch.tags.clone(), argv: t.launch.argv.clone(), state: if over { .Exited } else { .Running },
+        incarnation: "${t.number}", pid: if over { 0 } else { t.pid.to_u32() }, cols: t.cols, rows: t.rows, geometry_gen: "${t.geometry}", ring_start: "${t.ring.start()}", ring_end: "${t.ring.end()}", ring_bytes: t.ring.size(),
+        writer_epoch: "${t.seats.epoch()}", lease, attachments: seats, termios: modes_shown(t.modes), exit_code: if t.gone is .Some(g) { .Some(g.code.to_i32()) } else { .None }, created_ms: t.began.to_u64(),
+    }
+}
+
+fn granted(mut t: proc.jobs.Tty, g: tty.Granted, now: u64) -> PtyAttachResult {
+    let i = shown_of(mut t, now)
+    PtyAttachResult {
+        attachment_id: g.seat.clone(), role: if g.writes { .Writer } else { .Viewer }, writer_available: g.free, writer_epoch: if g.epoch is .Some(e) { .Some("$e") } else { .None }, applied_seq: "${g.applied}", incarnation: i.incarnation.clone(),
+        cols: i.cols, rows: i.rows, geometry_gen: i.geometry_gen.clone(), ring_start: i.ring_start.clone(), ring_end: i.ring_end.clone(), termios: i.termios.clone(), lease: i.lease.clone(), resizes: resizes_between(t, t.ring.start(), .None),
+    }
+}

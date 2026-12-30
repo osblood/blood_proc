@@ -1,0 +1,11 @@
+namespace process
+
+test "who listens, from the text of the kernel" {
+    let text = "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n   0: 0100007F:1F90 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 777 1 0\n   1: 0100007F:1F90 0100007F:9999 01 00000000:00000000 00:00000000 00000000  1000        0 888 1 0\n"
+    assert listening_in(text, 8080) == ["777"] && listening_in(text, 8081).is_empty()
+}
+
+test "a name with stars" {
+    assert name_fits("hero_db", "hero_*") && name_fits("hero_db", "*_db") && name_fits("hero_db", "*o_d*") && name_fits("hero_db", "hero_db")
+    assert !name_fits("hero_db", "hero") && !name_fits("my_hero_db", "hero_*")
+}

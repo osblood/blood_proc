@@ -1,0 +1,59 @@
+/// What programs ask of a terminal, and what a terminal answers, in the output of a session.
+namespace tty
+
+/// Finds questions that have one answer for every terminal. Without anybody who looks, we answer them ourselves: programs wait
+/// for it when they start.
+pub struct Questions { priv step: u8, priv body: str }
+pub fn Questions.new() -> Questions { Questions { step: 0, body: "" } }
+
+priv fn answer_to(body: str, last: u8) -> str {
+    if last == 'c' { if body == "" || body == "0" { return "\u{1b}[?62;22c" }; if body == ">" || body == ">0" { return "\u{1b}[>0;10;0c" } }
+    if last == 'n' && body == "5" { return "\u{1b}[0n" }
+    ""
+}
+
+pub fn Questions.answers(mut q: Questions, part: [u8]) -> Vec<str> {
+    let out: Vec<str> = []
+    for b in part {
+        if q.step == 2 {
+            if b >= 0x30 && b <= 0x3f && q.body.len() < 16 { q.body.push(std.text.from_utf8_lossy([b])); continue }
+            // A space to a slash may stand between; it belongs to none of ours.
+            if b >= 0x20 && b <= 0x2f { q.body.push(" "); continue }
+            if b >= 0x40 && b <= 0x7e { let a = answer_to(q.body, b); if a != "" { out.push(a) } }
+            q.step = if b == 0x1b { 1 } else { 0 }
+        } else if q.step == 1 && b == '[' { q.step = 2; q.body = "" } else { q.step = if b == 0x1b { 1 } else { 0 } }
+    }
+    out
+}
+
+/// Takes the answers of terminals out of the output. A program that does not read its input lets the tty echo them, and then
+/// they stand between the text: `ESC [ 12 ; 5 R` and `ESC [ ? 62 ; 22 c`.
+pub struct Echoes { priv held: std.bytes.Bytes }
+pub fn Echoes.new() -> Echoes { Echoes { held: std.bytes.Bytes.new() } }
+
+priv fn is_answer(held: [u8], last: u8) -> bool {
+    let digits: u64 = 0
+    let parts: u64 = 0
+    let from: u64 = 2
+    let asked = held.len() > 2 && (held[2] == '?' || held[2] == '>')
+    if asked { from = 3 }
+    for i in from..held.len() { if held[i] == ';' { if digits == 0 { return false }; parts += 1; digits = 0 } else { digits += 1 } }
+    if digits == 0 { return false }
+    if last == 'c' { asked } else { !asked && parts == 1 }
+}
+
+pub fn Echoes.without(mut e: Echoes, part: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for b in part {
+        let n = e.held.len()
+        if n == 0 { if b == 0x1b { e.held.push_byte(b) } else { out.push(b) }; continue }
+        let goes_on = if n == 1 { b == '[' } else { (b >= '0' && b <= '9') || b == ';' || (n == 2 && (b == '?' || b == '>')) }
+        if goes_on && n < 64 { e.held.push_byte(b); continue }
+        let gone = n > 1 && (b == 'R' || b == 'c') && is_answer(e.held.view_of(), b)
+        if !gone { for x in e.held.view_of() { out.push(x) } }
+        e.held.clear()
+        if gone { continue }
+        if b == 0x1b { e.held.push_byte(b) } else { out.push(b) }
+    }
+    out
+}

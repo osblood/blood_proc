@@ -1,0 +1,428 @@
+# Terminal: the shell sessions hero_proc owns, live, as on hero_proc's own
+# Terminal screen. On the left the session tree: groups with what runs in
+# them, CPU and memory; a click opens a session, a double click opens a
+# group's sessions side by side, and every row has a menu. On the right up to
+# six panes, each a real terminal (the Terminal component): every key,
+# colours, full-screen programs, the size following the pane, the history with
+# Shift+PageUp or the wheel, Cmd+C and Cmd+V. The output comes on hero_proc's
+# stream (`/api/terminal/events`).
+view terminal "Terminal"
+
+import "widgets/frame"
+
+use hero_proc.terminal
+
+# What the panes show, which one has the focus, and how they are laid out.
+# The open panes and the focused one are in the address (PROC-X-R02).
+state panes: [string] = [] route
+state focused: string = "" route
+state layout: string = "grid"
+state zoom: bool = False
+state font: int = 13
+state collapsed: [string] = []
+state find: string = ""
+state stats_open: bool = False
+# The dialogs.
+state creating: bool = False
+state new_parent: string = ""
+state new_name: string = ""
+state new_cwd: string = ""
+state new_command: string = ""
+state new_shell: string = ""
+state renaming: string = ""
+state rename_to: string = ""
+state dev_open: bool = False
+state dev_query: string = ""
+# Where dev shells go: `dev` for the owner; a test opens them under its own
+# prefix (`test_nvs/dev`) so it never touches the owner's dev sessions.
+state dev_prefix: string = "dev"
+# Sessions still to make, one after the other (twins, dev shells), and the
+# ones made, opened side by side when the last is there.
+state todo: [{name: string, cwd: string}] = []
+state made: [string] = []
+# What opens side by side when the last session is made ([] = the ones made).
+state open_after: [string] = []
+
+query tree = hero_proc.terminal.terminal_tree(prefix="")
+    remote
+    refresh every 5s
+query stats = hero_proc.terminal.terminal_stats(name=focused)
+    remote
+    when stats_open and focused != ""
+    refresh every 3s
+query catalog = hero_proc.terminal.terminal_dev_catalog()
+    remote
+    when dev_open
+
+let nodes = tree.?value.orValue([])
+let sessions = nodes.filter(n, n.is_session)
+let session_paths = sessions.map(n, n.path)
+let shown = nodes.filter(n, not collapsed.exists(c, n.path.startsWith(c + "/")) and (find == "" or n.path.contains(find)))
+let cols = zoom or size(panes) <= 1 ? 1 : (layout == "cols" ? size(panes) : (layout == "rows" ? 1 : (size(panes) <= 4 ? 2 : 3)))
+let lines = zoom ? 1 : (size(panes) + cols - 1) / cols
+let pane_h = math.greatest(180, (ui.height - 250) / math.greatest(lines, 1) - 44)
+let visible = zoom ? panes.filter(p, p == focused) : panes
+let here = sessions.filter(n, n.path == focused)
+let cwd_here = here.map(n, n.?session.?cwd_now.orValue("")).first().orValue("")
+# The dev shells the typed list opens: services by name, category or deployment.
+let dev_svcs = catalog.?value.?services.orValue([])
+let dev_deps = catalog.?value.?deployments.orValue([])
+let dev_cats = catalog.?value.?categories.orValue([])
+let dev_warn = catalog.?value.?warning.orValue("")
+let dev_tokens = dev_query.split(",").map(t, t.trim()).filter(t, t != "")
+let dev_deployed = dev_deps.filter(d, d.name in dev_tokens).map(d, d.services).flatten()
+let dev_services = dev_svcs.filter(s, s.name in dev_tokens or s.category in dev_tokens or s.name in dev_deployed)
+let dev_root = dev_prefix.trim() == "" ? "dev" : dev_prefix.trim()
+let dev_all = dev_services.map(s, [{name=dev_root + "/" + s.category + "/" + s.name + "/1", cwd=s.cwd}, {name=dev_root + "/" + s.category + "/" + s.name + "/2", cwd=s.cwd}]).flatten()
+# A service that has its dev shells already is reused, not doubled (PROC-TERM-R33).
+let dev_new = dev_all.filter(t, not sessions.exists(n, n.path == t.name))
+let dev_reused = dev_all.filter(t, sessions.exists(n, n.path == t.name))
+# Each category and deployment with how many services it opens (PROC-TERM-R34).
+let dev_hint = dev_cats.map(c, {name=c, n=dev_svcs.filter(s, s.category == c).size()}) + dev_deps.map(d, {name=d.name, n=size(d.services)})
+
+fn parent(path: string) -> string = path.contains("/") ? path.substring(0, path.lastIndexOf("/")) : ""
+fn leaf(path: string) -> string = path.contains("/") ? path.substring(path.lastIndexOf("/") + 1) : path
+fn mb(b: int) -> string = string(b / 1048576) + " MB"
+# The sessions at or under a path: what ending it ends.
+fn inside(xs: [string], path: string) -> [string] = xs.filter(x, x == path || x.startsWith(path + "/"))
+
+# Open one session alone; add one to the panes; open several side by side.
+action open(name: string) = local
+    do
+        set panes = [name]
+        set focused = name
+        set zoom = False
+action add(name: string) = local
+    do
+        set panes = (name in panes or size(panes) >= 6) ? panes : panes + [name]
+        set focused = name
+action open_all(names: [string], how: string) = local
+    do
+        set panes = size(names) > 6 ? names.slice(0, 6) : names
+        set focused = names.first().orValue("")
+        set layout = how
+        set zoom = False
+action close_pane(name: string) = local
+    do
+        set panes = panes.filter(p, p != name)
+        set focused = (focused == name ? panes.filter(p, p != name).first().orValue("") : focused)
+        set zoom = False
+
+action create = call hero_proc.terminal.terminal_create(req={name=(new_parent == "" ? new_name.trim() : new_parent + "/" + new_name.trim()), cwd=new_cwd.trim(), command=new_command.trim(), shell=new_shell.trim()})
+    remote
+    on ok
+        set creating = False
+        add(name=result.name)
+        reload tree
+    on err: toast error err.message
+
+action split(dir: string) = call hero_proc.terminal.terminal_split(req={name=focused, dir=dir})
+    remote
+    on ok
+        set panes = size(panes) >= 6 ? panes : panes + [result.name]
+        set focused = result.name
+        set layout = (dir == "down" ? "rows" : "cols")
+        reload tree
+    on err: toast error err.message
+
+action duplicate(name: string) = call hero_proc.terminal.terminal_duplicate(req={name=name})
+    remote
+    on ok
+        add(name=result.name)
+        reload tree
+    on err: toast error err.message
+
+action rename = call hero_proc.terminal.terminal_rename(req={from=renaming, to=rename_to.trim()})
+    remote
+    on ok
+        set panes = panes.map(p, p == renaming or p.startsWith(renaming + "/") ? rename_to.trim() + p.substring(size(renaming)) : p)
+        set focused = (focused == renaming or focused.startsWith(renaming + "/") ? rename_to.trim() + focused.substring(size(renaming)) : focused)
+        set renaming = ""
+        reload tree
+    on err: toast error err.message
+
+action move_top(path: string) = call hero_proc.terminal.terminal_rename(req={from=path, to=leaf(path)})
+    remote
+    on ok
+        set panes = panes.map(p, p == path or p.startsWith(path + "/") ? leaf(path) + p.substring(size(path)) : p)
+        reload tree
+    on err: toast error err.message
+
+action kill(name: string, all: bool) = call hero_proc.terminal.terminal_kill(req={name=name, recursive=all})
+    remote
+    confirm {title=(size(inside(session_paths, name)) > 1 ? "End " + string(size(inside(session_paths, name))) + " sessions under " + name + "?" : "End the session " + name + "?"), effect="The shells end and every process running in them is killed. This cannot be undone.", object=[["Sessions", size(inside(session_paths, name)) <= 6 ? inside(session_paths, name).join(", ") : inside(session_paths, name).slice(0, 6).join(", ") + " and " + string(size(inside(session_paths, name)) - 6) + " more"]], verb="End"}
+    on ok
+        set panes = panes.filter(p, p != name and not p.startsWith(name + "/"))
+        set focused = (focused == name or focused.startsWith(name + "/") ? "" : focused)
+        reload tree
+    on err: toast error err.message
+
+action signal(name: string, sig: string) = call hero_proc.terminal.terminal_signal(req={name=name, signal=sig})
+    remote
+    on ok: toast ("Sent " + sig + " to " + name)
+    on err: toast error err.message
+
+# Make the sessions of `todo` one after the other; open them when done.
+action make_next() = call hero_proc.terminal.terminal_create(req={name=todo.first().orValue({name="", cwd=""}).name, cwd=todo.first().orValue({name="", cwd=""}).cwd})
+    remote
+    on ok
+        set made = made + [result.name]
+        set todo = todo.slice(1, size(todo))
+        if size(todo) > 0: make_next()
+        if size(todo) == 0: open_all(names=(size(open_after) > 0 ? open_after : made), how=(size(made) <= 2 && size(open_after) <= 2 ? "cols" : "grid"))
+        if size(todo) == 0: reload tree
+    on err
+        set todo = []
+        toast error err.message
+
+# Two shells below a session, in the directory it is in.
+action twin(name: string) = local
+    do
+        set todo = [{name=name + "/1", cwd=cwd_here}, {name=name + "/2", cwd=cwd_here}]
+        set made = []
+        set open_after = []
+        make_next()
+
+# Make what is missing, then open every dev shell of the choice: the ones
+# that were there already are attached again, never made twice.
+action dev_start = local
+    do
+        set todo = dev_new
+        set made = []
+        set open_after = dev_all.map(t, t.name)
+        set dev_open = False
+        if size(dev_new) > 0: make_next()
+        if size(dev_new) == 0: open_all(names=dev_all.map(t, t.name), how=(size(dev_all) <= 2 ? "cols" : "grid"))
+
+fn pane_idx(ps: [string], cur: string) -> int = lists.range(size(ps)).filter(i, ps.slice(i, i + 1).first().orValue("") == cur).first().orValue(0)
+fn move_pane(ps: [string], cur: string, step: int) -> string = size(ps) == 0 ? "" : !ps.exists(p, p == cur) ? ps.first().orValue("") : ps.slice((pane_idx(ps, cur) + step + size(ps)) % size(ps), ((pane_idx(ps, cur) + step + size(ps)) % size(ps)) + 1).first().orValue("")
+
+# The pane keys (PROC-TERM-R24, R23): Ctrl+Shift only, so every other key
+# reaches the shell (PROC-TERM-R11).
+command zoom_pane "Zoom the pane, or back to the split" keys="Ctrl+Shift+Enter"
+    if size(panes) > 1: set zoom = not zoom
+command next_pane "Focus the next pane" keys="Ctrl+Shift+ArrowRight Ctrl+Shift+ArrowDown"
+    set focused = move_pane(panes, focused, 1)
+command prev_pane "Focus the previous pane" keys="Ctrl+Shift+ArrowLeft Ctrl+Shift+ArrowUp"
+    set focused = move_pane(panes, focused, -1)
+
+ProcFrame "terminal" crumbs=[{label="Processes", to="main"}, {label="Terminals", to=""}]
+    PageHead "Terminals" sub=("sessions: " + string(size(sessions)) + " · " + string(size(panes)) + " open")
+        Button "New shell" tone=primary
+            on click
+                set new_parent = ""
+                set new_name = ""
+                set new_cwd = ""
+                set new_command = ""
+                set new_shell = ""
+                set creating = True
+        Button "New dev session"
+            on click
+                set dev_query = ""
+                set dev_open = True
+        Button (stats_open ? "Hide stats" : "Stats") disabled=(focused == "")
+            on click: set stats_open = not stats_open
+    LoadError of=tree title="Could not load the sessions" method="hero_proc.terminal.terminal_tree" retry=true
+        on retry: reload tree
+    Row gap=4 align=start
+        Column gap=2 width="290px"
+            TextInput value<=>find placeholder="Find a session"
+            Column gap=0
+                for n in shown key n.path max 400
+                    ContextMenu key=n.path
+                        El class=(n.path == focused ? "ni on" : "ni") label=("Session " + n.path) title=(n.is_session ? string(n.?session.?state.orValue("running")) + " · " + n.?session.?cwd_now.orValue(n.?session.?cwd.orValue("")) : string(n.sessions) + " sessions")
+                            style = "padding-left:" + string(6 + (n.depth - 1) * 14) + "px"
+                            on click
+                                if n.is_session: open(name=n.path)
+                                if not n.is_session: set collapsed = (n.path in collapsed ? collapsed.filter(c, c != n.path) : collapsed + [n.path])
+                            on dblclick: open_all(names=sessions.filter(s, s.path.startsWith(n.path + "/")).map(s, s.path), how="grid")
+                            Row gap=2 align=center
+                                Text (n.sessions > (n.is_session ? 1 : 0) ? (n.path in collapsed ? "▸" : "▾") : "·") tone=mut
+                                Text n.leaf
+                                Spacer
+                                if n.is_session
+                                    Text n.?session.?foreground.orValue("") tone=mut size=14
+                                Text (string(int(n.cpu_percent)) + "%") tone=mut size=14
+                        slot menu
+                            if n.is_session
+                                MenuItem "Open" icon="terminal"
+                                    on click: open(name=n.path)
+                                MenuItem "Add to split" disabled=(n.path in panes or size(panes) >= 6)
+                                    on click: add(name=n.path)
+                            if n.sessions > (n.is_session ? 1 : 0)
+                                MenuItem ("Open the " + string(n.sessions) + " inside, side by side")
+                                    on click: open_all(names=sessions.filter(s, s.path.startsWith(n.path + "/")).map(s, s.path), how="grid")
+                                MenuItem (n.path in collapsed ? "Expand" : "Collapse")
+                                    on click: set collapsed = (n.path in collapsed ? collapsed.filter(c, c != n.path) : collapsed + [n.path])
+                            MenuSeparator
+                            MenuItem "New session inside…" icon="plus"
+                                on click
+                                    set new_parent = n.path
+                                    set new_name = ""
+                                    set new_cwd = ""
+                                    set new_command = ""
+                                    set creating = True
+                            if n.is_session and n.?session.?kind.orValue("") == "session"
+                                MenuItem "Create twin" shortcut="two shells below"
+                                    on click
+                                        set focused = n.path
+                                        twin(name=n.path)
+                                MenuItem "Duplicate" icon="copy"
+                                    on click: duplicate(name=n.path)
+                            MenuItem "Rename…" icon="edit"
+                                on click
+                                    set renaming = n.path
+                                    set rename_to = n.path
+                            if parent(n.path) != ""
+                                MenuItem "Move to top level"
+                                    on click: move_top(path=n.path)
+                            MenuItem "Copy name"
+                                on click: copy n.path
+                            if n.?session.?command.orValue("") != ""
+                                MenuItem "Copy start command"
+                                    on click: copy n.?session.?command.orValue("")
+                            MenuSeparator
+                            if n.is_session
+                                MenuItem "Interrupt (INT)"
+                                    on click: signal(name=n.path, sig="INT")
+                            if n.?session.?kind.orValue("session") == "session"
+                                MenuItem (n.sessions > 1 ? "End all inside (" + string(n.sessions) + ")" : "End session") icon="trash" tone=danger
+                                    on click: kill(name=n.path, all=(n.sessions > 1 or not n.is_session))
+                empty
+                    EmptyState "No terminal sessions. A session keeps running when you leave."
+        Column gap=2 grow=1
+            if size(panes) > 0
+                Row gap=2 align=center
+                    Segmented ["grid", "cols", "rows"] value<=>layout labels=["Grid", "Side by side", "Stacked"]
+                    Button (zoom ? "Back to the split" : "Zoom") size=sm disabled=(size(panes) < 2)
+                        on click: set zoom = not zoom
+                    Button "Split right" size=sm disabled=(focused == "" or size(panes) >= 6)
+                        on click: split(dir="right")
+                    Button "Split down" size=sm disabled=(focused == "" or size(panes) >= 6)
+                        on click: split(dir="down")
+                    Spacer
+                    Button "A−" size=sm disabled=(font <= 9)
+                        on click: set font = font - 1
+                    Button "A+" size=sm disabled=(font >= 22)
+                        on click: set font = font + 1
+            Grid columns=cols gap=2
+                for p in visible key p max 6
+                    Column gap=1
+                        Row gap=2 align=center
+                            El (p == focused ? "●" : "○") class="mut"
+                            El p tag="b"
+                            for n in sessions.filter(s, s.path == p) key n.path max 1
+                                Text n.?session.?title.orValue("") tone=mut size=14
+                                Text n.?session.?foreground.orValue("") tone=mut size=14
+                                Text (string(n.?session.?cols.orValue(0)) + "×" + string(n.?session.?rows.orValue(0))) tone=mut size=14
+                            Spacer
+                            Button "Focus" size=sm disabled=(p == focused)
+                                on click: set focused = p
+                            MenuButton "Signal" size=sm key=p
+                                slot menu
+                                    MenuItem "Interrupt (INT)"
+                                        on click: signal(name=p, sig="INT")
+                                    MenuItem "Terminate (TERM)"
+                                        on click: signal(name=p, sig="TERM")
+                                    MenuItem "Hang up (HUP)"
+                                        on click: signal(name=p, sig="HUP")
+                                    MenuItem "Quit (QUIT)"
+                                        on click: signal(name=p, sig="QUIT")
+                                    MenuItem "Stop (TSTP)"
+                                        on click: signal(name=p, sig="TSTP")
+                                    MenuItem "Continue (CONT)"
+                                        on click: signal(name=p, sig="CONT")
+                                    MenuItem "Kill (KILL)" tone=danger
+                                        on click: signal(name=p, sig="KILL")
+                            Button "Close pane" size=sm
+                                on click: close_pane(name=p)
+                            Button "End" size=sm tone=danger
+                                on click: kill(name=p, all=False)
+                        El tag=(p == focused ? "section" : "div")
+                            Terminal p font_size=font height=(string(zoom ? math.greatest(180, ui.height - 300) : pane_h) + "px") focus=(p == focused)
+                                on exit
+                                    toast ("The session " + p + " has ended")
+                                    reload tree
+                empty
+                    EmptyState "Pick a session on the left, or start a new shell"
+            if stats_open and focused != ""
+                Card title=("Stats · " + focused)
+                    LoadError of=stats title="Could not load the figures" method="hero_proc.terminal.terminal_stats" retry=true
+                        on retry: reload stats
+                    match stats
+                        loading
+                            Skeleton rows=3
+                        # A failed read is said once, by the LoadError above.
+                        err _
+                        ok s
+                            Column gap=2
+                                KeyValue
+                                    items = [["CPU", string(int(s.cpu_percent)) + "%"], ["Memory", mb(s.memory_bytes)], ["Processes", string(s.process_count)], ["Up", string(s.uptime_secs / 60) + " min"], ["Running", s.foreground], ["Directory", s.cwd_now]]
+                                Table s.processes as pr key=string(pr.pid) page_size=0 search=false
+                                    Col "Pid" width="80px"
+                                        Text string(pr.pid) tone=mut
+                                    Col "Process"
+                                        Text pr.name tone=(pr.foreground ? "iris" : "text")
+                                    Col "Command"
+                                        ShortId pr.cmd keep=70
+                                    Col "CPU" width="70px" by=pr.cpu_percent
+                                        Text (string(int(pr.cpu_percent)) + "%")
+                                    Col "Memory" width="90px" by=pr.memory_bytes
+                                        Text mb(pr.memory_bytes)
+    Modal (new_parent == "" ? "New shell" : "New shell in " + new_parent) open=creating
+        on close: set creating = False
+        Column gap=3
+            Field "Name" hint="A path such as work/api; the part after the last / is the session"
+                TextInput value<=>new_name placeholder="dev/notes"
+            Field "Directory" hint="Empty: your home"
+                TextInput value<=>new_cwd placeholder="~"
+            Field "Start command" hint="Run in the shell when it starts; the shell stays open after it"
+                TextInput value<=>new_command placeholder="htop"
+            Field "Shell" hint="Empty: the default, /bin/zsh on macOS"
+                TextInput value<=>new_shell placeholder="/bin/zsh"
+        slot actions
+            Button "Cancel"
+                on click: set creating = False
+            Button "Start" tone=primary disabled=(new_name.trim() == "" or create.running)
+                on click: create()
+    Modal ("Rename " + renaming) open=(renaming != "")
+        on close: set renaming = ""
+        Column gap=3
+            Field "New path" hint="A group moves with every session inside it; nothing restarts"
+                TextInput value<=>rename_to
+        slot actions
+            Button "Cancel"
+                on click: set renaming = ""
+            Button "Rename" tone=primary disabled=(rename_to.trim() == "" or rename_to.trim() == renaming)
+                on click: rename()
+    Modal "New dev session" open=dev_open
+        on close: set dev_open = False
+        Column gap=3
+            Text "Two shells per service, in its checkout, under <prefix>/<category>/<service>. Name services, categories or deployments, separated by commas." tone=mut
+            TextInput value<=>dev_query placeholder="hero_proc, core"
+            Field "Prefix" hint="dev for your own; a test opens its shells under its own prefix"
+                TextInput value<=>dev_prefix placeholder="dev"
+            LoadError of=catalog title="Could not load the catalog" method="hero_proc.terminal.terminal_dev_catalog" retry=true
+                on retry: reload catalog
+            if dev_warn != ""
+                Note dev_warn
+            Row gap=1 wrap=true
+                for h in dev_hint key h.name max 60
+                    Chip (h.name + " · " + string(h.n))
+                        on click: set dev_query = (dev_query.trim() == "" ? h.name : dev_query.trim() + ", " + h.name)
+            Table dev_svcs as s key=s.name page_size=8 search=true placeholder="Find a service"
+                Col "Service"
+                    Chip s.name
+                        on click: set dev_query = (dev_query.trim() == "" ? s.name : dev_query.trim() + ", " + s.name)
+                Col "Category" width="120px" filter=true by=s.category
+                    Text s.category tone=mut
+                Col "Checkout"
+                    ShortId s.cwd keep=40
+            Text ("Opens " + string(size(dev_new)) + " new shells for " + string(size(dev_services)) + " services; " + string(size(dev_reused)) + " are there already and are attached") tone=mut
+            if size(dev_all) > 0
+                Text (dev_all.map(t, t.name + (t.name in dev_reused.map(r, r.name) ? " (attached)" : "")).join(" · ")) tone=faint size=14
+        slot actions
+            Button "Cancel"
+                on click: set dev_open = False
+            Button "Open" tone=primary disabled=(size(dev_all) == 0)
+                on click: dev_start()

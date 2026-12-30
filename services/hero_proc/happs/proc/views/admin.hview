@@ -1,0 +1,255 @@
+# Administration (PROC-ADM-S01): hero_proc's own control and the clean-up
+# that touches many objects, grouped by risk — everyday, stops things,
+# erases everything. Every action counts what it would touch before the
+# click and asks with that count (UI-R07); infrastructure asks twice; Reset
+# needs the phrase typed. No demo button (PROC-ADM-R33).
+view admin "Administration"
+
+import "widgets/frame"
+import "widgets/system"
+
+use hero_proc.jobs
+use hero_proc.system
+
+# The age the purge counts back from, in milliseconds (24 hours at first).
+state purge_ms: int = 86400000
+# The dry run's count and the age it was counted for; Delete deletes only
+# after a count for the age on screen.
+state purge_n: int = -1
+state purge_for: int = 0
+# The last clean-up's result, per kind (PROC-ADM-R14).
+state report: string = ""
+# Diagnosis, read on request.
+state show_tree: bool = False
+state show_state: bool = False
+
+# hero_proc's version, commit and start (system.info).
+query proc_info = hero_proc.system.info()
+    remote
+query stats = hero_proc.system.stats()
+    remote
+    refresh every 15s
+query counts = hero_proc.system.job_counts()
+    remote
+    refresh every 15s
+query statuses = hero_proc.jobs.service_status_all()
+    remote
+    refresh every 15s
+# Small, bounded lists, read whole to count what a clean-up would touch.
+query runs = hero_proc.jobs.run_list_full()
+    remote
+    refresh every 30s
+query schedules = hero_proc.jobs.schedule_list_full()
+    remote
+    refresh every 30s
+query test_jobs = hero_proc.jobs.job_query_count(filter={tags=["test"], include_archived=true, archived_only=false, offset=0})
+    remote
+    refresh every 30s
+query tree = hero_proc.system.process_tree(name="")
+    remote
+    when show_tree
+# `state` reads only, but its name reads like a write to the checker: an action.
+state dump_text: string = ""
+action read_dump = call hero_proc.system.state()
+    remote
+    on ok: set dump_text = result
+    on err: set dump_text = "state: " + err.message
+
+let services = statuses.?value.orValue([])
+let failed_services = services.filter(s, string(s.state) == "failed").map(s, s.?name.orValue(""))
+let not_running = services.filter(s, !(string(s.state) in ["running", "starting"])).map(s, s.?name.orValue(""))
+# What job_clean deletes: the jobs that are over and not archived.
+let finished_jobs = counts.?value.?active.orValue(0) - counts.?value.?running.orValue(0) - counts.?value.?pending.orValue(0) - counts.?value.?waiting.orValue(0) - counts.?value.?retrying.orValue(0)
+let finished_runs = runs.?value.orValue([]).filter(r, string(r.status) in ["succeeded", "failed", "cancelled"]).size()
+# What schedule_clean deletes: schedules that will never fire again.
+let now = int(ui.now)
+let ended_schedules = schedules.?value.orValue([]).filter(s, !s.?enabled.orValue(true) || (s.policy.?cron.orValue("") == "" && s.policy.?interval_ms.orValue(0) == 0) || (s.policy.?end_time.orValue(0) > 0 && s.policy.?end_time.orValue(0) < now))
+let total_services = services.size()
+fn names(xs: [string]) -> string = size(xs) <= 6 ? xs.join(", ") : xs.slice(0, 6).join(", ") + " and " + string(size(xs) - 6) + " more"
+fn age(ms: int) -> string = ms % 86400000 == 0 ? string(ms / 86400000) + (ms == 86400000 ? " day" : " days") : string(ms / 3600000) + (ms == 3600000 ? " hour" : " hours")
+
+action restart_failed = call hero_proc.jobs.service_restart_failed()
+    remote
+    confirm {title="Restart " + string(size(failed_services)) + " failed services?", effect="Their failed jobs are stopped and they start again: " + names(failed_services) + ".", object=[["Services", names(failed_services)]], verb="Restart", tone="primary"}
+    on ok
+        toast ok ("Restarting " + names(failed_services)) action "Open Services": go services
+        reload statuses
+    on err: toast error ("service_restart_failed: " + err.message)
+
+action start_all = call hero_proc.jobs.service_start_all()
+    remote
+    confirm {title="Start every service?", effect=string(size(not_running)) + " of " + string(total_services) + " services are not running and would start: " + names(not_running) + ". Running services are left as they are.", object=[["Would start", string(size(not_running)) + " services"]], verb="Start all", tone="primary"}
+    on ok
+        toast ok "Starting every service" action "Open Services": go services
+        reload statuses
+    on err: toast error ("service_start_all: " + err.message)
+
+action stop_all = call hero_proc.jobs.service_stop_all()
+    remote
+    confirm {title="Stop all " + string(total_services) + " services?", effect="Every service stops, hero_router and this app included: the app loses its connection and cannot start them again. To bring them back, run on the machine: lab service core start (or hero_proc service start-all).", object=[["Services", string(total_services) + ", hero_router included"]], verb="Stop all", twice=true}
+    on ok: toast ok "Stopping every service"
+    on err: toast error ("service_stop_all: " + err.message)
+
+action clean_jobs = call hero_proc.jobs.job_clean()
+    remote
+    confirm {title="Clean " + string(finished_jobs) + " finished jobs?", effect="The jobs that are over (succeeded, failed, cancelled) and not archived are deleted with their logs. Running jobs stay.", object=[["Finished jobs", string(finished_jobs)]], verb="Clean"}
+    on ok
+        set report = "Cleaned " + string(result) + " finished jobs."
+        toast ok ("Cleaned " + string(result) + " finished jobs") action "Open Jobs": go jobs
+        reload counts
+    on err: set report = "Cleaning jobs failed: " + err.message
+
+action clean_runs = call hero_proc.jobs.run_clean()
+    remote
+    confirm {title="Clean " + string(finished_runs) + " finished runs?", effect="Runs that are over are deleted with their jobs and logs.", object=[["Finished runs", string(finished_runs)]], verb="Clean"}
+    on ok
+        set report = "Cleaned " + string(result) + " finished runs."
+        toast ok ("Cleaned " + string(result) + " finished runs") action "Open Runs": go runs
+        reload runs
+    on err: set report = "Cleaning runs failed: " + err.message
+
+action clean_schedules = call hero_proc.jobs.schedule_clean()
+    remote
+    confirm {title="Clean " + string(size(ended_schedules)) + " ended schedules?", effect="Schedules that will never fire again (disabled, no timing, or past their end) are deleted with the jobs they fired.", object=[["Schedules", names(ended_schedules.map(s, s.?name.orValue("")))]], verb="Clean"}
+    on ok
+        set report = "Cleaned " + string(result) + " ended schedules."
+        toast ok ("Cleaned " + string(result) + " ended schedules") action "Open Schedules": go schedules
+        reload schedules
+    on err: set report = "Cleaning schedules failed: " + err.message
+
+# Dry run first (PROC-ADM-R12): nothing is deleted.
+action purge_count = call hero_proc.jobs.job_purge(req={dry_run=True, older_than_ms=purge_ms})
+    remote
+    on ok
+        set purge_n = result
+        set purge_for = purge_ms
+    on err: toast error ("job_purge: " + err.message)
+
+action purge = call hero_proc.jobs.job_purge(req={dry_run=False, older_than_ms=purge_for})
+    remote
+    confirm {title="Delete " + string(purge_n) + " jobs older than " + age(purge_for) + "?", effect="The finished jobs older than that are deleted for good, with their logs. The dry run counted " + string(purge_n) + " just now.", object=[["Jobs", string(purge_n)], ["Older than", age(purge_for)]], verb="Delete", type=string(purge_n)}
+    on ok
+        set report = "Purged " + string(result) + " jobs older than " + age(purge_for) + (result != purge_n ? " (the dry run counted " + string(purge_n) + ")." : ".")
+        set purge_n = -1
+        reload counts
+    on err: set report = "Purging failed: " + err.message
+
+# Only jobs tagged `test` (PROC-ADM-R13): never another finished job.
+action clean_test = call hero_proc.jobs.job_delete_matching(filter={tags=["test"], include_archived=true, archived_only=false, offset=0})
+    remote
+    confirm {title="Delete " + string(test_jobs.?value.orValue(0)) + " test jobs?", effect="Only jobs tagged test are deleted, with their logs. No other job, run or service is touched.", object=[["Jobs tagged test", string(test_jobs.?value.orValue(0))]], verb="Delete"}
+    on ok
+        set report = "Deleted " + string(result) + " test jobs."
+        reload test_jobs
+        reload counts
+    on err: set report = "Cleaning test data failed: " + err.message
+
+action reboot = call hero_proc.system.reboot()
+    remote
+    confirm {title="Reboot hero_proc?", effect="The supervisor restarts itself; the services keep running. This app shows that hero_proc does not answer until it is back, then carries on by itself.", object=[["Service", "hero_proc"]], verb="Reboot", twice=true}
+    on ok: toast ok "hero_proc is restarting"
+    on err: toast error ("reboot: " + err.message)
+
+action upgrade = call hero_proc.system.upgrade()
+    remote
+    confirm {title="Upgrade hero_proc in place?", effect="hero_proc re-executes its installed binary; running processes are handed over and keep running.", object=[["Service", "hero_proc"]], verb="Upgrade", tone="primary", twice=true}
+    on ok: toast ok ("Upgraded to " + result.?version.orValue("?") + ", " + string(result.?kept.orValue(0)) + " processes kept")
+    on err: toast error ("upgrade: " + err.message)
+
+action shutdown = call hero_proc.system.shutdown(force=false)
+    remote
+    confirm {title="Shut down hero_proc?", effect="Every service stops and hero_proc exits. This app does not come back by itself: start hero_proc again on the machine with lab service core start.", object=[["Service", "hero_proc"], ["Start again with", "lab service core start"]], verb="Shut down", twice=true}
+    on ok: toast ok "hero_proc is shutting down"
+    on err: toast error ("shutdown: " + err.message)
+
+action reset_all = call hero_proc.system.wipe_all()
+    remote
+    confirm {title="Reset hero_proc on this node?", effect="Erases every service (" + string(total_services) + "), run (" + string(runs.?value.orValue([]).size()) + "), job (" + string(counts.?value.?total.orValue(0)) + "), schedule (" + string(schedules.?value.orValue([]).size()) + ") and log, and kills their processes. This app goes away with hero_router; set the node up again with lab.", object=[["Services", string(total_services)], ["Runs", string(runs.?value.orValue([]).size())], ["Jobs", string(counts.?value.?total.orValue(0))], ["Schedules", string(schedules.?value.orValue([]).size())]], verb="Reset all", type="reset all", twice=true}
+    on ok: toast ok "hero_proc was reset"
+    on err: toast error ("wipe_all: " + err.message)
+
+ProcFrame "admin" crumbs=[{label="Processes", to="main"}, {label="Administration", to=""}]
+    PageHead "Administration" sub="Supervisor control and clean-up, grouped by risk"
+    Row gap=4 align=stretch wrap=true
+        Box surface=card padding=4 grow=1
+            Column gap=2
+                El "hero_proc" tag="b"
+                LoadError of=stats title="Could not load hero_proc's figures" method="hero_proc.system.stats" retry=true
+                    on retry: reload stats
+                KeyValue [["Version", proc_info.?value.?version.orValue("…")], ["Commit", proc_info.?value.?commit.orValue("").substring(0, size(proc_info.?value.?commit.orValue("")) > 12 ? 12 : size(proc_info.?value.?commit.orValue("")))], ["PID", string(proc_info.?value.?pid.orValue(0))], ["Node", ui.node == "" ? "local" : ui.node], ["Database", "jobs " + string(counts.?value.?total.orValue(0)) + " · runs " + string(runs.?value.orValue([]).size()) + " · schedules " + string(schedules.?value.orValue([]).size())], ["Services", string(stats.?value.?service_count.orValue(0))]]
+                Row gap=2 align=center
+                    Text "Its own memory" tone=mut
+                    Size stats.?value.?server_memory_bytes.orValue(0)
+                Row gap=2 wrap=true
+                    Button "Upgrade in place…" disabled=upgrade.running
+                        on click: upgrade()
+                    Button "Reboot hero_proc…" disabled=reboot.running
+                        on click: reboot()
+        Box surface=card padding=4 grow=1
+            Column gap=3
+                El "Everyday clean-up" tag="b"
+                AdminRow "Restart failed services" what=(size(failed_services) == 0 ? "none failed" : string(size(failed_services)) + " failed: " + names(failed_services)) loading=(statuses.loading && !statuses.?value.hasValue())
+                    Button "Restart failed…" size=sm disabled=(restart_failed.running || size(failed_services) == 0)
+                        on click: restart_failed()
+                AdminRow "Start all services" what=(string(size(not_running)) + " not running") loading=(statuses.loading && !statuses.?value.hasValue())
+                    Button "Start all…" size=sm disabled=(start_all.running || !statuses.?value.hasValue())
+                        on click: start_all()
+                AdminRow "Clean finished jobs" what=(string(finished_jobs) + " finished") loading=(counts.loading && !counts.?value.hasValue())
+                    Button "Clean jobs…" size=sm disabled=(clean_jobs.running || !counts.?value.hasValue() || finished_jobs <= 0)
+                        on click: clean_jobs()
+                AdminRow "Clean finished runs" what=(string(finished_runs) + " finished") loading=(runs.loading && !runs.?value.hasValue())
+                    Button "Clean runs…" size=sm disabled=(clean_runs.running || finished_runs == 0)
+                        on click: clean_runs()
+                AdminRow "Clean ended schedules" what=(string(size(ended_schedules)) + " ended") loading=(schedules.loading && !schedules.?value.hasValue())
+                    Button "Clean schedules…" size=sm disabled=(clean_schedules.running || size(ended_schedules) == 0)
+                        on click: clean_schedules()
+    Box surface=card padding=4
+        Column gap=3
+            El "Purge old jobs" tag="b"
+            Row gap=3 align=center wrap=true
+                Text "Finished jobs older than" tone=mut
+                DurationInput value<=>purge_ms ms=true units=["hours", "days"] min=3600000
+                    on change: set purge_n = -1
+                Button "Count (dry run)" disabled=purge_count.running
+                    on click: purge_count()
+                if purge_n >= 0 && purge_for == purge_ms
+                    Text ("Would delete " + string(purge_n) + " jobs and their logs older than " + age(purge_for) + " (dry run, just now)") weight=medium
+                Spacer
+                Button ("Delete " + (purge_n >= 0 && purge_for == purge_ms ? string(purge_n) + " jobs…" : "jobs…")) tone=danger disabled=(purge.running || purge_n <= 0 || purge_for != purge_ms)
+                    on click: purge()
+            Row gap=3 align=center wrap=true
+                Text ("Clean test data: only jobs tagged test (" + string(test_jobs.?value.orValue(0)) + " now), nothing else.") tone=mut size=14
+                Spacer
+                Button "Clean test data…" size=sm disabled=(clean_test.running || test_jobs.?value.orValue(0) == 0)
+                    on click: clean_test()
+            if report != ""
+                Alert report tone=info
+    RiskGroup "Stops things" tone="warning"
+        AdminRow "Stop all services" what=(string(total_services) + " services stop, hero_router and this app included.")
+            Button "Stop all…" disabled=(stop_all.running || total_services == 0)
+                on click: stop_all()
+        AdminRow "Shut down hero_proc" what="Everything stops; start it again on the machine: lab service core start"
+            Button "Shut down…" disabled=shutdown.running
+                on click: shutdown()
+    RiskGroup "Erases everything" tone="danger"
+        AdminRow "Reset hero_proc" what="Every service, run, job, schedule and log, and their processes."
+            Button "Reset all…" tone=danger disabled=reset_all.running
+                on click: reset_all()
+    Box surface=card padding=4
+        Column gap=2
+            El "Diagnosis" tag="b"
+            Row gap=2 wrap=true
+                Button (show_tree ? "Hide the process tree" : "Process tree") size=sm
+                    on click: set show_tree = !show_tree
+                Button (show_state ? "Hide the state dump" : "State dump") size=sm
+                    on click
+                        if !show_state: read_dump()
+                        set show_state = !show_state
+            if show_tree
+                LoadError of=tree title="Could not read the process tree" method="hero_proc.system.process_tree" retry=true
+                    on retry: reload tree
+                TermOutput tree.?value.orValue("")
+            if show_state
+                if read_dump.running
+                    Skeleton rows=4
+                TermOutput dump_text

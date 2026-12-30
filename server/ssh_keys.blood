@@ -1,0 +1,92 @@
+/// Making keys and taking them in. `ssh-keygen` does the work; a passphrase never stands among its words.
+namespace proc.ssh
+
+pub fn check_name(name: str) fails { rpcbin.Fault } {
+    if !ssh.is_key_name(name) { fail store.refused("ssh key name \"$name\" must be 1–64 characters of [A-Za-z0-9_.-]") }
+}
+
+fn default_comment() -> str needs { std.sys.Fs } { "${proc.CONTRACT}@${(std.sys.Fs.read_text("/proc/sys/kernel/hostname") catch { _ => "localhost" }).trim()}" }
+
+pub fn comment_or_default(c: Option<str>) -> str needs { std.sys.Fs } { let t = (c ?? "").trim().clone(); if t == "" { default_comment() } else { t } }
+
+fn keygen(args: Vec<str>, says: str) -> (bool, str) needs { proc.jobs.Places, std.sys.Fs, std.sys.Clock, std.sys.ProcSys, std.os.Libc } fails { rpcbin.Fault } {
+    let env = ssh_env()
+    for x in ["$SAYS=$says", "SSH_ASKPASS=${proc.system.own_program()}", "SSH_ASKPASS_REQUIRE=force"] { env.push(x.clone()) }
+    let t = process.talk(process.Start { program: program("ssh-keygen"), args: args.clone(), env }, "") catch { process.Error.Failed { .. } => fail proc.jobs.broke("ssh-keygen is not installed on this box (package openssh-client)") }
+    defer t.close()
+    let said = ""
+    while t.exit() is .None { for h in t.hear(200) { said.push("${h.line}\n") } }
+    (t.exit() is .Some(.Code { code: 0 }), said)
+}
+
+fn work_file() -> str needs { proc.jobs.Places, std.sys.Fs, std.sys.Random } fails { rpcbin.Fault } {
+    let path = "${folder()}/work_${new_word()?}"
+    keep(path, "")?
+    path
+}
+
+fn text_of(path: str) -> str needs { std.sys.Fs } fails { rpcbin.Fault } {
+    std.sys.Fs.read_text(path) catch { std.sys.IoError { kind, .. } => fail proc.jobs.broke("$path: $kind"), _ => fail proc.jobs.broke("$path is no text") }
+}
+
+fn done_with(path: str) needs { std.sys.Fs } { std.sys.Fs.remove(path) ?? (); std.sys.Fs.remove("$path.pub") ?? () }
+
+/// A new ed25519 key: the private and the public one.
+pub fn new_key(comment: str) -> (str, str) needs { proc.jobs.Places, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.ProcSys, std.os.Libc } fails { rpcbin.Fault } {
+    let path = work_file()?
+    defer done_with(path)
+    // It does not write over a file that is there.
+    std.sys.Fs.remove(path) ?? ()
+    let (good, said) = keygen(["-q", "-t", "ed25519", "-N", "", "-C", comment.clone(), "-f", path.clone()], "")?
+    if !good { fail proc.jobs.broke("ssh-keygen: ${said.trim()}") }
+    (text_of(path)?, text_of("$path.pub")?.trim().clone())
+}
+
+/// A key that somebody has: without its passphrase, for we use it when nobody is there to give one.
+pub fn taken_key(private: str, passphrase: Option<str>) -> (str, str) needs { proc.jobs.Places, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.ProcSys, std.os.Libc } fails { rpcbin.Fault } {
+    let path = work_file()?
+    defer done_with(path)
+    keep(path, "${private.trim()}\n")?
+    let given = passphrase ?? ""
+    let (good, said) = keygen(["-y", "-P", "", "-f", path.clone()], "")?
+    if !good {
+        if !said.contains("incorrect passphrase") { fail store.refused("not an OpenSSH private key: ${last_line(said)}") }
+        if given == "" { fail store.refused("the key is encrypted: pass its passphrase") }
+        // It asks for the old one, and `-N` gives it an empty new one.
+        let (opened, _) = keygen(["-q", "-p", "-N", "", "-f", path.clone()], given)?
+        if !opened { fail store.refused("wrong passphrase") }
+        let (again, public) = keygen(["-y", "-P", "", "-f", path.clone()], "")?
+        if !again { fail store.refused("not an OpenSSH private key: ${last_line(public)}") }
+        said = public
+    }
+    (text_of(path)?, said.trim().clone())
+}
+
+fn last_line(text: str) -> str { let all = text.trim().split("\n"); all[all.len() - 1].trim().clone() }
+
+pub fn store_key(name: str, private: str, public: str, comment: Option<str>, usual: bool) -> KeyRow needs { sql.Db, std.sys.Clock } fails { rpcbin.Fault } {
+    if key_row(name)? is .Some(_) { fail store.refused("ssh key '$name' already exists; delete it first to replace it") }
+    let .Some(p) = ssh.public_in(public) else { fail proc.jobs.broke("ssh-keygen gave no public key") }
+    if comment is .Some(c) { p.comment = c.clone() }
+    add_key(KeyRow { name: name.clone(), key_type: p.kind.clone(), public_key: p.line(), private_key: private.clone(), fingerprint: p.fingerprint(), comment: p.comment.clone(), is_default: if usual { 1 } else { 0 }, created_at: proc.jobs.now_ms() / 1000 })?
+}
+
+pub fn no_key(name: str) -> rpcbin.Fault { rpcbin.Fault { status: 1, code: -32002, text: "ssh key '$name' not found" } }
+
+/// The key of this name, or the usual one; made when there is none.
+pub fn ensure_key(req: SshKeyEnsureArgs) -> KeyRow needs { sql.Db, proc.jobs.Places, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.ProcSys, std.os.Libc } fails { rpcbin.Fault } {
+    let name = (req.name ?? "").trim().clone()
+    let usual = name == ""
+    if usual {
+        if usual_key()? is .Some(k) { let _ = choose_key(k.name)?; return KeyRow { is_default: 1, ..k } }
+        name = "default"
+    }
+    check_name(name)?
+    if key_row(name)? is .Some(k) { return k }
+    let comment = comment_or_default(req.comment)
+    let (private, public) = new_key(comment)?
+    store_key(name, private, public, .Some(comment), usual) catch {
+        // Somebody else made it in this moment.
+        e => if key_row(name)? is .Some(k) { k.clone() } else { fail e },
+    }
+}

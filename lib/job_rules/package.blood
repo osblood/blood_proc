@@ -1,0 +1,2 @@
+/// What hero_proc decides about a job without touching anything: its words, its environment, its next attempt.
+Package { name: "job_rules" }

@@ -1,0 +1,2 @@
+/// What a terminal session is, without the terminal: its output by offset, who may type, and what is asked of a terminal.
+Package { name: "tty" }

@@ -1,0 +1,100 @@
+/// The services and deployments of this box, for a screen that opens a terminal in the folder of one. `lab` knows them.
+namespace proc.terminal
+
+pub struct Place { pub name: str, pub repo: str, pub category: str }
+pub struct LabView { pub deployments: Vec<TerminalDevDeployment> = [], pub places: Vec<Place> = [], pub warning: str = "" }
+
+priv const LAB_NS: u64 = 20000000000
+priv const KEEP_MS: i64 = 60000
+priv const KEEP_FAILED_MS: i64 = 10000
+priv const OTHER: str = "other"
+
+fn own(key: str) -> str needs { proc.jobs.Places } { for x in proc.jobs.Places.own_env() { if x.starts_with("$key=") { return x[key.len() + 1..x.len()].clone() } }; "" }
+
+fn lab(args: Vec<str>) -> str needs { proc.jobs.Places, std.sys.Fs, std.sys.Process } fails { rpcbin.Fault } {
+    let home = own("HOME")
+    let folders = std.text.split(own("PATH"), ":")
+    folders.push("$home/.local/bin")
+    folders.push(if own("PATH_ROOT") == "" { "$home/hero/bin" } else { "${own("PATH_ROOT")}/bin" })
+    let program = "lab"
+    for f in folders { if f != "" && (std.sys.Fs.exists("$f/lab") catch { _ => false }) { program = "$f/lab"; break } }
+    let cmd = std.sys.command(program)
+    cmd.args = args.clone()
+    cmd.timeout_ns = LAB_NS
+    let said = std.sys.Process.run_status(cmd) catch { e => fail proc.jobs.broke("lab: ${e.kind}") }
+    if said.timed_out { fail proc.jobs.broke("lab ${std.text.join(args, " ")} timed out") }
+    if said.status is .Code { code: 0 } { return said.stdout.clone() }
+    let lines = said.stderr.trim().split("\n")
+    fail proc.jobs.broke(if lines[lines.len() - 1].trim() == "" { "lab failed" } else { lines[lines.len() - 1].trim().clone() })
+}
+
+/// `lab service deployments`: a name at the begin of a line, and its services below it with a `-`.
+pub fn listed(text: str) -> Vec<TerminalDevDeployment> {
+    let out: Vec<TerminalDevDeployment> = []
+    for line in text.split("\n") {
+        let t = line.trim()
+        if t.starts_with("- ") { if !out.is_empty() { out[out.len() - 1].services.push(t[2..t.len()].trim().clone()) } } else if t != "" && !line.starts_with(" ") && !line.starts_with("\t") { out.push(TerminalDevDeployment { name: t.split(" ")[0].clone() }) }
+    }
+    out
+}
+
+fn places_in(config: str) -> Vec<Place> {
+    let v = toml.parse(config) catch { _ => return [] }
+    [Place { name: s.get_str("name") ?? "", repo: s.get_str("repo") ?? "", category: s.get_str("category") ?? "" } for s in v.get_array("services") ?? [] if (s.get_str("name") ?? "") != ""]
+}
+
+fn view_of_lab() -> LabView needs { proc.jobs.Places, std.sys.Fs, std.sys.Process } {
+    let v = LabView {}
+    v.deployments = listed(lab(["service", "deployments"]) catch { e => return LabView { warning: "deployments unavailable: ${e.text}" } })
+    let failed: Vec<str> = []
+    for d in v.deployments {
+        let config = lab(["service", d.name.clone(), "--config-show"]) catch { _ => { failed.push(d.name.clone()); continue } }
+        for p in places_in(config) {
+            let known = false
+            for x in mut v.places { if x.name == p.name { known = true; if x.repo == "" { x.repo = p.repo.clone() }; if x.category == "" { x.category = p.category.clone() } } }
+            if !known { v.places.push(p.clone()) }
+        }
+    }
+    if !failed.is_empty() { v.warning = "no categories for: ${std.text.join(failed, ", ")}" }
+    v
+}
+
+/// The service that a process of hero_proc belongs to: `hero_router_web` is of `hero_router`.
+pub fn owner_of(name: str, v: LabView) -> str {
+    let best = ""
+    for p in v.places { if (name == p.name || name.starts_with("${p.name}_")) && p.name.len() > best.len() { best = p.name.clone() } }
+    for d in v.deployments { for n in d.services { if (name == n || name.starts_with("${n}_")) && n.len() > best.len() { best = n.clone() } } }
+    if best != "" { return best }
+    for end in ["_server", "_web", "_ui", "_admin"] { if name.ends_with(end) && name.len() > end.len() { return name[0..name.len() - end.len()].clone() } }
+    name.clone()
+}
+
+/// Asking `lab` takes seconds, so its answer is used again for a minute.
+pub fn catalog() -> TerminalDevCatalog needs { sql.Db, proc.jobs.Ttys, proc.jobs.Places, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { rpcbin.Fault } {
+    let names: Vec<str> = [proc.CONTRACT]
+    let installed = [s.name.clone() for s in proc.jobs.all_services()?]
+    let now = proc.jobs.now_ms()
+    let kept: Option<LabView> = .None
+    proc.jobs.Ttys.hall() { mut h => if h.lab is .Some(l) && now < l.0 { kept = .Some(l.1.clone()) } }
+    let v = if kept is .Some(k) { k.clone() } else {
+        let fresh = view_of_lab()
+        proc.jobs.Ttys.hall() { mut h => h.lab = .Some((now + if fresh.warning == "" { KEEP_MS } else { KEEP_FAILED_MS }, fresh.clone())) }
+        fresh
+    }
+    for n in installed { let o = owner_of(n, v); if !names.contains(o) { names.push(o) } }
+    names.sort()
+    let code = own("PATH_CODE")
+    if code == "" { code = if own("PATH_ROOT") == "" { "${own("HOME")}/hero/code" } else { "${own("PATH_ROOT")}/code" } }
+    let out = TerminalDevCatalog { warning: v.warning.clone() }
+    for n in names {
+        let p = Place { name: n.clone(), repo: "", category: "" }
+        for x in v.places { if x.name == n { p = x.clone() } }
+        let dir = "$code/${if p.repo == "" { n.clone() } else { leaf_of(p.repo) }}"
+        let category = if p.category != "" { p.category.clone() } else if n == proc.CONTRACT { "core" } else { OTHER }
+        if !out.categories.contains(category) { out.categories.push(category.clone()) }
+        out.services.push(TerminalDevService { name: n.clone(), category, repo: p.repo.clone(), cwd: if proc.pty.is_dir(dir) { dir } else { "" }, deployments: [d.name.clone() for d in v.deployments if d.services.contains(n)] })
+    }
+    out.categories.sort()
+    for d in v.deployments { let here = [s.clone() for s in d.services if names.contains(s)]; if !here.is_empty() { out.deployments.push(TerminalDevDeployment { name: d.name.clone(), services: here }) } }
+    out
+}

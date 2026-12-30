@@ -1,0 +1,36 @@
+/// Where things are on this box.
+namespace proc.jobs
+
+/// `var` is that of the Hero, and `folder` the one in it that is ours: the logs and the files with pids are in it. `sockets` is that of all services, and `location` the
+/// folder in it for this box: `<sockets>/<location>/<service>/rpc_bin.sock`. `own_env` is what every job inherits.
+pub shareable service Places {
+    fn folder() -> str
+    /// The file with the rows.
+    fn file() -> str
+    fn var() -> str
+    fn sockets() -> str
+    fn location() -> str
+    fn own_env() -> Vec<str>
+}
+
+pub layer Places.At(var_: str, folder_: str, file_: str, sockets_: str, location_: str, env_: Vec<str>): Places {
+    fn var() -> str { var_.clone() }
+    fn folder() -> str { folder_.clone() }
+    fn file() -> str { file_.clone() }
+    fn sockets() -> str { sockets_.clone() }
+    fn location() -> str { location_.clone() }
+    fn own_env() -> Vec<str> { env_.clone() }
+}
+
+pub fn logs_folder() -> str needs { Places } { "${Places.folder()}/logs" }
+
+/// The socket that a service declares: a whole path, `<service>/<file>`, or only the file.
+pub fn socket_path(r#service: str, declared: str) -> str needs { Places } {
+    if declared.starts_with("/") { return declared.clone() }
+    let base = "${Places.sockets()}/${Places.location()}"
+    if !declared.contains("/") { return "$base/$service/$declared" }
+    if declared.starts_with("${Places.location()}/") { "${Places.sockets()}/$declared" } else { "$base/$declared" }
+}
+
+/// The file that says which process a job with `singleton` has.
+pub fn pid_file(r#service: str, job: str) -> str needs { Places } { "${Places.folder()}/proc/$service/$job.pid" }

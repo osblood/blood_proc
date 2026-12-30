@@ -1,0 +1,104 @@
+# New run (PROC-RUN-S03): several jobs with an order between them, started as
+# one run. The jobs are listed on the left and the chosen one is edited on
+# the right with the job fields New job and the schedule editor use too.
+# "Runs after" is picked from this run's own jobs, and a cycle is refused
+# before anything is sent (PROC-RUN-R33); Create & run stays off while a
+# problem remains, and the run's page opens once it is submitted.
+view run_new "New run"
+
+import "widgets/frame"
+import "widgets/runs"
+
+use hero_proc.jobs
+
+state run_name: string = ""
+state conc: int = 0
+state on_success: string = "keep"
+state tags: [string] = []
+state jobs: [{id: int, name: string, interpreter: string, script: string, target: string, host: string, user: string, port: int, ssh_key: string, node: string, timeout_ms: int, dir: string, env: string, tags: [string], description: string, is_process: bool, tty: bool, after: [string]}] = [{id=1, name="job1", interpreter="bash", script="", target="local", host="", user="", port=22, ssh_key="", node="", timeout_ms=0, dir="", env="", tags=[], description="", is_process=false, tty=false, after=[]}]
+state cur: {id: int, name: string, interpreter: string, script: string, target: string, host: string, user: string, port: int, ssh_key: string, node: string, timeout_ms: int, dir: string, env: string, tags: [string], description: string, is_process: bool, tty: bool, after: [string]} = {id=1, name="job1", interpreter="bash", script="", target="local", host="", user="", port=22, ssh_key="", node="", timeout_ms=0, dir="", env="", tags=[], description="", is_process=false, tty=false, after=[]}
+state next_id: int = 2
+state submit_error: string = ""
+# Typed empty lists for the records sent (the checker cannot type a bare []).
+state no_checks: [hero_proc/jobs/HealthCheck] = []
+
+# Every job as it is now: the one being edited is `cur`.
+let all = jobs.map(j, j.id == cur.id ? cur : j)
+let names = all.map(j, j.name.trim())
+
+# What waits on what, followed to any depth: a job that ends up after
+# itself is a cycle (paths up to 16 jobs long).
+fn step(r: [{n: string, a: [string]}]) -> [{n: string, a: [string]}] = r.map(x, {n=x.n, a=(x.a + r.filter(y, y.n in x.a).map(y, y.a).flatten()).distinct()})
+let r1 = all.map(j, {n=j.name.trim(), a=j.after})
+let reach = step(step(step(step(step(r1)))))
+let in_cycle = reach.filter(x, x.n in x.a).map(x, x.n)
+
+let dup = names.filter(n, n != "" && names.filter(m, m == n).size() > 1).distinct()
+let none = names.filter(n, false)
+let problems = (run_name.trim() == "" ? ["The run needs a name."] : none) + (all.exists(j, j.name.trim() == "") ? ["Every job needs a name."] : none) + dup.map(n, "Two jobs are called " + n + ": names are unique within a run.") + all.filter(j, j.script.trim() == "").map(j, "Job " + (j.name == "" ? "without a name" : j.name) + " has no script.") + all.filter(j, j.target == "ssh" && j.host.trim() == "").map(j, "Job " + j.name + " runs on an SSH host but has no host.") + all.filter(j, j.target == "router" && j.node == "").map(j, "Job " + j.name + " runs on another node but none is picked.") + all.filter(j, j.after.exists(a, !(a in names))).map(j, "Job " + j.name + " runs after a job that is not in this run.") + (size(in_cycle) > 0 ? ["The order has a cycle: " + in_cycle.join(", ") + " wait on each other, so none of them could start."] : none)
+let errors = {name=(cur.name.trim() == "" ? "A job needs a name" : cur.name.trim() in dup ? "Another job of this run has this name" : ""), script=(cur.script.trim() == "" ? "A script is required" : ""), host=(cur.target == "ssh" && cur.host.trim() == "" ? "Required for an SSH host" : ""), node=(cur.target == "router" && cur.node == "" ? "Pick the node it runs on" : ""), after=(cur.name.trim() in in_cycle ? "This order makes a cycle: " + in_cycle.join(", ") + " would wait on each other" : "")}
+
+fn interp(s: string) -> hero_proc/jobs/Interpreter = s == "sh" ? "sh" : s == "python3" ? "python3" : s == "bun" ? "bun" : s == "node" ? "node" : s == "nushell" ? "nushell" : s == "exec" ? "exec" : "bash"
+fn after_dep(s: string) -> hero_proc/jobs/DepType = s == "requires" ? "requires" : "after"
+fn kind(s: string) -> hero_proc/jobs/ExecTargetKind = s == "ssh" ? "ssh" : s == "router" ? "router" : "local"
+
+action create = call hero_proc.jobs.run_quick_submit(spec={name=run_name.trim(), max_concurrency=conc, tags=tags, dependencies=none, inputs="{}", cleanup_on_success=on_success == "clean", archive_on_finish=on_success == "archive", jobs=all.map(j, {name=j.name.trim(), interpreter=interp(j.interpreter), script=j.script, dir=j.dir.trim(), timeout_ms=j.timeout_ms, env=j.env.split("\n").transformMapEntry(i, l, l.contains("="), {l.substring(0, l.indexOf("=")).trim(): l.substring(l.indexOf("=") + 1)}), tags=j.tags, description=j.description, is_process=j.is_process, tty=j.tty, depends_on=j.after.map(a, {job=a, dep_type=after_dep("after")}), health_checks=no_checks, log_level_max=5, singleton=false, stop_signal="SIGTERM", stop_timeout_ms=10000, target={kind=kind(j.target), host=j.host.trim(), user=(j.user.trim() == "" ? "root" : j.user.trim()), port=j.port, ssh_key=j.ssh_key, node=j.node}})})
+    remote
+    on ok
+        toast ok ("Run " + run_name.trim() + " started") action "Open the run": go run(sid=result)
+        browse ("run?sid=" + result)
+    on err: set submit_error = err.message
+
+ProcFrame "run_new" crumbs=[{label="Processes", to="main"}, {label="Runs", to="runs"}, {label="New run", to=""}]
+    PageHead "New run" sub="Jobs with no order run in parallel, up to the concurrency bound"
+    Row gap=4 wrap=true align=end
+        Column gap=1 grow=2
+            Field "Run name" error=(run_name.trim() == "" ? "Required" : "")
+                TextInput value<=>run_name placeholder="a run name"
+        Column gap=1
+            Field "At most at a time" hint=(conc == 0 ? "0: no bound" : "at most " + string(conc) + " jobs at once")
+                NumberInput value<=>conc min=0 max=100 width="140px"
+        Column gap=1
+            Field "On success"
+                Segmented ["keep", "clean", "archive"] labels=["keep jobs", "clean jobs", "archive"] value<=>on_success
+        Column gap=1 grow=1
+            Field "Tags"
+                TagInput value<=>tags placeholder="add a tag"
+    Row gap=4 align=start wrap=true
+        Column gap=2 width="260px"
+            Row gap=2 align=center
+                Heading "Jobs"
+                Spacer
+                Button "+ Add job" size=sm
+                    on click
+                        set jobs = all + [{id=next_id, name="job" + string(next_id), interpreter="bash", script="", target="local", host="", user="", port=22, ssh_key="", node="", timeout_ms=0, dir="", env="", tags=none, description="", is_process=false, tty=false, after=none}]
+                        set cur = {id=next_id, name="job" + string(next_id), interpreter="bash", script="", target="local", host="", user="", port=22, ssh_key="", node="", timeout_ms=0, dir="", env="", tags=none, description="", is_process=false, tty=false, after=none}
+                        set next_id = next_id + 1
+            for j in all key j.id max 16
+                El tag="button" class=(j.id == cur.id ? "card on" : "card") label=("Job " + j.name) style=("text-align:left;padding:10px 12px;display:flex;flex-direction:column;gap:2px;cursor:pointer;" + (j.id == cur.id ? "border-color:var(--cta);border-color:var(--cta-text);background:var(--sel)" : ""))
+                    on click
+                        set jobs = all
+                        set cur = j
+                    El (j.name == "" ? "(no name)" : j.name) tag="b"
+                    El (j.interpreter + " · " + (j.target == "ssh" ? "on " + (j.host == "" ? "an SSH host" : j.host) : j.target == "router" ? "on node " + j.node : "this machine") + (size(j.after) > 0 ? " · after " + j.after.join(", ") : "")) tag="small" class="mut"
+            if size(all) > 1
+                Button ("Remove " + cur.name) size=sm tone=danger
+                    on click
+                        set jobs = all.filter(x, x.id != cur.id)
+                        set cur = all.filter(x, x.id != cur.id).first().orValue(cur)
+        Column gap=2 grow=1 width="320px"
+            Card
+                JobFields others=names.filter(n, n != "") errors=errors job<=>cur
+    LoadError submit_error title="hero_proc refused the run" method="hero_proc.jobs.run_quick_submit"
+    Row gap=2 align=center
+        if size(problems) > 0
+            Column gap=0 grow=1
+                Text ("Fix " + string(size(problems)) + (size(problems) == 1 ? " problem" : " problems") + " before creating.") tone=danger weight=bold
+                for p in problems key p max 10
+                    Text p tone=danger size=14
+        else
+            Spacer
+        Button "Cancel"
+            on click: go runs
+        Button "Create & run" tone=primary disabled=(size(problems) > 0 || create.running)
+            on click: create()

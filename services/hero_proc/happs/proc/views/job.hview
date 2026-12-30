@@ -1,0 +1,205 @@
+# Job (PROC-JOB-S02): one job. Its phase, error and exit code first, in
+# words; its owner as a link; its spec with environment names, never secret
+# values; its output, stdout and stderr told apart, following live while it
+# runs. A waiting job says what it waits for (only a waiting job asks). The
+# actions follow the phase and the owner: a service's job is the service's
+# to stop; a missing job offers none. Log deletion lives on Logs, not here.
+view job "Job"
+
+import "widgets/frame"
+import "widgets/proc"
+import "widgets/graph"
+import "widgets/jobs"
+
+use hero_proc.jobs
+
+state sid: string = "" route
+state tab: string = "output" route
+# The job New job just started (its sid): Back goes on to the Jobs list,
+# not back to the form it was started from (UX 17 Dec re-test 2, item 2).
+state made: string = ""
+
+query exists = hero_proc.jobs.job_exists(sid=sid)
+    remote
+    when sid != ""
+query job = hero_proc.jobs.job_get(sid=sid)
+    remote
+    when sid != "" && exists.?value.orValue(false)
+    refresh every 2s
+query info = hero_proc.jobs.job_info(sid=sid)
+    remote
+    when sid != "" && exists.?value.orValue(false)
+
+let st = string(job.?value.?status.orValue("inactive"))
+let alive = st in ["pending", "waiting_deps", "blocked", "starting", "running", "retrying", "stopping"]
+let waiting = job.?value.hasValue() && st in ["pending", "waiting_deps", "blocked"]
+let service = job.?value.?service_sid.orValue("")
+let name = job.?value.?name.orValue(sid)
+let missing = exists.?value.hasValue() && !exists.?value.orValue(true)
+
+# Only a waiting job asks why (PROC-JOB-R14); a finished one never does.
+state why_text: string = ""
+action ask_why = call hero_proc.jobs.job_why_waiting(sid=sid)
+    remote
+    on ok: set why_text = (result.?reason.orValue("") != "" ? result.?reason.orValue("") : "hero_proc gives no reason for the wait.")
+    on err: set why_text = "hero_proc could not say: " + err.message
+every 3s
+    if waiting: ask_why()
+# Live CPU and memory while it runs (PROC-JOB-R15).
+query usage = hero_proc.jobs.job_process_stats(sid=sid)
+    remote
+    when st == "running"
+    refresh every 5s
+
+action stop = call hero_proc.jobs.job_stop(sid=sid)
+    remote
+    confirm {title="Stop the job " + name + "?", effect=(waiting ? "It has not started: it is cancelled and never runs." : "Its process is stopped; the job ends as cancelled."), object=[["Job", name + " (" + sid + ")"]], verb="Stop"}
+    on ok
+        toast ok ("Stopping " + name)
+        reload job
+    on err: toast error ("job_stop: " + err.message)
+
+action restart = call hero_proc.jobs.job_restart(sid=sid)
+    remote
+    on ok
+        toast ok ("Restarting " + name + ": a new attempt")
+        reload job
+    on err: toast error ("job_restart: " + err.message)
+
+action remove = call hero_proc.jobs.job_delete(sid=sid)
+    remote
+    confirm {title="Delete the job " + name + "?", effect="Its record and its output are removed for good.", object=[["Job", name + " (" + sid + ")"]], verb="Delete"}
+    on ok
+        toast ok ("Deleted " + name)
+        reload exists
+        go jobs
+    on err: toast error ("job_delete: " + err.message)
+
+let env_names = info.?value.?spec.?env.orValue({}).map(k, k)
+let target = job.?value.?target.orValue("local")
+
+ProcFrame "job" crumbs=[{label="Processes", to="main"}, {label="Jobs", to="jobs"}, {label=sid, to=""}]
+    if missing
+        PageHead ("Job " + sid)
+        Column gap=2 align=start
+            EmptyState ("Job " + sid + " does not exist: it was deleted, or the address is wrong.")
+            Link "Open the list of jobs"
+                on click: go jobs
+    else
+        Row gap=2 align=center
+            El name tag="h2" class="h" style="margin:0"
+            if job.?value.hasValue()
+                PhasePill st
+        PageHead "" sub=("Job " + sid + " · " + (job.?value.?is_process.orValue(false) ? "long-running" : "one-shot") + (service != "" ? " · service " + service : job.?value.?run_sid.orValue("") != "" ? " · run " + job.?value.?run_sid.orValue("") : ""))
+            Button "Back"
+                on click
+                    if made != "" && made == sid: go jobs
+                    if made == "" || made != sid: go back
+            if service != ""
+                Button ("Managed by service " + service)
+                    on click: go service(name=service)
+            else
+                if !alive && job.?value.hasValue()
+                    Button "Restart" tone=primary disabled=restart.running
+                        on click: restart()
+                if alive
+                    Button "Stop" tone=danger disabled=stop.running
+                        on click: stop()
+            MenuButton "More" title="More actions for this job"
+                menu
+                    MenuItem "Run again as a new job" disabled=!info.?value.hasValue()
+                        on click: go job_new(from=sid)
+                    MenuItem "Open the list of jobs"
+                        on click: go jobs
+                    MenuSeparator
+                    MenuItem "Delete…" tone=danger disabled=(alive || remove.running)
+                        on click: remove()
+        LoadError of=exists title="Could not check the job" method="hero_proc.jobs.job_exists" retry=true
+            on retry: reload exists
+        LoadError of=job title="Could not load the job" method="hero_proc.jobs.job_get" retry=true
+            on retry: reload job
+        if waiting
+            Alert (why_text != "" ? why_text : "Asking hero_proc what it waits for…") title=(job.?value.?run_at.orValue(0) > 0 ? "Waiting to start" : "Waiting") tone=warning
+                if job.?value.?run_at.orValue(0) > 0
+                    Row gap=1 align=center
+                        Text "It starts" tone=mut
+                        Time job.?value.?run_at.orValue(0)
+        Row gap=4 align=start wrap=true
+            Column gap=4 width="380px"
+                Card title="Job"
+                    if job.loading && !job.?value.hasValue()
+                        Skeleton rows=8
+                    else
+                        Column gap=2
+                            Kv "Phase"
+                                PhasePill st
+                            if job.?value.?error.orValue("") != ""
+                                Kv "Error"
+                                    Text job.?value.?error.orValue("") tone=danger
+                            Kv "Exit code"
+                                Text (job.?value.?exit_code.hasValue() ? string(job.?value.?exit_code.orValue(0)) : "not exited") tone=(job.?value.?exit_code.orValue(0) != 0 ? "danger" : "text")
+                            Kv "Attempt"
+                                Text ("#" + string(job.?value.?attempt.orValue(0)))
+                            Kv "Owner"
+                                if service != ""
+                                    Link ("service " + service)
+                                        on click: go service(name=service)
+                                elif job.?value.?run_sid.orValue("") != ""
+                                    Link ("run " + job.?value.?run_sid.orValue(""))
+                                        on click: go run(sid=job.?value.?run_sid.orValue(""))
+                                else
+                                    Text "standalone, on its own" tone=mut
+                            Kv "Runs on"
+                                Text (target == "local" ? "this machine" : target)
+                            if job.?value.?remote_sid.orValue("") != ""
+                                Kv "Remote job"
+                                    Text job.?value.?remote_sid.orValue("") mono=true
+                            Kv "Created"
+                                Time int(job.?value.?created_at.orValue("0")) never="—"
+                            if job.?value.?run_at.orValue(0) > 0
+                                Kv "Starts at"
+                                    Time job.?value.?run_at.orValue(0)
+                            Kv "Started"
+                                Time job.?value.?started_at.orValue(0) never="not yet"
+                            Kv "Finished"
+                                Time job.?value.?finished_at.orValue(0) never=(alive ? "still going" : "—")
+                            Kv "Duration"
+                                Elapsed job.?value.?started_at.orValue(0) finished=job.?value.?finished_at.orValue(0)
+                            if st == "running"
+                                Kv "CPU · Memory"
+                                    Row gap=1 align=center
+                                        Text (string(int(usage.?value.?cpu_percent.orValue(0.0))) + "% ·")
+                                        Size usage.?value.?memory_bytes.orValue(0)
+                            Kv "Submitted by"
+                                Text (job.?value.?submitter.orValue("") != "" ? job.?value.?submitter.orValue("") : "hero_proc itself")
+                            if job.?value.?tags.orValue([]).size() > 0
+                                Kv "Tags"
+                                    TagList job.?value.?tags.orValue([]) max=20
+                Card title="Spec"
+                    if info.loading && !info.?value.hasValue()
+                        Skeleton rows=5
+                    else
+                        Column gap=2
+                            Kv "Interpreter"
+                                Text string(info.?value.?spec.?interpreter.orValue("bash"))
+                            Kv "Directory"
+                                Text (info.?value.?spec.?dir.orValue("") != "" ? info.?value.?spec.?dir.orValue("") : "the default directory")
+                            Kv "Timeout"
+                                if info.?value.?spec.?timeout_ms.orValue(0) > 0
+                                    Duration info.?value.?spec.?timeout_ms.orValue(0) unit=ms
+                                else
+                                    Text "none"
+                            Kv "Retry"
+                                Text (info.?value.?spec.?retry_policy.?max_attempts.orValue(0) > 1 ? string(info.?value.?spec.?retry_policy.?max_attempts.orValue(0)) + " attempts" : "none")
+                            Text ("Environment: " + string(size(env_names)) + (size(env_names) == 1 ? " name" : " names")) weight=medium
+                            for k in env_names key k max 50
+                                Row gap=2 align=center
+                                    Text k mono=true
+                                    Masked info.?value.?spec.?env.orValue({})[?k].orValue("") hide_after=30
+                            Code info.?value.?spec.?script.orValue("") lang=string(info.?value.?spec.?interpreter.orValue("bash"))
+            Column gap=3 grow=1
+                Tabs value<=>tab
+                    Tab "Output" value="output"
+                        JobLog sid live_job=alive why_empty=(waiting ? "No output yet: the job has not started. Its lines show here as soon as it runs." : alive ? "No output yet: the job has written nothing so far." : "This job wrote no output.")
+                    Tab "Graph" value="graph"
+                        JobGraph sid

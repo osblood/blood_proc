@@ -1,0 +1,55 @@
+namespace log_files
+
+// In the build folder of the repo, and away again at the end.
+priv const ROOT: str = "target/test_log_files"
+
+priv fn l(at: i64, text: str) -> Line { Line { src: "core.web.7", at, level: 1, tags: ["job:7", "stream:stdout"], text: text.clone() } }
+priv fn texts(lines: Vec<Line>) -> Vec<str> { [x.text.clone() for x in lines] }
+
+test "a line is the one hero_proc writes, and what would break it is replaced" {
+    let out = std.bytes.Bytes.new()
+    put_line(mut out, Line { src: "a", at: 1798644121, level: 5, tags: ["job:1", "k: v,w"], text: "a\tb\r\nc\nd é" })
+    let text = out.to_str()?
+    assert text == "1798644121\t0\t254\tjob:1,k:vw\ta b[BR]c[BR]d é\n"
+    let .Some(back) = read_line(text[0..text.len() - 1], "a") else { assert false; return }
+    assert back.level == 5 && back.tags == ["job:1", "k:vw"] && back.text == "a b[BR]c[BR]d é"
+    assert read_line("1\t0\t10\t-\t", "a") is .Some(e) && e.tags.is_empty() && e.level == 1 && e.text == ""
+    assert read_line("1\t0\t10", "a") is .None && read_line("x\t0\t10\t-\tt", "a") is .None
+}
+
+test "names of sources" {
+    assert name_fix("  My--Tag!! ") == "my_tag" && name_fix("a.b") == "a_b" && name_fix("é") == ""
+    assert job_src("hero.db", 42) == "core.hero_db.42"
+    assert prefix_of("core.web.*") == "core.web" && prefix_of("*") == ""
+    assert is_under("core.web.7", "core.web") && !is_under("core.website.7", "core.web")
+    assert folder_of("/r", "a..b") is .None && folder_of("/r", "../x") is .None && folder_of("/r", "a.b.c.d") is .None
+}
+
+test "lines are written, found from both ends, and deleted" {
+    provide { std.sys.Host } {
+        std.sys.Fs.remove_tree(ROOT) ?? ()
+        let now = std.sys.Clock.wall().ns / 1000000000
+        let lines: Vec<Line> = []
+        // More than one part of the file, so that lines lie across its border.
+        for i in 0..9000 { lines.push(l(now + (i / 1000).to_i64(), "line $i of a text that is long enough to cross")) }
+        append(ROOT, lines)?
+        append(ROOT, [Line { src: "core.web.8", ..l(now, "other") }, Line { src: "core.db.9", ..l(now, "far") }])?
+        assert sources(ROOT, "") == ["core.db.9", "core.web.7", "core.web.8"] && sources(ROOT, "core.web") == ["core.web.7", "core.web.8"]
+        let first = texts(find(ROOT, Query { prefix: "core.web.7", oldest_first: true, limit: 2, offset: 1 }))
+        assert first == ["line 1 of a text that is long enough to cross", "line 2 of a text that is long enough to cross"]
+        let all = find(ROOT, Query { prefix: "core.web.7", oldest_first: true })
+        assert all.len() == 9000
+        for i in 0..9000 { assert all[i].text == "line $i of a text that is long enough to cross" }
+        // The newest second first; in it the order of writing.
+        let back = texts(find(ROOT, Query { prefix: "core.web.7", limit: 3 }))
+        assert back == ["line 8997 of a text that is long enough to cross", "line 8998 of a text that is long enough to cross", "line 8999 of a text that is long enough to cross"]
+        assert find(ROOT, Query { prefix: "core.web.7" }).len() == 9000
+        assert find(ROOT, Query { tags: ["job:7"], from: now + 8 }).len() == 1000
+        assert find(ROOT, Query { tags: ["job:none"] }).is_empty()
+        assert drop_files(ROOT, "core.web.7", true, .Some(now - 3 * 86400)) == 0
+        assert drop_files(ROOT, "core.web.7", true, .None) >= 9001
+        remove(ROOT, "core.web")
+        assert sources(ROOT, "") == ["core.db.9"]
+        std.sys.Fs.remove_tree(ROOT)?
+    }
+}

@@ -1,0 +1,109 @@
+/// What must be right in a service, and which services depend on it.
+namespace proc.jobs
+
+priv const MOST_HINTS: u64 = 3
+/// A shorter name is in almost every other one.
+priv const LEAST_HINT: u64 = 4
+
+/// Names that are in `typed`, or that `typed` is in: the shortest first.
+pub fn near_names(typed: str, known: Vec<str>) -> Vec<str> {
+    let need = std.text.lower(typed)
+    if std.text.char_count(need) < LEAST_HINT { return [] }
+    let hits: Vec<str> = []
+    for name in known {
+        let low = std.text.lower(name)
+        if low != need && std.text.char_count(low) >= LEAST_HINT && (low.contains(need) || need.contains(low)) { hits.push(name.clone()) }
+    }
+    hits.sort_by() { a, b => (a.len(), a.clone()).cmp((b.len(), b.clone())) }
+    [hits[i].clone() for i in 0..std.num.min(hits.len(), MOST_HINTS)]
+}
+
+pub fn the_service(name: str) -> Service needs { sql.Db } fails { rpcbin.Fault } {
+    if service_row(name)? is .Some(s) { return s.clone() }
+    let no = "service '$name' not found"
+    let all = all_services()?
+    for s in all { for p in s.processes { if p.name == name { fail said_gone("$no — '$name' is a process of service '${s.name}'; use that name") } } }
+    let near = near_names(name, [s.name.clone() for s in all])
+    if near.is_empty() { fail said_gone(no) }
+    fail said_gone("$no — did you mean ${std.text.join(["'$n'" for n in near], " or ")}?")
+}
+
+pub fn said_gone(text: str) -> rpcbin.Fault { rpcbin.Fault { status: 1, code: -32002, text: text.clone() } }
+
+/// A service has long-lived processes on this box, each with its own name.
+pub fn check_processes(s: Service) fails { rpcbin.Fault } {
+    let of = "service '${s.name}'"
+    let seen: Vec<str> = []
+    for p in s.processes {
+        if p.name.trim() == "" { fail store.refused("$of: every process needs a name") }
+        if seen.contains(p.name) { fail store.refused("$of: process name '${p.name}' is used twice") }
+        seen.push(p.name.clone())
+        let at = target_label(p.target)
+        if at != "local" { fail store.refused("$of: process '${p.name}' has a $at target; service processes run locally (submit a job or a run for remote execution)") }
+        if !p.is_process { fail store.refused("$of: process '${p.name}' is one-shot (is_process = false); a service runs only long-lived processes — submit one-shot work as a job (job_create) or a run") }
+        check_spec(p, "process")?
+    }
+}
+
+/// A new dependency must be there. One that the service had already may be gone.
+pub fn check_dependencies(name: str, wanted: Vec<str>, kept: Vec<str>) needs { sql.Db } fails { rpcbin.Fault } {
+    let unknown: Vec<str> = []
+    for w in wanted {
+        let d = w.trim().clone()
+        if d == "" || kept.contains(d) || unknown.contains(d) { continue }
+        if d == name { fail store.refused("service '$name' cannot depend on itself") }
+        if service_row(d)? is .None { unknown.push(d) }
+    }
+    if unknown.is_empty() { return }
+    let (that, it) = if unknown.len() == 1 { ("that name", "it") } else { ("those names", "them") }
+    fail store.refused("unknown dependency_names for service '$name': ${std.text.join(unknown, ", ")} (no service by $that; register $it first)")
+}
+
+/// All that need `root`, also through others. Those farthest away first: so they are stopped.
+pub fn dependents_of(root: str, all: Vec<Service>) -> Vec<str> {
+    let found: Vec<str> = [root.clone()]
+    let deep: Vec<(u64, str)> = []
+    let level = found.clone()
+    let depth: u64 = 0
+    while !level.is_empty() {
+        depth += 1
+        let next: Vec<str> = []
+        for parent in level {
+            for s in all { if s.dependency_names.contains(parent) && !found.contains(s.name) { found.push(s.name.clone()); next.push(s.name.clone()); deep.push((depth, s.name.clone())) } }
+        }
+        level = next
+    }
+    let out: Vec<str> = []
+    while depth > 0 { for (d, name) in deep { if d == depth { out.push(name.clone()) } }; depth -= 1 }
+    out
+}
+
+/// Takes one service away with its jobs, its files with pids and its sockets.
+pub fn delete_service(name: str) -> bool needs { sql.Db, Keeper, Places, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Stdio, std.sys.ProcSys } fails { rpcbin.Fault } {
+    let kept = service_row(name)?
+    let _ = delete_jobs(jobs_of_service(name)?)?
+    if kept is .Some(s) {
+        for p in s.processes { std.sys.Fs.remove(pid_file(name, p.name)) ?? () }
+        clear_sockets(s)
+        // Only when nothing is left in it.
+        let folder = "${Places.sockets()}/${Places.location()}/$name"
+        if (std.sys.Fs.list(folder) catch { _ => return drop_service(name)? }).is_empty() { std.sys.Fs.remove_tree(folder) ?? () }
+    }
+    drop_service(name)?
+}
+
+/// Saves a service. Under a name that is new here, what an older service of that name left behind goes first.
+pub fn save_service(data: Service) -> str needs { sql.Db, Keeper, Places, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.ProcSys } fails { rpcbin.Fault } {
+    let name = if data.name.trim() != "" { data.name.clone() } else { data.sid.clone() ?? "" }
+    if name.trim() == "" { fail store.refused("service requires a non-empty name") }
+    let sources = if data.sources is .Some(s) { s.len() } else { 0 }
+    if sources > 1 { fail store.refused("a service may declare at most one source; got $sources") }
+    let kept = service_row(name)?
+    let had: Vec<str> = if kept is .Some(k) { k.dependency_names.clone() } else { [] }
+    check_dependencies(name, data.dependency_names, had)?
+    let s = merged(Service { name: name.clone(), ..data.clone() }, kept)
+    check_processes(s)?
+    if kept is .None { let _ = delete_jobs(jobs_of_service(name)?)? }
+    put_service(s)?
+    name
+}

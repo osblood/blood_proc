@@ -1,0 +1,43 @@
+/// Live lines of the log: who follows all, a service, or a job.
+namespace proc.jobs
+
+/// Whether somebody follows a topic. Making an event for nobody costs as much as writing the line.
+pub shareable service Audience { fn hears(topic: str) -> bool }
+pub layer Audience.Of(state: std.sync.Mutex<rpcbin.BusState>): Audience { fn hears(topic: str) -> bool { rpcbin.is_followed(state, topic) } }
+
+pub const ALL_LINES: str = "lines"
+pub fn lines_of_job(id: i64) -> str { "lines/job/$id" }
+pub fn service_topic(name: str) -> str { "lines/service/$name" }
+
+/// All topics that a line goes to. A service `web_api` is also heard by who follows `web`.
+pub fn topics_for(job: i64, of: Option<str>) -> Vec<str> {
+    let out: Vec<str> = [ALL_LINES]
+    if job > 0 { out.push(lines_of_job(job)) }
+    if of is .Some(name) {
+        for i in 1..name.len() { if name.byte(i) == '_' { out.push(service_topic(name[0..i].clone())) } }
+        out.push(service_topic(name))
+    }
+    out
+}
+
+pub fn publish_lines(lines: Vec<log_files.Line>, job: i64, of: Option<str>) needs { Audience, rpcbin.Live } {
+    let to = [t.clone() for t in topics_for(job, of) if Audience.hears(t)]
+    if to.is_empty() { return }
+    for l in lines { let json = std.json.encode(proc.logs.entry_of(l)); for t in to { rpcbin.Live.publish(t, "log.entry", json) } }
+}
+
+@derive(std.Json) priv struct Over { priv job_sid: str, priv status: str }
+
+/// The time in which who asked becomes a follower, and in which the last lines come.
+priv const GOODBYE_MS: i64 = 700
+
+/// Ends the stream of a job when the job is over.
+pub fn end_lines(id: i64) needs { sql.Db, Audience, rpcbin.Live, std.tasks.Tasks } {
+    let topic = lines_of_job(id)
+    std.tasks.sleep(std.time.millis(GOODBYE_MS)) catch { _ => return }
+    while Audience.hears(topic) {
+        let status = match job_row(id) catch { _ => return } { .Some(j) => if is_final(status_of(j.phase)) { j.phase.clone() } else { "" }, .None => "deleted" }
+        std.tasks.sleep(std.time.millis(GOODBYE_MS)) catch { _ => return }
+        if status != "" { if Audience.hears(topic) { rpcbin.Live.finish(topic, "log.done", std.json.encode(Over { job_sid: sid_of(id), status })) }; return }
+    }
+}

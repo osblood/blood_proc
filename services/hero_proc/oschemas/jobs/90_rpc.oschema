@@ -1,0 +1,90 @@
+# hero_proc.jobs — supervisor RPCs (/api/jobs/rpc on rpc.sock; service sid=name)
+
+service Jobs {
+  version:     "0.6.0"
+  description: "Supervisor: services, jobs, runs, schedules, stats, logs."
+
+  # ── service lifecycle ─────────────────────────────────────────────────────
+  service_quick_submit(service: ServiceSpec)        -> str                 # creates/updates; returns sid
+  service_set_status(req: ServiceStatusUpdate)      -> bool                # intent only; no start/stop
+  service_start(sid: str)                           -> bool                # start one service by name now (honours deps); refused if a hard dep names no service; persists wanted status `start`
+  service_stop(sid: str)                            -> bool                # cascades to dependents; persists wanted status `stop` for the named service
+  service_stop_one(sid: str)                        -> bool                # no cascade; persists wanted status `stop`
+  service_running_dependents(sid: str)              -> [str]               # []=safe to sleep
+  service_restart(sid: str)                         -> bool                # stop then start one service (brief downtime); for zero downtime use service_restart_handover for zero-downtime
+  service_restart_handover(sid: str)                -> bool                # opt-in handover=true on <socket>.next, else plain restart
+  service_kill(sid: str)                            -> bool                # SIGKILL
+  service_status(sid: str)                          -> ServiceStatus       # one-line state of a service: state, restart count, last exit code, error; use service_status_full for deps, jobs and probe detail
+  service_wait(req: ServiceWaitArgs)                -> ServiceStatus       # waits for state event
+  service_status_full(sid: str)                     -> ServiceStatusFull   # full live view of one service: state, dependency verdicts, active jobs, build identity, probe error
+  service_stats(sid: str)                           -> ResourceStats       # live CPU and RSS of the service's running process (pid 0 = not running)
+  service_is_running(sid: str)                      -> bool                # true only if a process of the service is actually alive (false while crash-loop retry backoff)
+  service_children(sid: str)                        -> [ProcessInfo]       # live OS processes owned by the service (pid, name, cmdline, RSS); empty when not running
+  service_why_blocked(sid: str)                     -> ServiceWhyBlocked   # explain why a service is not starting: unstarted deps, conflicts, port or process clashes
+  service_logs(req: LogsTailInput)                  -> [str]               # last log lines of the service across its recent jobs (up to 100 jobs, lines default 100)
+  service_process_list(req: ServiceProcessListArgs) -> [JobInfo]           # generation ?=current
+  service_status_all()                              -> [ServiceStatusFull] # live full status of every service (system-class included), one entry each
+  service_start_all()                               -> bool                # start every non-system service that has processes; always true, per-service failures are ignored
+  service_stop_all()                                -> bool                # gracefully stop every non-system, non-core service (hero_proc's own core services stay up)
+  service_restart_failed()                          -> bool                # restart every non-system service currently failed; always true
+  service_tree()                                    -> str                 # ASCII dep tree
+
+  # ── job lifecycle ─────────────────────────────────────────────────────────
+  job_create(req: JobCreate)                        -> str                 # ASYNC→job_get; returns sid
+  job_query(filter: JobFilter)                      -> [Job]               # jobs matching a filter (limit default 1000, offset paging); bare Job rows, use job_query_info for stats and spec
+  job_query_count(filter: JobFilter)                -> u64                 # ignores limit/offset
+  job_query_info(filter: JobFilter)                 -> [JobInfo]           # includes stats + spec
+  job_stop_matching(filter: JobFilter)              -> u32                 # count stopped; refuses service jobs
+  job_delete_matching(filter: JobFilter)            -> u32                 # count deleted; refuses service jobs
+  job_info(sid: str)                                -> JobInfo             # one job with live stats and its ExecSpec
+  job_wait(req: JobWaitArgs)                        -> Job                 # waits for terminal event
+  job_logs(req: JobLogsArgs)                        -> [JobLogLine]        # log lines of one job (stdout/stderr, timestamped); lines default 100
+  job_stop(sid: str)                                -> bool                # refused for service jobs
+  job_restart(sid: str)                             -> bool                # refused for service jobs
+  job_purge(req: JobPurgeArgs)                      -> u32                 # count purged
+  job_clean()                                       -> u64                 # delete finished; count
+  job_is_running(sid: str)                          -> bool                # true if the job has a live process; false for finished or waiting jobs
+  job_elapsed_ms(sid: str)                          -> u64                 # ms since start
+  job_process_stats(sid: str)                       -> JobStats            # live CPU and RSS sample of one job
+  job_why_waiting(sid: str)                         -> WhyWaiting          # explain why a pending job has not started: scheduled run_at, unmet depends_on, or its actual state
+  job_graph()                                       -> JobGraph            # active jobs
+  job_graph_for(req: JobGraphForArgs)               -> JobGraph            # dependency graph reachable from one job, depth 0 = unlimited
+
+  # ── run lifecycle ─────────────────────────────────────────────────────────
+  run_quick_submit(spec: RunSpec)                   -> str                 # ASYNC→run_get; returns sid
+  run_start(sid: str)                               -> bool                # (re)start a run: resets all its jobs to pending and re-dispatches them; sid = run sid or name
+  run_stop(sid: str)                                -> bool                # gracefully stop all processes of a run; use run_kill for SIGKILL
+  run_kill(sid: str)                                -> bool                # SIGKILL active jobs
+  run_status(sid: str)                              -> RunStatus           # run state with its jobs (info each)
+  run_stats(sid: str)                               -> RunStats            # summed live RSS and CPU over the run's active jobs; pid = first live job pid
+  run_jobs(sid: str)                                -> [JobInfo]           # dispatch order
+  run_logs(req: LogsTailInput)                      -> [str]               # log lines from all jobs of a run, lines default 100
+  run_export_prompt(sid: str)                       -> str                 # the run, its jobs with phases and the log tail as fenced text, ANSI stripped, secrets redacted on the server
+  run_job_add(req: RunJobAdd)                       -> str                 # returns job sid
+  run_job_remove(req: RunJobRef)                    -> bool                # detach only, no kill
+  run_job_stop(req: RunJobRef)                      -> bool                # gracefully stop one job inside a run (SIGTERM), keep it attached
+  run_job_kill(req: RunJobRef)                      -> bool                # SIGKILL
+  run_job_info(req: RunJobRef)                      -> JobInfo             # one job of a run with stats and spec
+  run_admin_url(req: RunAdminUrlArgs)               -> str                 # admin UI path for a run (/runs/<sid>), prefixed by base_url when given
+  run_clean()                                       -> u64                 # delete finished runs + jobs/logs
+  run_retry_failed(sid: str)                        -> [str]               # restarted job sids
+
+  # ── schedule lifecycle ────────────────────────────────────────────────────
+  schedule_enable(sid: str)                         -> bool                # turn on a schedule so it fires on its cron/interval
+  schedule_disable(sid: str)                        -> bool                # stop a schedule firing; running jobs are not stopped
+  schedule_trigger(sid: str)                        -> bool                # fire now
+  schedule_trigger_job(sid: str)                    -> str                 # fire now; returns job sid
+  schedule_clean()                                  -> u64                 # delete disabled/expired
+  schedule_next(req: ScheduleNextArgs)              -> [otime]             # []=disabled/ended
+  cron_check(req: CronCheckArgs)                    -> CronCheck           # validate a cron line without saving it: normalized 7-field form and the next fire times
+
+  # ── deprecated aliases ────────────────────────────────────────────────────
+  services_status_all()                             -> [ServiceStatusFull] # DEPRECATED→service_status_all
+  services_start_all()                              -> bool                # DEPRECATED→service_start_all
+  services_stop_all()                               -> bool                # DEPRECATED→service_stop_all
+  services_restart_failed()                         -> bool                # DEPRECATED→service_restart_failed
+  services_tree()                                   -> str                 # DEPRECATED→service_tree
+  jobs_find(filter: JobFilter)                      -> [JobInfo]           # DEPRECATED→job_query_info
+  jobs_stop(filter: JobFilter)                      -> u32                 # DEPRECATED→job_stop_matching
+  jobs_delete(filter: JobFilter)                    -> u32                 # DEPRECATED→job_delete_matching
+}

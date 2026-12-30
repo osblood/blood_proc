@@ -1,0 +1,58 @@
+# Dependency map (PROC-SVC-S04): which service needs which, with the state of
+# each, so a chain of waiting services can be followed to its cause. An edge
+# goes from what is needed to what needs it. Find centres a service; a click
+# opens it.
+view deps "Dependency map"
+
+import "widgets/frame"
+import "widgets/proc"
+import "widgets/graph"
+
+use hero_proc.jobs
+
+state find: string = "" route
+state everything: bool = False route
+state as_text: bool = False
+
+query statuses = hero_proc.jobs.service_status_all()
+    remote
+    refresh every 5s
+query tree = hero_proc.jobs.service_tree()
+    remote
+    when as_text
+
+fn tone(p: string) -> string = p == "running" ? "success" : p == "failed" ? "danger" : p == "retrying" || p == "blocked" || p == "waiting_deps" ? "warning" : p == "starting" || p == "stopping" ? "info" : "neutral"
+
+let rows = statuses.?value.orValue([])
+let edges = rows.map(s, s.?dependencies.orValue([]).map(d, {from=d.?name.orValue(""), to=s.name})).flatten()
+let linked = edges.map(e, e.from) + edges.map(e, e.to)
+let shown = everything ? rows : rows.filter(s, s.name in linked)
+let unmet = rows.map(s, s.?dependencies.orValue([]).filter(d, not d.?satisfied.orValue(false))).flatten().size()
+let nodes = shown.map(s, {id=s.name, label=s.name, state=string(s.state), sub=(s.?dependencies.orValue([]).size() > 0 ? "needs " + string(s.?dependencies.orValue([]).filter(d, d.?satisfied.orValue(false)).size()) + "/" + string(s.?dependencies.orValue([]).size()) : ""), tone=tone(string(s.state))})
+
+ProcFrame "deps" crumbs=[{label="Processes", to="main"}, {label="Services", to="services"}, {label="Dependency map", to=""}]
+    PageHead "Dependency map" sub=(string(edges.size()) + (edges.size() == 1 ? " dependency between " : " dependencies between ") + string(nodes.size()) + (nodes.size() == 1 ? " service" : " services") + (unmet > 0 ? ", " + string(unmet) + " not met" : ""))
+        Button "Back"
+            on click: go services
+        ServicePick service<=>find placeholder="Find a service" width="240px"
+        Switch "Every service" value<=>everything
+        Switch "As text" value<=>as_text
+    LoadError of=statuses title="Could not load the service states" method="hero_proc.jobs.service_status_all" retry=true
+        on retry: reload statuses
+    if as_text
+        match tree
+            loading
+                Skeleton rows=6
+            err e
+                LoadError e.message
+            ok t
+                TermOutput t
+    elif statuses.loading && rows.size() == 0
+        Skeleton rows=8
+    else
+        DagGraph nodes edges=edges focus=find selected=find height=520
+            on select: go service(name=key)
+            legend
+                PhaseLegend
+            empty
+                EmptyState ("No service needs another. Switch on Every service to see all " + string(rows.size()) + ".")

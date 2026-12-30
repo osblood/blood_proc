@@ -1,0 +1,88 @@
+/// The question itself. It fails with the reason, and never takes longer than it may.
+namespace health_probe
+
+@derive(Copy) pub enum Kind { Tcp, Http, Socket }
+
+/// `Socket` is the path of a socket, `Tcp` and `Http` an address. `expect` is only for `Http`.
+pub struct Probe { pub kind: Kind, pub at: str, pub expect: u16 = 0, pub timeout_ms: u64 = 5000 }
+
+pub enum Trouble { No { why: str } }
+
+priv const MOST_HEAD: u64 = 8192
+
+pub fn ask(p: Probe) needs { std.sys.Net, std.tasks.Tasks } fails { Trouble } {
+    with_timeout(std.time.millis(p.timeout_ms.to_i64())) { ask_now(p)? } catch {
+        std.tasks.Timeout { .. } => fail Trouble.No { why: "timeout" },
+        Trouble.No { why } => fail Trouble.No { why },
+    }
+}
+
+priv fn ask_now(p: Probe) needs { std.sys.Net } fails { Trouble } {
+    match p.kind {
+        .Socket => ask_socket(p.at)?,
+        .Tcp => std.sys.Net.close_quiet(tcp(host_and_port(p.at))?),
+        .Http => match target_of(p.at) {
+            .Tls { at } => std.sys.Net.close_quiet(tcp(at)?),
+            .Tcp { at, host, path } => ask_http(tcp(at)?, host, path, p.expect)?,
+            .Unix { socket, host, path } => ask_http(unix(socket)?, host, path, p.expect)?,
+        },
+    }
+}
+
+/// A service in Blood, or a newer one in Rust, has only `rpc_bin.sock`. Who asks for `rpc.sock` means the service.
+priv fn ask_socket(path: str) needs { std.sys.Net } fails { Trouble } {
+    let first: Result<(), Trouble> = try { std.sys.Net.close_quiet(unix(path)?) }
+    let .Err(e) = first else { return }
+    if !path.ends_with("/rpc.sock") { fail e }
+    std.sys.Net.close_quiet(unix("${path[0..path.len() - 9]}/rpc_bin.sock") catch { _ => fail e })
+}
+
+priv fn host_and_port(text: str) -> str {
+    match target_of(text) { .Tcp { at, .. } => at.clone(), .Tls { at } => at.clone(), .Unix { socket, .. } => socket.clone() }
+}
+
+priv fn unix(path: str) -> std.os.Fd needs { std.sys.Net } fails { Trouble } {
+    provide { std.sys.Unix.Live } { std.sys.Unix.connect(path) catch { e => fail Trouble.No { why: "connect: ${e.kind}" } } }
+}
+
+priv fn tcp(at: str) -> std.os.Fd needs { std.sys.Net } fails { Trouble } {
+    // The one name that every spec uses: the others are addresses already.
+    let text = if at.starts_with("localhost:") { "127.0.0.1:${at[10..at.len()]}" } else { at.clone() }
+    let addr = std.sys.SocketAddr.parse(text) catch { _ => return named(text)? }
+    std.sys.Net.connect(addr, .None) catch { e => fail Trouble.No { why: "connect: ${e.kind}" } }
+}
+
+priv fn named(at: str) -> std.os.Fd needs { std.sys.Net } fails { Trouble } {
+    let no = "connect: '$at' is no address"
+    let i = at.find(":") catch { _ => fail Trouble.No { why: no } }
+    let port = std.num.parse_u64(at[i + 1..at.len()]) catch { _ => fail Trouble.No { why: no } }
+    if port == 0 || port > 65535 { fail Trouble.No { why: no } }
+    let host = at[0..i].clone()
+    let hosts = provide { std.sys.Dns.Live } { std.sys.Dns.resolve(host) catch { _ => fail Trouble.No { why: "connect: '$host' has no address" } } }
+    let all = std.sys.SocketAddr.from_dns(hosts, port.to_u16()) catch { _ => fail Trouble.No { why: no } }
+    for a in all { if (try std.sys.Net.connect(a, .None)) is .Ok(fd) { return move fd } }
+    fail Trouble.No { why: "connect: nobody listens on $at" }
+}
+
+priv fn ask_http(move fd: std.os.Fd, host: str, path: str, expect: u16) needs { std.sys.Net } fails { Trouble } {
+    let raw = std.os.into_raw(move fd)
+    defer std.sys.Net.close_quiet(std.os.from_raw(raw))
+    let line = first_line(raw, "GET $path HTTP/1.1\r\nHost: $host\r\nUser-Agent: hero_proc-health\r\nAccept: */*\r\nConnection: close\r\n\r\n")?
+    let .Some(status) = status_in(line) else { fail Trouble.No { why: "bad http response: first line was \"$line\"" } }
+    if !is_wanted(status, expect) { fail Trouble.No { why: "http status $status (${if expect == 0 { "expected any status below 500" } else { "expected $expect" }})" } }
+}
+
+priv fn first_line(raw: i32, question: str) -> str needs { std.sys.Net } fails { Trouble } {
+    let fd = std.os.from_raw(raw)
+    defer { let _ = std.os.into_raw(move fd) }
+    let rx = std.bytes.Bytes.new()
+    try {
+        std.sys.Net.send(fd, std.bytes.of_str(question))?
+        while rx.len() < MOST_HEAD {
+            if std.sys.Net.recv(fd, mut rx)? == 0 { break }
+            let text = std.text.from_utf8_lossy(rx.view_of())
+            if (try text.find("\r\n")) is .Ok(i) { return text[0..i].clone() }
+        }
+    } catch { std.sys.IoError { kind, .. } => fail Trouble.No { why: "connect: $kind" } }
+    fail Trouble.No { why: if rx.len() == 0 { "bad http response: closed the connection without answering" } else { "bad http response: no status line in ${rx.len()} bytes" } }
+}

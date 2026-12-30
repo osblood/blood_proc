@@ -1,0 +1,160 @@
+/// A job on another box. Here it is a process of our own program, `hproc --trip`, that talks with the other side: so the
+/// keeper stops it, times it and reads it as any other, and it lives on when the supervisor is replaced.
+namespace proc.trip
+
+/// All that this process has to know. It comes in a variable of its environment, which only we can read.
+@derive(std.Json)
+pub struct Trip {
+    /// Why it cannot even begin: then it only says so. The keeper tries again when the job may.
+    pub trouble: str = "",
+    pub who: str = "", pub id: str = "", pub user: str = "", pub key: str = "", pub host: str = "",
+    /// What we know of the key of the host: its kind and fingerprint.
+    pub known: str = "",
+    /// For `ssh` and `sftp`.
+    pub options: Vec<str> = [], pub env: Vec<str> = [], pub ssh: str = "ssh", pub sftp: str = "sftp",
+    pub script: str = "",
+    pub signal: str = "", pub stop_ms: u64 = 0,
+    pub copy: Option<proc.jobs.SshCopy> = .None,
+    pub tunnel: Option<proc.jobs.SshTunnel> = .None,
+    pub far: Option<Far> = .None,
+}
+
+/// A job at the hero_proc of another node, by way of our hero_router.
+@derive(std.Json)
+pub struct Far { pub node: str, pub socket: str, pub sid: str, pub spec: proc.jobs.ExecSpec }
+
+pub const COMMAND: str = "--trip"
+priv const IN: str = "HERO_PROC_TRIP"
+
+/// What the helper tells the keeper, in a line that is not for the log.
+pub const UP: str = "HERO_PROC_SIGN=up"
+pub const FAR_SID: str = "HERO_PROC_SIGN=sid:"
+
+fn helper(t: Trip) -> process.Start needs { proc.jobs.Places, std.sys.Fs } {
+    let env = proc.ssh.ssh_env()
+    env.push("$IN=${std.json.encode(t)}")
+    process.Start { program: proc.system.own_program(), args: [COMMAND], env }
+}
+
+/// What a remote job runs here.
+pub fn run_for(j: proc.jobs.JobRow, spec: proc.jobs.ExecSpec) -> process.Start
+    needs { sql.Db, proc.jobs.Keeper, proc.jobs.Places, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.ProcSys, std.os.Libc }
+{
+    if spec.ssh_tunnel is .Some(_) { link_begins(j.id, j.attempt) }
+    way_there(j, spec) catch { rpcbin.Fault { text, .. } => helper(Trip { trouble: text }) }
+}
+
+priv fn way_there(j: proc.jobs.JobRow, spec: proc.jobs.ExecSpec) -> process.Start
+    needs { sql.Db, proc.jobs.Places, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.ProcSys, std.os.Libc } fails { rpcbin.Fault }
+{
+    let target = spec.target ?? proc.jobs.ExecTarget { kind: .Local }
+    let script = if j.script != "" { j.script.clone() } else { spec.script.clone() }
+    let base = Trip { signal: spec.stop_signal.clone(), stop_ms: spec.stop_timeout_ms }
+    if target.kind == proc.jobs.ExecTargetKind.Router {
+        let there = proc.jobs.ExecSpec { target: .None, script, ..spec.clone() }
+        let far = Far { node: (target.node.clone() ?? "").trim().clone(), socket: "${proc.jobs.Places.sockets()}/${proc.jobs.Places.location()}/hero_router/rpc.sock", sid: proc.jobs.sid_of(j.id), spec: there }
+        return helper(Trip { far: .Some(far), ..base })
+    }
+    let way = proc.ssh.way_to(target, true)?
+    // The first time we meet, its key is kept; from then on it must show that one.
+    if way.known is .None { let _ = proc.ssh.ask(way, "true", .None)?; way = proc.ssh.way_to(target, true)? }
+    let options = ssh.options(way.at, .Key)
+    let direct = spec.ssh_copy is .None && spec.ssh_tunnel is .None
+    let words = if direct { words_for(spec, script)? } else { [] }
+    if direct && spec.tty {
+        // A terminal is one here and there: `ssh` itself connects both, and the end of one is that of the other.
+        for x in ["-tt", "--", way.host, "sh -c ${ssh.quoted(ssh.remote_script(spec.dir, env_for(spec), words, false) catch { ssh.Error.Says { text } => fail proc.jobs.broke(text) })}"] { options.push(x.clone()) }
+        let env = proc.ssh.ssh_env()
+        env.push("TERM=xterm-256color")
+        return process.Start { program: proc.ssh.program("ssh"), args: options, env }
+    }
+    helper(Trip {
+        who: way.who.clone(), id: way.id.clone(), user: way.at.user.clone(), key: way.key.clone(), host: way.host.clone(), known: if way.known is .Some(h) { "${h.key_type} ${h.fingerprint}" } else { "" },
+        options, env: proc.ssh.ssh_env(), ssh: proc.ssh.program("ssh"), sftp: proc.ssh.program("sftp"),
+        script: if direct { ssh.remote_script(spec.dir, env_for(spec), words, true) catch { ssh.Error.Says { text } => fail proc.jobs.broke(text) } } else { "" },
+        copy: spec.ssh_copy.clone(), tunnel: spec.ssh_tunnel.clone(), ..base
+    })
+}
+
+/// Only what the job itself asks for: what this box has in its environment means nothing there.
+priv fn env_for(spec: proc.jobs.ExecSpec) -> Vec<(str, str)> {
+    let all: Map<str, str> = if spec.env_defaults is .Some(d) { d.clone() } else { Map.new() }
+    for (k, v) in spec.env.entries() { let _ = all.insert(k.clone(), v.clone()) }
+    let out: Vec<(str, str)> = []
+    for (k, v) in all.entries() { out.push((k.clone(), v.clone())) }
+    out.sort_by_key(|x| x.0.clone())
+    out
+}
+
+/// By name: where a program is over there, we do not know.
+priv fn words_for(spec: proc.jobs.ExecSpec, script: str) -> Vec<str> fails { rpcbin.Fault } {
+    if script == "" { fail proc.jobs.broke("no script to execute") }
+    let named = store.word(spec.interpreter)
+    if named == "ai" { let out: Vec<str> = ["herox"]; for w in proc.jobs.ai_words(spec, script, "") { out.push(w.clone()) }; return out }
+    if named == "exec" { return job_rules.split_words(script) }
+    let by = job_rules.interpreter_of(named, script)
+    [if by == "nushell" { "nu" } else { by }, "-c", script.clone()]
+}
+
+/// The process itself: `hproc --trip`. Its exit code is that of the job.
+pub fn travel() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Stdio, std.sys.Signals, std.sys.Process, std.sys.ProcSys, std.os.Libc, std.tasks.Tasks } {
+    std.sys.Process.ignore_sigpipe()
+    let t = std.json.decode<Trip>(std.sys.Env.var(IN) ?? "") catch { _ => { std.sys.Stdio.eprintln("$COMMAND is for the supervisor itself"); return 2 } }
+    if t.trouble != "" { std.sys.Stdio.eprintln(t.trouble); return LOST }
+    let watch = std.sys.Signals.open([.Term, .Int, .Hup, .Quit, .Usr1, .Usr2]) catch { e => { std.sys.Stdio.eprintln("signals: ${e.kind}"); return LOST } }
+    let code = if t.far is .Some(f) { far_away(f, watch) } else if t.copy is .Some(c) { copy_files(t, c, watch) } else if t.tunnel is .Some(x) { hold_tunnel(t, x, watch) } else { run_script(t, watch) }
+    std.sys.Signals.close(move watch) ?? ()
+    code
+}
+
+fn out(line: str) needs { std.sys.Stdio } { std.sys.Stdio.write_out(std.bytes.of_str("$line\n").view_of()) ?? () }
+
+/// As hero_proc has it: there was no end that we know of.
+pub const LOST: u8 = 255
+/// We were told to stop.
+pub const STOPPED: u8 = 143
+
+pub fn told(w: std.sys.SignalWatcher) -> bool needs { std.sys.Signals } { (std.sys.Signals.try_recv(w) catch { _ => .None }) is .Some(_) }
+
+/// Starts `ssh` or `sftp`; it wakes us too when we are told to stop.
+fn call(t: Trip, program: str, more: Vec<str>, input: str, watch: std.sys.SignalWatcher) -> Option<process.Talk> needs { std.sys.Stdio, std.sys.Signals, std.sys.ProcSys, std.os.Libc } {
+    let args = t.options.clone()
+    for x in more { args.push(x.clone()) }
+    let c = process.talk(process.Start { program: program.clone(), args, env: t.env.clone() }, input) catch { process.Error.Failed { .. } => { std.sys.Stdio.eprintln("$program is not installed on this box (package openssh-client)"); return .None } }
+    if std.sys.Signals.poll_fd(watch) is .Some(fd) { c.also(fd.raw_fd()) }
+    .Some(c)
+}
+
+fn why_not(t: Trip, said: str) -> str {
+    let w = proc.ssh.Way { id: t.id.clone(), who: t.who.clone(), key: t.key.clone(), host: t.host.clone(), at: ssh.Target { host: t.host.clone(), port: 0, user: t.user.clone(), known: "" }, known: .None }
+    if (try t.known.find(" ")) is .Ok(i) { w.known = .Some(proc.ssh.HostRow { host: t.id.clone(), key_type: t.known[0..i].clone(), fingerprint: t.known[i + 1..t.known.len()].clone(), public_key: "", first_seen: 0 }) }
+    proc.ssh.why_not(w, said, false)
+}
+
+priv fn run_script(t: Trip, watch: std.sys.SignalWatcher) -> u8 needs { std.sys.Clock, std.sys.Stdio, std.sys.Signals, std.sys.ProcSys, std.os.Libc } {
+    let .Some(c) = call(t, t.ssh, ["-T", "--", t.host.clone(), ssh.FROM_STDIN], t.script, watch) else { return LOST }
+    defer c.close()
+    let group: u64 = 0
+    // Until the program there says its group, stderr is that of `ssh`, or of the shell that lets us in.
+    let said = ""
+    let stop: Option<process.Talk> = .None
+    let told_at: u64 = 0
+    while c.exit() is .None {
+        for h in c.hear(if stop is .Some(_) { 50 } else { 60000 }) {
+            if group == 0 && !h.err && h.line.starts_with(ssh.MARK) {
+                group = std.num.parse_u64(h.line[ssh.MARK.len()..h.line.len()].trim()) catch { _ => 0 }
+                if said != "" { std.sys.Stdio.eprintln(said.trim_end()) }
+            } else if h.err { if group == 0 { said.push("${h.line}\n") } else { std.sys.Stdio.eprintln(h.line) } } else { out(h.line) }
+        }
+        if told_at == 0 && told(watch) {
+            told_at = 1
+            if group == 0 { let _ = process.signal(c.pid, process.SIGKILL, true); return STOPPED }
+            // A second connection: the first one carries no signals. The other side goes on with it when we are gone.
+            stop = call(t, t.ssh, ["-T", "--", t.host.clone(), ssh.FROM_STDIN], ssh.stop_script(group, t.signal, t.stop_ms / 125), watch)
+        }
+        if stop is .Some(s) { let x = s.clone(); let _ = x.hear(20); if x.exit() is .Some(_) { x.close(); let _ = process.signal(c.pid, process.SIGTERM, true); return STOPPED }; stop = .Some(x) }
+    }
+    if stop is .Some(s) { let x = s.clone(); while x.exit() is .None { let _ = x.hear(100) }; x.close(); return STOPPED }
+    if group == 0 { std.sys.Stdio.eprintln(why_not(t, said)); return LOST }
+    if c.exit() is .Some(.Code { code }) { code } else { LOST }
+}

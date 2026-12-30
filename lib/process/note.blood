@@ -1,0 +1,38 @@
+/// The commit that is in a Hero program: a note with a fixed head, which every build of ours puts there.
+namespace process
+
+pub enum Note { Commit { sha: str }, NoCommit, Absent }
+
+/// The lengths of the name and of the commit, the type, and the name `HERO`.
+priv const HEAD: Vec<u8> = [5, 0, 0, 0, 40, 0, 0, 0, 1, 0, 0, 0, 72, 69, 82, 79, 0]
+priv const FROM: u64 = 20
+priv const WHOLE: u64 = 60
+priv const PART: u64 = 1048576
+
+pub fn note_in(d: [u8]) -> Note {
+    let at = std.bytes.find(d, 0, d.len(), HEAD)
+    if at + WHOLE > d.len() { return .Absent }
+    let sha = ""
+    for i in at + FROM..at + WHOLE {
+        let c = d[i]
+        if c == 0 { break }
+        if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-') { return .Absent }
+        sha.push(std.text.from_utf8([c]) ?? "")
+    }
+    if sha == "" { .NoCommit } else { .Commit { sha } }
+}
+
+/// Reads it in parts: a program can be hundreds of megabytes.
+pub fn note_of(path: str) -> Note needs { std.sys.Fs } {
+    let fd = std.sys.Fs.open(path, .Read) catch { _ => return .Absent }
+    defer std.sys.Fs.close_quiet(move fd)
+    let at: u64 = 0
+    loop {
+        let part = std.bytes.Bytes.new()
+        let n = std.sys.Fs.read_at(fd, at, PART + WHOLE, mut part) catch { _ => return .Absent }
+        let found = note_in(part.view_of())
+        if !(found is .Absent) { return found }
+        if n < PART + WHOLE { return .Absent }
+        at += PART
+    }
+}

@@ -1,0 +1,30 @@
+/// Taking jobs away. Their logs go with them.
+namespace proc.jobs
+
+pub fn drop_logs(j: JobRow) needs { Places, std.sys.Fs } {
+    let _ = log_files.remove(logs_folder(), log_files.job_src(j.action, j.id))
+}
+
+/// A job that is not over is stopped first: the row of a process that runs is never lost.
+pub fn delete_job(j: JobRow) -> bool needs { sql.Db, Keeper, Places, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.ProcSys } fails { rpcbin.Fault } {
+    if !is_final(status_of(j.phase)) { stop_job(j, false)? }
+    drop_job(j)?
+}
+
+/// The row and the log of a job that is over.
+pub fn drop_job(j: JobRow) -> bool needs { sql.Db, Places, std.sys.Fs, std.sys.Stdio } fails { rpcbin.Fault } {
+    let n = sql"DELETE FROM jobs WHERE id = ${j.id}".exec() catch { e => fail store.broken(e) }
+    if n > 0 { drop_logs(j) }
+    n > 0
+}
+
+/// Those that are not over are stopped together.
+pub fn delete_jobs(jobs: Vec<JobRow>) -> u64 needs { sql.Db, Keeper, Places, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.ProcSys } fails { rpcbin.Fault } {
+    stop_jobs([j.clone() for j in jobs if !is_final(status_of(j.phase))], false)?
+    let n: u64 = 0
+    for j in jobs { if drop_job(j)? { n += 1 } }
+    n
+}
+
+/// Every job that a service ever had, also the archived ones.
+pub fn jobs_of_service(name: str) -> Vec<JobRow> needs { sql.Db } fails { rpcbin.Fault } { jobs_wanted(Wanted { r#service: .Some(name.clone()), archived: .All })? }

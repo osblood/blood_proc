@@ -1,0 +1,38 @@
+# hero_repo.toml — blood_proc
+
+name        = "blood_proc"
+display     = "Blood Proc"
+description = "Keeps services running, runs jobs and holds their logs: the service hero_proc, written in Blood."
+status      = "construction"
+forge_org   = "blood_code"
+forge_repo  = "blood_proc"
+forge_repo_branch = "development"
+
+[[services]]
+name = "blood_proc"
+# The code is in server/. hero_router looks for the schemas here, in `oschema`, a link to `oschemas`.
+path = "services/hero_proc"
+display = "Blood Proc"
+description = "The methods of hero_proc, from a program in Blood."
+version = "0.1.0"
+status = "construction"
+prefix = ""
+purpose = ["rpc"]
+implementation = "other"
+# It has one socket, rpc_bin.sock, and that is not declared: hero_router would take another name than
+# `rpc` as another service. Without one it takes the name of the repo.
+sockets = []
+dioxuswidgets = []
+dependencies = []
+
+[[services.binaries]]
+name = "hproc"
+server_args = ["--server"]
+description = "The server (--server) and the command line."
+
+[[content]]
+name = "blood_proc_manual"
+path = "docs/blood_proc_manual"
+display = "Blood Proc: the manual"
+description = "What it does, its commands, methods and screens, how it takes the place of hero_proc, and how it compares."
+content_type = "hero_doc"

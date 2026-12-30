@@ -1,0 +1,2 @@
+/// The log files of hero_proc: one folder for each source, one file for each day, one line of text for each entry.
+Package { name: "log_files" }

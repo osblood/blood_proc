@@ -1,0 +1,185 @@
+/// What the calls about services answer.
+namespace proc.jobs
+
+pub fn info_from(j: JobRow, times: Map<str, u64>) -> JobInfo needs { Healths } {
+    let spec = spec_of(j.spec_json)
+    JobInfo { job: job_shown(j, spec, times.lookup(count_key(service_of(j), name_of(j))) ?? 0), stat: stats_of(j), spec }
+}
+
+priv fn status_from(name: str, sum: Summary, r: Reported) -> ServiceStatus { ServiceStatus { name: name.clone(), state: r.state, restarts: sum.restarts, exit_code: sum.code, error: r.error.clone(), not_started: r.refused.clone() } }
+
+pub fn service_state(name: str) -> ServiceStatus needs { sql.Db, Healths, Places, std.sys.Fs, std.sys.Net, std.tasks.Tasks } fails { rpcbin.Fault } {
+    let s = the_service(name)?
+    let sum = summary(name)?
+    status_from(name, sum, reported(s, sum, all_services()?)?)
+}
+
+/// Another process answers there for a moment while one replaces the other: so long we look again.
+priv const FOREIGN_MS: i64 = 1000
+
+/// Waits until it runs, or is over.
+pub fn wait_service(req: ServiceWaitArgs) -> ServiceStatus needs { sql.Db, Healths, Places, std.sys.Fs, std.sys.Net, std.sys.Clock, std.tasks.Tasks } fails { rpcbin.Fault } {
+    let most: u32 = if req.timeout_ms == 0 { 60000 } else { std.num.min(req.timeout_ms, 300000) }
+    let until = now_ms() + most.to_i64()
+    let foreign: i64 = 0
+    loop {
+        let r = service_state(req.sid)?
+        let now = now_ms()
+        if r.state == Status.Unsupervised { if foreign == 0 { foreign = now } } else { foreign = 0 }
+        if r.state == Status.Running || r.state == Status.Succeeded || r.state == Status.Failed || (foreign > 0 && now - foreign >= FOREIGN_MS) || now >= until { return r }
+        pause(std.num.min(100, std.num.max(until - now, 1)))?
+    }
+}
+
+priv fn by_start(jobs: Vec<JobRow>) -> Vec<JobRow> { let l = jobs.clone(); l.sort_by_key(|j| j.started_at); l }
+
+/// All of one service. `up` says which others are up, `times` how often each job ran.
+priv fn full(s: Service, sum: Summary, r: Reported, depends: Vec<ServiceDepInfo>, times: Map<str, u64>) -> ServiceStatusFull needs { Healths } {
+    let builds: Vec<JobBuildIdentity> = []
+    let first = Build { state: .Unknown }
+    for j in by_start(sum.active) {
+        let b = Healths.build_of(j.pid ?? 0)
+        if first.state == BuildIdentityState.Unknown { first = b.clone() }
+        builds.push(JobBuildIdentity { job: "${j.id}", name: j.action.clone(), build_sha: b.sha.clone(), build_state: b.state })
+    }
+    ServiceStatusFull {
+        name: s.name.clone(), state: r.state, restarts: sum.restarts, exit_code: sum.code, error: r.error.clone(), dependencies: depends.clone(), jobs: [info_from(j, times) for j in sum.active], wanted: .Some(s.status),
+        source_tag: .Some(if s.sources is .Some(l) && !l.is_empty() { l[0].tag.clone() } else { "" }), build_sha: .Some(first.sha.clone()), build_state: .Some(first.state), job_builds: .Some(builds),
+        probe_error: .Some(Healths.of(s.name).probe_error), not_started: r.refused.clone(),
+    }
+}
+
+pub fn service_full(name: str) -> ServiceStatusFull needs { sql.Db, Healths, Places, std.sys.Fs, std.sys.Net, std.tasks.Tasks } fails { rpcbin.Fault } {
+    let s = the_service(name)?
+    let sum = summary(name)?
+    let depends: Vec<ServiceDepInfo> = []
+    for d in s.dependency_names { depends.push(ServiceDepInfo { name: d.clone(), satisfied: is_up(d, summary(d)?) }) }
+    for d in s.after.clone() ?? [] { depends.push(ServiceDepInfo { name: d.clone(), satisfied: is_up(d, summary(d)?) }) }
+    full(s, sum, reported(s, sum, all_services()?)?, depends, if sum.active.is_empty() { Map.new() } else { times_all_ran()? })
+}
+
+pub fn all_full() -> Vec<ServiceStatusFull> needs { sql.Db, Healths, Places, std.sys.Fs, std.sys.Net, std.tasks.Tasks } fails { rpcbin.Fault } {
+    let all = all_services()?
+    let sums: Vec<Summary> = []
+    let up: Map<str, bool> = Map.new()
+    for s in all { let sum = summary(s.name)?; let _ = up.insert(s.name.clone(), is_up(s.name, sum)); sums.push(sum) }
+    let times = times_all_ran()?
+    let out: Vec<ServiceStatusFull> = []
+    for i in 0..all.len() {
+        let s = all[i]
+        out.push(full(s, sums[i], reported(s, sums[i], all)?, [ServiceDepInfo { name: d.clone(), satisfied: up.lookup(d) ?? false } for d in s.dependency_names], times))
+    }
+    out
+}
+
+/// What its first process uses.
+pub fn usage_of_service(name: str) -> ResourceStats needs { sql.Db, Healths } fails { rpcbin.Fault } {
+    for j in current_jobs(name)? { if is_active(j) && j.pid is .Some(pid) { let s = stats_of(j); return ResourceStats { pid: pid.to_u32(), memory_bytes: s.memory_bytes, cpu_percent: s.cpu_percent } } }
+    ResourceStats {}
+}
+
+pub fn processes_of(name: str) -> Vec<ProcessInfo> needs { sql.Db, std.sys.Fs } fails { rpcbin.Fault } {
+    let out: Vec<ProcessInfo> = []
+    for j in open_jobs(name)? {
+        if !runs(j) { continue }
+        let .Some(pid) = j.pid else { continue }
+        let memory: u64 = if process.usage(pid.to_i32()) is .Some(u) { u.memory } else { 0 }
+        out.push(ProcessInfo { pid: pid.to_u32(), name: j.action.clone(), cmdline: j.action.clone(), memory_bytes: memory })
+    }
+    out
+}
+
+pub fn why_blocked(name: str) -> ServiceWhyBlocked needs { sql.Db, Healths, Places, std.sys.Fs, std.sys.Net, std.sys.Clock, std.tasks.Tasks } fails { rpcbin.Fault } {
+    let s = the_service(name)?
+    let waits: Vec<str> = []
+    for d in s.dependency_names { let row = service_row(d)?; if row is .Some(x) { if is_ready(x)? { continue } }; waits.push(d.clone()) }
+    let against: Vec<str> = []
+    for c in s.conflicts.clone() ?? [] { if !open_jobs(c)?.is_empty() { against.push(c.clone()) } }
+    ServiceWhyBlocked { name: name.clone(), blocked: !waits.is_empty(), waiting_on: waits, conflicts_with: against }
+}
+
+/// The last lines of all its jobs, also of earlier starts.
+pub fn lines_of_service(req: LogsTailInput) -> Vec<str> needs { sql.Db, Places, std.sys.Fs } fails { rpcbin.Fault } {
+    let n = req.lines ?? 100
+    let most: u64 = if n <= 0 { 100 } else { n.to_u64() }
+    let columns = sql.unsafe_raw(JOB_COLUMNS)
+    let jobs = sql"SELECT $columns FROM jobs WHERE service_id = ${req.sid} ORDER BY id DESC LIMIT 100".query_as<JobRow>() catch { e => fail store.broken(e) }
+    let all: Vec<log_files.Line> = []
+    // The oldest first, so that lines of one second stay in the order of the starts.
+    let i = jobs.len()
+    while i > 0 { i -= 1; for l in lines_of(jobs[i], most) { all.push(l.clone()) } }
+    all.sort_by_key(|l| l.at)
+    let from: u64 = if all.len() > most { all.len() - most } else { 0 }
+    [all[k].text.clone() for k in from..all.len()]
+}
+
+pub fn jobs_of_start(req: ServiceProcessListArgs) -> Vec<JobInfo> needs { Healths, sql.Db } fails { rpcbin.Fault } {
+    let name = the_service(req.sid)?.name
+    let asked = req.generation ?? 0
+    let g = if asked > 0 { asked.to_i64() } else { generation_of(name)? }
+    let jobs = jobs_of_generation(name, g)?
+    if jobs.is_empty() { return [] }
+    let times = times_all_ran()?
+    [info_from(j, times) for j in jobs]
+}
+
+/// Never stopped or started with all others: this Hero cannot do without them.
+priv fn is_core(s: Service) -> bool {
+    if s.class == ServiceClass.System { return true }
+    for n in ["hero_router", "hero_proc", "hero_communicator", "blood_proc", "blood_router", "hproc", "hrouter"] { if s.name == n || s.name.starts_with("${n}_") { return true } }
+    s.name.starts_with("hero_communicator") || s.name == "hero_db" || s.name == "hero_db_server"
+}
+
+pub fn start_all(by: Option<str>) needs { sql.Db, Keeper, Healths, std.sys.Clock } fails { rpcbin.Fault } {
+    for s in all_services()? {
+        // What runs is left alone: a second start would run it twice.
+        if s.class == ServiceClass.System || s.processes.is_empty() || !open_jobs(s.name)?.is_empty() { continue }
+        archive_ended(s.name)?
+        let _ = enqueue(s, Begin { why: "Start service", by: by.clone() })?
+    }
+}
+
+pub fn stop_all() needs { sql.Db, Keeper, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.ProcSys } fails { rpcbin.Fault } {
+    let jobs: Vec<JobRow> = []
+    for s in all_services()? { if !is_core(s) { for j in open_jobs(s.name)? { jobs.push(j.clone()) } } }
+    stop_jobs(jobs, true)?
+}
+
+pub fn restart_failed(by: Option<str>) needs { sql.Db, Keeper, Healths, Places, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Stdio, std.sys.ProcSys, std.tasks.Tasks } fails { rpcbin.Fault } {
+    let all = all_services()?
+    for s in all {
+        if s.class == ServiceClass.System || s.processes.is_empty() || reported(s, summary(s.name)?, all)?.state != Status.Failed { continue }
+        stop_jobs(open_jobs(s.name)?, false)?
+        archive_ended(s.name)?
+        let _ = enqueue(s, Begin { why: "Reset service", by: by.clone() })?
+    }
+}
+
+pub fn tree_of(all: Vec<Service>) -> str {
+    let out = ""
+    for s in all {
+        let parts = ["requires:$d" for d in s.dependency_names]
+        for a in s.after.clone() ?? [] { parts.push("after:$a") }
+        out.push("${s.name} -> ${if parts.is_empty() { "(no deps)" } else { std.text.join(parts, ", ") }}\n")
+    }
+    if out == "" { "(no services)" } else { out }
+}
+
+pub fn set_status(req: ServiceStatusUpdate) needs { sql.Db, std.sys.Clock } fails { rpcbin.Fault } {
+    let name = req.sid.trim().clone()
+    if name == "" { fail store.refused("service requires a non-empty name") }
+    let .Some(s) = service_row(name)? else { fail store.refused("service '$name' is not registered") }
+    put_service(Service { status: req.status, ..s.clone() })?
+}
+
+/// Saves a service, and starts it when it wants that and does not run.
+pub fn submit_service(s: ServiceSpec) -> str needs { sql.Db, Keeper, Places, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.ProcSys } fails { rpcbin.Fault } {
+    if s.name == "" { fail store.refused("ServiceSpec.name is required") }
+    let name = save_service(Service {
+        name: s.name.clone(), description: s.description.clone(), processes: s.processes.clone(), status: s.status, restart: s.restart, class: s.class, critical: s.critical, dependency_names: s.dependency_names.clone(), after: s.after.clone(),
+        wants: s.wants.clone(), conflicts: s.conflicts.clone(), probes: s.probes.clone(), sources: s.sources.clone(), sockets: s.sockets.clone(), ipv6_ports: s.ipv6_ports.clone(), ipv4_ports: s.ipv4_ports.clone(), require_ready: s.require_ready,
+        handover: s.handover, tags: s.tags.clone(), secrets: s.secrets.clone(), sleep: s.sleep.clone(),
+    })?
+    if s.status == ServiceWantedStatus.Start && !summary(name)?.up { Keeper.start_later(name) }
+    name
+}

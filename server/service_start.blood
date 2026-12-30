@@ -1,0 +1,216 @@
+/// Starting a service: what must run before it, what must stop for it, and whether it really runs.
+namespace proc.jobs
+
+/// How long a start is watched: what its processes ask for, between these two.
+priv const LEAST_WATCH_MS: i64 = 10000
+priv const MOST_WATCH_MS: i64 = 60000
+priv const POLL_MS: i64 = 100
+priv const FAIL_LINES: u64 = 10
+/// On the jobs of a start beside the old processes.
+pub const HANDOVER: str = "handover"
+
+pub fn broke(text: str) -> rpcbin.Fault { rpcbin.Fault { status: 1, code: -32603, text: text.clone() } }
+
+/// Waits a moment; it fails when the supervisor stops.
+pub fn pause(ms: i64) needs { std.tasks.Tasks } fails { rpcbin.Fault } { std.tasks.sleep(std.time.millis(ms)) catch { _ => fail broke("the supervisor stops") } }
+
+/// One start or stop at a time. `Healths.let_go` ends it.
+pub fn hold(name: str) needs { Healths, std.tasks.Tasks } fails { rpcbin.Fault } { while !Healths.hold(name) { pause(20)? } }
+
+/// The name of a job: that of its process, with the service before it when that does not say it.
+pub fn job_name(r#service: str, process: str) -> str { if process == service || process.starts_with("$service.") { process.clone() } else { "$service.$process" } }
+
+pub struct Begin { pub why: str, pub tags: Vec<str> = [], pub by: Option<str> = .None, pub carried: Map<str, i64> = Map.new() }
+
+/// The jobs of a new start, one for each process. Gives its generation.
+pub fn enqueue(s: Service, b: Begin) -> i64 needs { sql.Db, Keeper, Healths, std.sys.Clock } fails { rpcbin.Fault } {
+    Healths.start_anew(s.name)
+    let top = sql"SELECT COALESCE(MAX(generation), 0) FROM jobs WHERE service_id = ${s.name}".scalar<i64>() catch { e => fail store.broken(e) }
+    let generation = std.num.max(top, 0) + 1
+    for p in s.processes { let _ = add_job(service_job(s.name, p, generation, b))? }
+    Keeper.wake()
+    generation
+}
+
+pub fn service_job(name: str, p: ExecSpec, generation: i64, b: Begin) -> JobRow needs { std.sys.Clock } {
+    JobRow {
+        action: job_name(name, p.name), action_id: .Some(p.name.clone()), description: .Some("${b.why} $name"), spec_json: spec_text(p), script: p.script.clone(), is_process: p.is_process, tags_json: std.json.encode(b.tags),
+        created_at: now_ms(), service_id: .Some(name.clone()), generation: .Some(generation), submitter: b.by.clone(), attempt: b.carried.lookup(p.name) ?? 0,
+    }
+}
+
+/// All that `s` requires, also through others: what is needed first comes first. One that is not on this box is left out.
+pub fn required_by(s: Service) -> Vec<Service> needs { sql.Db, std.sys.Stdio } fails { rpcbin.Fault } {
+    let found: Vec<Service> = []
+    let done: Map<str, bool> = Map.new()
+    for d in s.dependency_names { visit(d, [s.name.clone()], mut done, mut found)? }
+    found
+}
+
+priv fn visit(name: str, path: Vec<str>, mut done: Map<str, bool>, mut found: Vec<Service>) needs { sql.Db, std.sys.Stdio } fails { rpcbin.Fault } {
+    if done.contains(name) { return }
+    if path.contains(name) { fail store.refused("dependency cycle in 'requires': ${std.text.join(path, " -> ")} -> $name") }
+    let row = service_row(name)?
+    if row is .Some(s) {
+        let below = path.clone()
+        below.push(name.clone())
+        for d in s.dependency_names { visit(d, below, mut done, mut found)? }
+        found.push(s.clone())
+    } else { say("${path[path.len() - 1]} requires $name, which is not on this box: it starts without it") }
+    let _ = done.insert(name.clone(), true)
+}
+
+/// A caller who asks for a start hears of names that are no service.
+pub fn check_all_there(name: str) needs { sql.Db } fails { rpcbin.Fault } {
+    let missing: Vec<str> = []
+    let seen: Vec<str> = [name.clone()]
+    let at: u64 = 0
+    while at < seen.len() {
+        let one = seen[at].clone()
+        at += 1
+        let row = service_row(one)?
+        let .Some(s) = row else { continue }
+        for x in s.dependency_names {
+            let d = x.trim().clone()
+            if d == "" || seen.contains(d) { continue }
+            if service_row(d)? is .None { missing.push("$d (needed by $one)") }
+            seen.push(d)
+        }
+    }
+    if !missing.is_empty() { fail store.refused("cannot start '$name': its dependencies name no service: ${std.text.join(missing, ", ")}") }
+}
+
+pub fn check_conflicts(s: Service) needs { sql.Db, std.sys.Stdio } fails { rpcbin.Fault } {
+    let bad = s.conflicts.clone() ?? []
+    if bad.is_empty() { return }
+    if bad.contains(s.name) { fail store.refused("service '${s.name}' lists itself in 'conflicts'") }
+    for d in required_by(s)? { if bad.contains(d.name) { fail store.refused("service '${s.name}' both requires and conflicts with '${d.name}'") } }
+}
+
+priv fn need_processes(s: Service) fails { rpcbin.Fault } { if s.processes.is_empty() { fail store.refused("service has no processes") } }
+
+/// Those that `s` requires and that are not ready.
+pub fn unready(s: Service) -> Vec<str> needs { sql.Db, Healths, Places, std.sys.Fs, std.sys.Net, std.sys.Clock, std.tasks.Tasks } fails { rpcbin.Fault } {
+    let out: Vec<str> = []
+    for d in s.dependency_names { let row = service_row(d)?; if row is .Some(x) { if !is_ready(x)? { out.push(d.clone()) } } }
+    out
+}
+
+/// Starts what `s` requires and waits until it is ready. When that fails, the service says why it did not start.
+pub fn start_required(s: Service) needs { sql.Db, Keeper, Healths, Places, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Stdio, std.sys.ProcSys, std.tasks.Tasks } fails { rpcbin.Fault } {
+    let generation = Healths.of(s.name).generation
+    try { each_required(s)? } catch {
+        rpcbin.Fault { status, code, text, data } => {
+            if summary(s.name)?.active.is_empty() {
+                let waits = unready(s)?
+                Healths.refuse(s.name, if waits.is_empty() { text.clone() } else { "waiting on ${std.text.join(waits, ", ")}" }, generation)
+            }
+            fail rpcbin.Fault { status, code, text, data }
+        },
+    }
+}
+
+priv fn each_required(s: Service) needs { sql.Db, Keeper, Healths, Places, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Stdio, std.sys.ProcSys, std.tasks.Tasks } fails { rpcbin.Fault } {
+    for d in required_by(s)? {
+        if d.processes.is_empty() || d.status == ServiceWantedStatus.Spec { continue }
+        if is_up(d.name, summary(d.name)?) && is_ready(d)? { continue }
+        if !autostarts(d) { fail store.refused("service '${s.name}' requires '${d.name}', which is not running and is set to '${store.word(d.status)}' — start it explicitly first") }
+        start_now(d, Begin { why: "Start dependency" }, true) catch { e => fail broke("service '${s.name}' requires '${d.name}', which failed to start: ${e.text}") }
+        let until = now_ms() + ready_time(d)
+        while !is_ready(d)? {
+            if now_ms() >= until { say("${d.name} is not ready in its time: ${s.name} starts anyway"); break }
+            pause(POLL_MS)?
+        }
+    }
+}
+
+/// `if_idle`: a start that goes on already is only waited for. Else what runs is ended first.
+pub fn start_now(s: Service, b: Begin, if_idle: bool) needs { sql.Db, Keeper, Healths, Places, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Stdio, std.sys.ProcSys, std.tasks.Tasks } fails { rpcbin.Fault } {
+    need_processes(s)?
+    {
+        hold(s.name)?
+        defer Healths.let_go(s.name)
+        let open = open_jobs(s.name)?
+        if !if_idle || open.is_empty() {
+            stop_jobs(open, false)?
+            archive_ended(s.name)?
+            let _ = enqueue(s, b)?
+        }
+    }
+    wait_started(s)?
+}
+
+/// The whole start as a caller asks for it.
+pub fn start_service(s: Service, by: Option<str>, if_idle: bool) needs { sql.Db, Keeper, Healths, Places, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Stdio, std.sys.ProcSys, std.tasks.Tasks } fails { rpcbin.Fault } {
+    need_processes(s)?
+    check_conflicts(s)?
+    start_required(s)?
+    let bad = s.conflicts.clone() ?? []
+    for other in bad { if !open_jobs(other)?.is_empty() { say("${s.name}: stops $other, which conflicts with it"); stop_with_dependents(other)? } }
+    let started: Result<(), rpcbin.Fault> = try { start_now(s, Begin { why: "Start service", by: by.clone() }, if_idle)? }
+    for w in s.wants.clone() ?? [] {
+        if w == s.name || bad.contains(w) { continue }
+        let row = service_row(w)?
+        let .Some(x) = row else { continue }
+        if !x.processes.is_empty() && autostarts(x) && open_jobs(w)?.is_empty() { Keeper.start_later(w) }
+    }
+    if started is .Err(e) { fail e }
+}
+
+/// How one job of a start is.
+pub enum Began { Good, Waits, Bad { why: str } }
+
+priv fn why_of(j: JobRow) -> str { if j.error != "" { j.error.clone() } else if j.exit_code != 0 { "exited with code ${j.exit_code}" } else { "process exited" } }
+
+/// `ran`: how long we saw it run.
+pub fn began(j: JobRow, ran: i64) -> Began {
+    let said = if j.error == "" { "" } else { ": ${j.error}" }
+    match status_of(j.phase) {
+        .Failed | .Cancelled => .Bad { why: why_of(j) },
+        .Succeeded => if j.is_process { .Bad { why: "process exited immediately: ${why_of(j)}" } } else { .Good },
+        .Running if !j.is_process => .Good,
+        _ if !j.is_process => .Waits,
+        _ if j.attempt >= 2 => .Bad { why: "process crashed and is retrying (attempt ${j.attempt})$said" },
+        .Retrying => .Bad { why: "process crashed and is retrying$said" },
+        .Running => if ran >= SETTLE_MS { .Good } else { .Waits },
+        _ => .Waits,
+    }
+}
+
+/// How long the start of `s` is watched.
+priv fn watch_time(s: Service) -> i64 {
+    let most: u64 = 0
+    for p in s.processes { if p.retry_policy is .Some(r) { most = std.num.max(most, r.start_timeout_ms) } }
+    std.num.min(std.num.max(most.to_i64(), LEAST_WATCH_MS), MOST_WATCH_MS)
+}
+
+/// Waits until all its processes ran for a second. A process that ends fails the start, with its last lines.
+pub fn wait_started(s: Service) needs { sql.Db, Healths, Places, std.sys.Fs, std.sys.Net, std.sys.Clock, std.tasks.Tasks } fails { rpcbin.Fault } {
+    let watch = watch_time(s)
+    let until = now_ms() + watch
+    loop {
+        let jobs = current_jobs(s.name)?
+        let waits: Vec<str> = []
+        for j in jobs {
+            match began(j, now_ms() - j.started_at) {
+                .Good => (),
+                .Waits => waits.push("${j.action} (${j.phase})"),
+                .Bad { why } => {
+                    let text = "service '${s.name}' failed to start: action '${j.action}' $why"
+                    let last = [l.text.clone() for l in lines_of(j, FAIL_LINES)]
+                    fail broke(if last.is_empty() { text } else { "$text\n--- last log lines ---\n${std.text.join(last, "\n")}" })
+                },
+            }
+        }
+        if !jobs.is_empty() && waits.is_empty() { return }
+        if now_ms() >= until { fail broke(not_confirmed(s, watch, waits)?) }
+        pause(POLL_MS)?
+    }
+}
+
+priv fn not_confirmed(s: Service, watch: i64, waits: Vec<str>) -> str needs { sql.Db, Healths, Places, std.sys.Fs, std.sys.Net, std.sys.Clock, std.tasks.Tasks } fails { rpcbin.Fault } {
+    let what = if waits.is_empty() { "the service has no jobs yet" } else { "still starting: ${std.text.join(waits, ", ")}" }
+    let text = "service '${s.name}' did not confirm startup within ${watch / 1000}s ($what)"
+    let on = unready(s)?
+    if on.is_empty() { text } else { "$text; dispatch is held for ${std.text.join(on, ", ")} — start ${if on.len() == 1 { "it" } else { "them" }} first" }
+}

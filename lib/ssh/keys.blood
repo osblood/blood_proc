@@ -1,0 +1,33 @@
+/// Public keys, as OpenSSH writes them: `ssh-ed25519 AAAA... comment`.
+namespace ssh
+
+pub struct Public { pub kind: str, pub body: str, pub comment: str }
+
+pub fn public_in(line: str) -> Option<Public> {
+    let words = [w.clone() for w in line.trim().split(" ") if w != ""]
+    if words.len() < 2 { return .None }
+    .Some(Public { kind: words[0].clone(), body: words[1].clone(), comment: std.text.join(words.slice(2, words.len()), " ") })
+}
+
+pub fn Public.line(p: Public) -> str { if p.comment == "" { "${p.kind} ${p.body}" } else { "${p.kind} ${p.body} ${p.comment}" } }
+
+/// `SHA256:...`, as `ssh-keygen -l` shows it.
+pub fn Public.fingerprint(p: Public) -> str {
+    let raw = std.enc.base64_decode_vec(std.bytes.of_str(p.body), .Standard) catch { _ => return "" }
+    let text = std.enc.base64_str(std.crypto.sha256(raw), .Standard)
+    while text.ends_with("=") { text = text[0..text.len() - 1].clone() }
+    "SHA256:$text"
+}
+
+/// The key of a host, from the file that `ssh` wrote.
+pub fn known_in(file: str) -> Option<Public> {
+    for line in file.split("\n") {
+        if line.starts_with("$ALIAS ") { return public_in(line[ALIAS.len() + 1..line.len()]) }
+    }
+    .None
+}
+
+/// The file that lets a host have only this key.
+pub fn known_file(key: str) -> str { if key.trim() == "" { "" } else { "$ALIAS ${key.trim()}\n" } }
+
+pub fn is_key_name(name: str) -> bool { name.len() <= 64 && is_word(name) }

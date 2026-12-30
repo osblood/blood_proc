@@ -1,0 +1,24 @@
+/// The one program of the service: its server and its command line.
+Package {
+    name: "proc"
+    entry: "proc.main"
+    // services/<name> in the program: gen/carried.c is made by `make gen`.
+    ffi: Ffi { symbols: ["hero_carried_*"], common: Link { c_sources: ["gen/carried.c"], include_dirs: ["gen"] } }
+    deps: [
+        Dep { name: "rpcbin" },
+        Dep { name: "command_line" },
+        Dep { name: "store", caps: [.Clock, .Fs, .Random, .Stdio] },
+        Dep { name: "process", caps: [.Fs, .Process], allow_ffi: true },
+        Dep { name: "job_rules" },
+        Dep { name: "log_files", caps: [.Fs] },
+        Dep { name: "redact" },
+        Dep { name: "health_probe", caps: [.Net] },
+        Dep { name: "tty" },
+        Dep { name: "ssh" },
+        Dep { name: "words" },
+        Dep { name: "vt", source: .Blood },
+        Dep { name: "toml", source: .Blood },
+        Dep { name: "sql", source: .Blood, caps: [.Clock] },
+        Dep { name: "sql.sqlite", source: .Blood, caps: [.Clock, .Fs, .Random, .Stdio] },
+    ]
+}

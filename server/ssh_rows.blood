@@ -1,0 +1,54 @@
+/// The keys we log in with, and the keys that hosts have shown, in hero_proc's own tables.
+namespace proc.ssh
+
+@derive(sql.Row) pub struct KeyRow { pub name: str, pub key_type: str, pub public_key: str, pub private_key: str, pub fingerprint: str, pub comment: str, pub is_default: i64, pub created_at: i64 }
+@derive(sql.Row) pub struct HostRow { pub host: str, pub key_type: str, pub fingerprint: str, pub public_key: str, pub first_seen: i64 }
+
+pub fn all_keys() -> Vec<KeyRow> needs { sql.Db } fails { rpcbin.Fault } {
+    sql"SELECT name, key_type, public_key, private_key, fingerprint, comment, is_default, created_at FROM ssh_keys ORDER BY name".query_as<KeyRow>() catch { e => fail store.broken(e) }
+}
+
+pub fn key_row(name: str) -> Option<KeyRow> needs { sql.Db } fails { rpcbin.Fault } {
+    for k in all_keys()? { if k.name == name { return .Some(k.clone()) } }
+    .None
+}
+
+/// The key for who names none: the default one, or else the first.
+pub fn usual_key() -> Option<KeyRow> needs { sql.Db } fails { rpcbin.Fault } {
+    let all = all_keys()?
+    for k in all { if k.is_default != 0 { return .Some(k.clone()) } }
+    if all.is_empty() { .None } else { .Some(all[0].clone()) }
+}
+
+/// The first key becomes the default one by itself.
+pub fn add_key(k: KeyRow) -> KeyRow needs { sql.Db } fails { rpcbin.Fault } {
+    let first = all_keys()?.is_empty()
+    let chosen: i64 = if k.is_default != 0 || first { 1 } else { 0 }
+    if chosen == 1 { let _ = sql"UPDATE ssh_keys SET is_default = 0".exec() catch { e => fail store.broken(e) } }
+    let _ = sql"INSERT INTO ssh_keys (name, key_type, public_key, private_key, fingerprint, comment, is_default, created_at) VALUES (${k.name}, ${k.key_type}, ${k.public_key}, ${k.private_key}, ${k.fingerprint}, ${k.comment}, $chosen, ${k.created_at})".exec() catch { e => fail store.broken(e) }
+    KeyRow { is_default: chosen, ..k.clone() }
+}
+
+pub fn choose_key(name: str) -> bool needs { sql.Db } fails { rpcbin.Fault } {
+    if key_row(name)? is .None { return false }
+    let _ = sql"UPDATE ssh_keys SET is_default = (name = $name)".exec() catch { e => fail store.broken(e) }
+    true
+}
+
+pub fn remove_key(name: str) -> bool needs { sql.Db } fails { rpcbin.Fault } { (sql"DELETE FROM ssh_keys WHERE name = $name".exec() catch { e => fail store.broken(e) }) > 0 }
+
+pub fn all_hosts() -> Vec<HostRow> needs { sql.Db } fails { rpcbin.Fault } {
+    sql"SELECT host, key_type, fingerprint, public_key, first_seen FROM ssh_known_hosts ORDER BY host".query_as<HostRow>() catch { e => fail store.broken(e) }
+}
+
+pub fn host_row(id: str) -> Option<HostRow> needs { sql.Db } fails { rpcbin.Fault } {
+    sql"SELECT host, key_type, fingerprint, public_key, first_seen FROM ssh_known_hosts WHERE host = $id".query_opt<HostRow>() catch { e => fail store.broken(e) }
+}
+
+/// Who was first stays: a second contact at the same moment changes nothing.
+pub fn add_host(h: HostRow) needs { sql.Db } fails { rpcbin.Fault } {
+    let _ = sql"INSERT OR IGNORE INTO ssh_known_hosts (host, key_type, fingerprint, public_key, first_seen) VALUES (${h.host}, ${h.key_type}, ${h.fingerprint}, ${h.public_key}, ${h.first_seen})".exec() catch { e => fail store.broken(e) }
+}
+
+pub fn move_host(old: str, id: str) needs { sql.Db } fails { rpcbin.Fault } { let _ = sql"UPDATE OR IGNORE ssh_known_hosts SET host = $id WHERE host = $old".exec() catch { e => fail store.broken(e) } }
+pub fn remove_host(id: str) -> bool needs { sql.Db } fails { rpcbin.Fault } { (sql"DELETE FROM ssh_known_hosts WHERE host = $id".exec() catch { e => fail store.broken(e) }) > 0 }

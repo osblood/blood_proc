@@ -1,0 +1,8 @@
+namespace proc.jobs
+
+test "the helper of a far job has time to pass a stop on" {
+    let own = ExecSpec { stop_signal: "SIGKILL", stop_timeout_ms: 0, ..plain_spec() }
+    let far = ExecSpec { target: .Some(ExecTarget { kind: .Router, node: .Some("x") }), ..own.clone() }
+    assert how_to_stop(own, true) == (process.SIGKILL, 0) && how_to_stop(own, false) == (process.SIGTERM, 2000)
+    assert how_to_stop(far, true) == (process.SIGTERM, 10000) && how_to_stop(far, false) == (process.SIGTERM, 12000)
+}

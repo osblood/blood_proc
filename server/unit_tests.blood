@@ -1,0 +1,11 @@
+namespace proc.unit
+
+test "the unit names the right things" {
+    let u = Unit { name: "hero_proc", exe: "/home/me/hero/bin/hero_proc", home: "/home/me", user: "me", scope: .User }
+    let text = u.text()
+    assert text.contains("ExecStart=%h/hero/bin/hero_proc --server\n") && text.contains("WorkingDirectory=%h/hero\n") && text.contains("HOME=%h\n") && !text.contains("User=")
+    assert text.contains("LimitNOFILE=65535\n") && text.contains("WantedBy=default.target\n") && u.path() == "/home/me/.config/systemd/user/hero_proc.service"
+    let of_box = Unit { name: "hero_proc", exe: "/home/me/hero/bin/hero_proc", home: "/home/me", user: "me", scope: .System }.text()
+    assert of_box.contains("ExecStart=/home/me/hero/bin/hero_proc --server\n") && of_box.contains("User=me\nGroup=me\n") && of_box.contains("WantedBy=multi-user.target\n")
+    assert scope_of("", true) is .Some(.System) && scope_of("auto", false) is .Some(.User) && scope_of("x", true) is .None
+}

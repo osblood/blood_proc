@@ -1,0 +1,27 @@
+/// The environment of a program: that of the supervisor, then the defaults, the secrets, and what the job says itself.
+namespace job_rules
+
+pub struct Environment {
+    /// `KEY=VALUE`, each key once.
+    pub all: Vec<str>,
+    /// Secrets that do not reach the program, because the job has the same key.
+    pub hidden: Vec<str>,
+}
+
+pub fn environment(own: Vec<str>, defaults: Map<str, str>, secrets: Vec<(str, str)>, given: Map<str, str>) -> Environment {
+    let all: std.OrderedMap<str, str> = std.OrderedMap.new()
+    for line in own {
+        let at = line.find("=") catch { NotFound {} => continue }
+        if at > 0 { all.insert(line[0..at].clone(), line[at + 1..line.len()].clone()) }
+    }
+    for (k, v) in defaults.entries() { all.insert(k.clone(), v.clone()) }
+    let hidden: Vec<str> = []
+    for (k, v) in secrets {
+        all.insert(k.clone(), v.clone())
+        if given.contains(k) { hidden.push(k.clone()) }
+    }
+    for (k, v) in given.entries() { all.insert(k.clone(), v.clone()) }
+    let lines: Vec<str> = []
+    all.for_each() { k, v => lines.push("$k=$v") }
+    Environment { all: lines, hidden }
+}

@@ -1,0 +1,26 @@
+/// Names of keys, as tmux has them.
+namespace tty
+
+priv const NAMED: Vec<(str, str)> = [
+    ("Enter", "\r"), ("Return", "\r"), ("CR", "\r"), ("LF", "\n"), ("Tab", "\t"), ("BTab", "\u{1b}[Z"), ("Escape", "\u{1b}"), ("Esc", "\u{1b}"), ("BSpace", "\u{7f}"), ("Backspace", "\u{7f}"), ("Space", " "),
+    ("Up", "\u{1b}[A"), ("Down", "\u{1b}[B"), ("Right", "\u{1b}[C"), ("Left", "\u{1b}[D"), ("Home", "\u{1b}[H"), ("End", "\u{1b}[F"), ("PageUp", "\u{1b}[5~"), ("PPage", "\u{1b}[5~"), ("PageDown", "\u{1b}[6~"), ("NPage", "\u{1b}[6~"),
+    ("Insert", "\u{1b}[2~"), ("IC", "\u{1b}[2~"), ("Delete", "\u{1b}[3~"), ("DC", "\u{1b}[3~"), ("F1", "\u{1b}OP"), ("F2", "\u{1b}OQ"), ("F3", "\u{1b}OR"), ("F4", "\u{1b}OS"), ("F5", "\u{1b}[15~"), ("F6", "\u{1b}[17~"), ("F7", "\u{1b}[18~"),
+    ("F8", "\u{1b}[19~"), ("F9", "\u{1b}[20~"), ("F10", "\u{1b}[21~"), ("F11", "\u{1b}[23~"), ("F12", "\u{1b}[24~"),
+]
+
+priv fn with_control(k: str) -> Option<u8> {
+    if k.len() != 1 { return .None }
+    let c = k.byte(0)
+    if c >= 'a' && c <= 'z' { return .Some(c - 'a' + 1) }
+    if c >= 'A' && c <= 'Z' { return .Some(c - 'A' + 1) }
+    match c { '@' => .Some(0), ' ' => .Some(0), '2' => .Some(0), '[' => .Some(0x1b), '\\' => .Some(0x1c), ']' => .Some(0x1d), '^' => .Some(0x1e), '_' => .Some(0x1f), '?' => .Some(0x7f), _ => .None }
+}
+
+/// What a terminal sends for a key: `Enter`, `C-c`, `M-x`, or the text itself.
+pub fn key(name: str) -> Vec<u8> {
+    for (n, sent) in NAMED { if n == name { return std.bytes.of_str(sent) } }
+    let control = if name.starts_with("C-") { name[2..name.len()].clone() } else if name.starts_with("^") { name[1..name.len()].clone() } else { "" }
+    if with_control(control) is .Some(b) { return [b] }
+    if name.starts_with("M-") && name.len() > 2 { let out: Vec<u8> = [0x1b]; for b in key(name[2..name.len()]) { out.push(b) }; return out }
+    std.bytes.of_str(name)
+}

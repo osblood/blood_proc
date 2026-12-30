@@ -1,0 +1,66 @@
+# hero_proc.jobs — Run, RunSpec & run args
+
+# Run [rootobject]
+Run = {
+  name:               str               # ""=auto
+  service_sid?:       str @ref(Service) # DEPRECATED, always None (non-empty refused)
+  started_at?:        otime             # ?=not started
+  finished_at?:       otime             # ?=running
+  status:             Status
+  job_sequence:       [str]             # job sids in dispatch order
+  dependencies:       [str]             # prerequisite run sids
+  archived:           bool
+  tags:               [str]
+  max_concurrency:    u32               # 0=∞, else 1..100
+  cleanup_on_success: bool
+  archive_on_finish:  bool
+  submitter?:         str               # X-Hero-User; read-only
+}
+
+# quick-submit payload (not rootobject; decomposed in array order)
+RunSpec = {
+  name:               str               # ""=auto
+  jobs:               [ExecSpec]
+  service_sid?:       str @ref(Service) # DEPRECATED, must be None
+  dependencies:       [str]             # prerequisite run sids
+  max_concurrency:    u32               # 0=∞, else 1..100
+  cleanup_on_success: bool
+  archive_on_finish:  bool
+  tags:               [str]
+  inputs:             str               # JSON object rendered via {{var}} & HERO_INPUT_<UPPER>; ""=none
+}
+
+# state of a run plus its jobs
+RunStatus = {
+  sid:   str       # run sid
+  name:  str
+  state: Status    # aggregate run status
+  jobs:  [JobInfo]
+}
+
+# live resource totals of a run
+RunStats = {
+  pid?:         u32
+  memory_bytes: u64 # total RSS bytes across active jobs
+  cpu_percent:  f32
+}
+
+# addresses one job inside a run
+RunJobRef = {
+  sid:     str # run sid or name (most recent)
+  job_sid: str
+}
+
+# input of run_job_add: append a job to an existing run
+RunJobAdd = {
+  sid:     str      # run sid or name
+  spec:    ExecSpec # job to append
+  inputs:  str      # JSON object; ""=none
+  run_at?: otime    # ?=ASAP; run waits until executed
+}
+
+# input of run_admin_url
+RunAdminUrlArgs = {
+  sid:      str # run sid or name
+  base_url: str # ""=relative path
+}

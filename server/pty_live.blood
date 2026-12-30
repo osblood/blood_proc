@@ -1,0 +1,32 @@
+/// What the domain `pty` does: terminals for programs, that a client can lose and find again without losing a byte.
+namespace proc.pty
+
+pub layer PtyApi.Live: PtyApi
+    needs { sql.Db, proc.jobs.Ttys, proc.jobs.Keeper, proc.jobs.Audience, proc.jobs.Places, proc.jobs.Router, rpcbin.Live, rpcbin.Caller, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.ProcSys, std.os.Libc, std.tasks.Tasks }
+{
+    fn pty_capabilities() -> PtyCaps fails { rpcbin.Fault } {
+        let l = proc.jobs.limits_in(proc.jobs.Places.own_env())
+        PtyCaps {
+            version: "1", ring_bytes_default: l.ring, ring_bytes_max: l.ring_most, max_batch_bytes: BATCH_MOST, max_reorder_batches: tty.MOST_PARKED.to_u32(), max_reorder_bytes: tty.MOST_PARKED_BYTES, max_read_bytes: READ_MOST,
+            max_wait_ms: WAIT_MOST_MS, max_cols: proc.jobs.COLS_MOST, max_rows: proc.jobs.ROWS_MOST, lease_ttl_ms: l.lease_ms, writer_grace_ms: l.grace_ms, termios: true, snapshot: false,
+        }
+    }
+    fn pty_open(req: PtyOpen) -> PtyInfo fails { rpcbin.Fault } { open(req) catch { e => fail fault_of(e) } }
+    fn pty_list(filter: std.Option<PtyListFilter>) -> std.Vec<PtyInfo> fails { rpcbin.Fault } { list(filter ?? PtyListFilter {}) catch { e => fail fault_of(e) } }
+    fn pty_info(sid: str) -> PtyInfo fails { rpcbin.Fault } { try { shown(allowed(sid, "view")?)? } catch { e => fail fault_of(e) } }
+    fn pty_attach(req: PtyAttach) -> PtyAttachResult fails { rpcbin.Fault } { attach(req) catch { e => fail fault_of(e) } }
+    fn pty_takeover(req: PtyTakeover) -> PtyAttachResult fails { rpcbin.Fault } { take_over(req) catch { e => fail fault_of(e) } }
+    fn pty_detach(req: PtyDetach) -> bool fails { rpcbin.Fault } { detach(req) catch { e => fail fault_of(e) }; true }
+    fn pty_write(req: PtyWrite) -> PtyWriteResult fails { rpcbin.Fault } { write(req) catch { e => fail fault_of(e) } }
+    fn pty_resize(req: PtyResize) -> PtyResizeResult fails { rpcbin.Fault } { resize(req) catch { e => fail fault_of(e) } }
+    fn pty_read(req: PtyRead) -> PtyChunk fails { rpcbin.Fault } { read(req) catch { e => fail fault_of(e) } }
+    fn pty_ack(req: PtyAck) -> bool fails { rpcbin.Fault } { ack(req) catch { e => fail fault_of(e) }; true }
+    fn pty_signal(req: PtySignal) -> bool fails { rpcbin.Fault } { signal(req) catch { e => fail fault_of(e) } }
+    fn pty_close(req: PtyClose) -> PtyInfo fails { rpcbin.Fault } { close(req) catch { e => fail fault_of(e) } }
+    fn pty_stats() -> PtyStats fails { rpcbin.Fault } { stats() catch { e => fail fault_of(e) } }
+    fn pty_subscribe(sid: str) -> rpcbin.Follow fails { rpcbin.Fault } {
+        let id = allowed(sid, "view") catch { e => fail fault_of(e) }
+        proc.jobs.Keeper.later(.TtyOver { id })
+        rpcbin.Follow { topic: proc.jobs.pty_topic(id) }
+    }
+}

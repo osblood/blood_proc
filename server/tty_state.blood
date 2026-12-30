@@ -1,0 +1,201 @@
+/// The terminals that live: what each of them printed last, its screen, and who looks. The keeper reads them; the calls of
+/// the domains `pty` and `terminal` type and look. All of it is under one lock.
+namespace proc.jobs
+
+/// Of what a terminal printed, the domain `terminal` shows so much.
+pub const BACK_BYTES: u64 = 262144
+/// A session that is over can still be read so long.
+priv const KEEP_MS: i64 = 600000
+pub const RESIZES_MOST: u64 = 256
+/// So much typed text may wait for a program that does not read.
+priv const TYPED_MOST: u64 = 65536
+
+@derive(Copy) pub struct Limits {
+    pub ring: u64 = 2097152, pub ring_most: u64 = 16777216, pub lease_ms: u64 = 120000, pub grace_ms: u64 = 1800000, pub of_one: u64 = 16, pub of_all: u64 = 128,
+}
+
+/// Those of this box, which its environment can change: `HERO_PROC_PTY_RING_BYTES` and so on.
+pub fn limits_in(env: Vec<str>) -> Limits {
+    let l = Limits {}
+    for line in env {
+        if !line.starts_with("HERO_PROC_PTY_") { continue }
+        let i = line.find("=") catch { _ => continue }
+        let n = std.num.parse_u64(line[i + 1..line.len()].trim()) catch { _ => continue }
+        match line[14..i].clone() {
+            "RING_BYTES" => l.ring = n, "MAX_RING_BYTES" => l.ring_most = n, "LEASE_TTL_MS" => l.lease_ms = n,
+            "WRITER_GRACE_MS" => l.grace_ms = n, "SESSIONS_PER_PRINCIPAL" => l.of_one = n, "SESSIONS_PER_NODE" => l.of_all = n, _ => (),
+        }
+    }
+    l
+}
+
+pub const COLS_MOST: u16 = 500
+pub const ROWS_MOST: u16 = 200
+pub fn cols_of(n: u16) -> u16 { std.num.max(std.num.min(n, COLS_MOST), 2) }
+pub fn rows_of(n: u16) -> u16 { std.num.max(std.num.min(n, ROWS_MOST), 2) }
+
+/// How a terminal is to be opened. It travels in the environment of its job, and the program does not see it.
+pub struct Launch {
+    pub argv: Vec<str> = [], pub cols: u16 = 80, pub rows: u16 = 24, pub ring: u64 = 0, pub owner: str = "local", pub name: str = "", pub tags: Vec<str> = [], pub idle_ms: i64 = 0,
+}
+
+/// What the job says of its terminal, and its environment without that.
+pub fn launch_in(env: Vec<str>) -> (Launch, Vec<str>) {
+    let l = Launch {}
+    let rest: Vec<str> = []
+    for line in env {
+        let i = line.find("=") catch { _ => continue }
+        let value = line[i + 1..line.len()].clone()
+        let n = std.num.parse_u64(value) catch { _ => 0 }
+        match line[0..i].clone() {
+            "HERO_PTY_ARGV" => l.argv = texts_of(value),
+            "HERO_PTY_COLS" => if n > 0 && n < 65536 { l.cols = cols_of(n.to_u16()) },
+            "HERO_PTY_ROWS" => if n > 0 && n < 65536 { l.rows = rows_of(n.to_u16()) },
+            "HERO_PTY_RING" => l.ring = n,
+            "HERO_PTY_OWNER" => l.owner = value,
+            "HERO_PTY_TAGS" => l.tags = texts_of(value),
+            "HERO_PTY_IDLE_CLOSE_MS" => l.idle_ms = n.to_i64(),
+            // Programs may know in which session they are.
+            "HERO_PTY_NAME" => { l.name = value; rest.push(line.clone()) },
+            _ => rest.push(line.clone()),
+        }
+    }
+    (l, rest)
+}
+
+@derive(Copy) pub struct Resized { pub number: u64, pub cols: u16, pub rows: u16, pub cols_before: u16, pub rows_before: u16, pub at: u64 }
+@derive(Copy) pub struct Sampled { pub modes: process.Modes, pub at: u64 }
+@derive(Copy) pub struct Gone { pub code: i64, pub at: i64, pub end: u64 }
+@derive(Copy) pub struct Counted { pub typed: u64 = 0, pub batches: u64 = 0, pub again: u64 = 0, pub conflicts: u64 = 0, pub gaps: u64 = 0, pub stale: u64 = 0, pub answers: u64 = 0 }
+
+pub struct Tty {
+    pub id: i64, pub pid: i32, pub began: i64, pub launch: Launch, pub number: u64,
+    /// Our end of the terminal; -1 when it is closed.
+    pub fd: i32,
+    /// What is typed and did not fit yet.
+    pub waiting: std.bytes.Bytes,
+    pub cols: u16, pub rows: u16, pub geometry: u64, pub resizes: Vec<Resized>,
+    pub ring: tty.Ring, pub seats: tty.Seats, pub questions: tty.Questions, pub echoes: tty.Echoes, pub letters: tty.Letters, pub screen: vt.Terminal,
+    pub modes: Option<Sampled>, pub gone: Option<Gone>, pub output_at: i64, pub input_at: i64,
+    /// Since when nobody is there.
+    pub alone_since: i64,
+    /// The processor time of each process in it, at the look before.
+    pub ticks: Map<i32, u64>, pub ticks_at: u64,
+    pub counted: Counted,
+}
+
+/// The number of this start of the program: another one after each start, and small enough for JavaScript.
+pub fn start_number(id: i64, pid: i32, began: i64) -> u64 {
+    let raw: Vec<u8> = []
+    for i in 0..4u64 { raw.push(((id.to_u64() >> (i * 8)) & 255).to_u8()) }
+    for i in 0..4u64 { raw.push(((pid.to_u64() >> (i * 8)) & 255).to_u8()) }
+    for i in 0..8u64 { raw.push(((began.to_u64() >> (i * 8)) & 255).to_u8()) }
+    let sum: [u8; 32] = [0; 32]
+    std.crypto.sha256_into(raw, mut sum)
+    let n: u64 = 0
+    for i in 0..8u64 { n = n | (sum[i].to_u64() << (i * 8)) }
+    n & 0x1f_ffff_ffff_ffff
+}
+
+pub fn tty_of(id: i64, s: process.Started, began: i64, launch: Launch, l: Limits) -> Tty {
+    let size = if launch.ring == 0 { l.ring } else { std.num.min(launch.ring, l.ring_most) }
+    Tty {
+        id, pid: s.pid, began, number: start_number(id, s.pid, began), fd: s.out, waiting: std.bytes.Bytes.new(), cols: launch.cols, rows: launch.rows, geometry: 0, resizes: [],
+        ring: tty.Ring.new(size), seats: tty.Seats.new(l.lease_ms, l.grace_ms), questions: tty.Questions.new(), echoes: tty.Echoes.new(), letters: tty.Letters.new(),
+        screen: vt.Terminal.with_config(vt.Config { size: vt.GridSize { rows: launch.rows.to_u64(), cols: launch.cols.to_u64() }, scrollback: .Disabled }),
+        modes: .None, gone: .None, output_at: 0, input_at: 0, alone_since: began, ticks: Map.new(), ticks_at: 0, counted: Counted {}, launch: launch.clone(),
+    }
+}
+
+/// What the domain `terminal` knows of a session: a name in a tree, and how it was made.
+pub struct Session { pub name: str, pub shell: str = "", pub command: str = "", pub dir: str = "", pub made: i64 = 0, pub split_of: str = "", pub split_dir: str = "", pub run: str = "" }
+
+/// Answers to calls that are sent twice.
+pub struct Done { pub who: str, pub op: str, pub gave: str, pub at: i64 }
+
+/// `rights` and `lab` are kept for a moment: until when, and what.
+/// `open`: the sessions of `pty_open` whose program did not start yet: the job, the owner and the name.
+pub struct Hall { pub limits: Limits, pub all: Map<i64, Tty>, pub sessions: Map<i64, Session>, pub done: Vec<Done>, pub open: Map<i64, (str, str)>, pub rights: Option<(i64, Rights)>, pub lab: Option<(i64, proc.terminal.LabView)> }
+
+pub fn Hall.new() -> Hall { Hall { limits: Limits {}, all: Map.new(), sessions: Map.new(), done: [], open: Map.new(), rights: .None, lab: .None } }
+
+priv const DONE_MS: i64 = 86400000
+priv const DONE_MOST: u64 = 1000
+
+pub fn Hall.gave(h: Hall, who: str, op: str, now: i64) -> Option<str> { for d in h.done { if d.who == who && d.op == op && now - d.at < DONE_MS { return .Some(d.gave.clone()) } }; .None }
+
+pub fn Hall.note(mut h: Hall, who: str, op: str, gave: str, now: i64) {
+    let mine: u64 = 0
+    for d in h.done { if d.who == who { mine += 1 } }
+    let left: Vec<Done> = []
+    for d in h.done {
+        if now - d.at >= DONE_MS || (d.who == who && d.op == op) { continue }
+        // The oldest is the first one.
+        if d.who == who && mine >= DONE_MOST { mine -= 1; continue }
+        left.push(d.clone())
+    }
+    left.push(Done { who: who.clone(), op: op.clone(), gave: gave.clone(), at: now })
+    h.done = left
+}
+
+/// Forgets what is over since long.
+pub fn Hall.tidy(mut h: Hall, now: i64) { for id in h.all.keys() { let _ = h.all.get_view(id) is .Some(t) && t.gone is .Some(g) && now - g.at >= KEEP_MS && h.forget(id) } }
+priv fn Hall.forget(mut h: Hall, id: i64) -> bool { let _ = h.all.remove(id); true }
+
+/// Those that nobody looks at any more, for longer than they were opened for.
+pub fn Hall.left_alone(mut h: Hall, now: i64) -> Vec<i64> {
+    let out: Vec<i64> = []
+    for id in h.all.keys() {
+        let _ = h.all.modify(id) { mut t =>
+            if t.launch.idle_ms > 0 && t.gone is .None {
+                if !t.seats.list(now.to_u64()).is_empty() { t.alone_since = now } else if now - t.alone_since >= t.launch.idle_ms { t.alone_since = now; out.push(id) }
+            }
+        }
+    }
+    out
+}
+
+pub shareable service Ttys {
+    /// Looks at them, or changes them, while nobody else does.
+    fn hall(f: (mut Hall) -> ())
+    /// One of them; false: it is not there.
+    fn tty(id: i64, f: (mut Tty) -> ()) -> bool
+    /// Types what waits, as much as fits. False: there is nobody to type for.
+    fn flush(id: i64) -> bool
+    fn resize(id: i64, cols: u16, rows: u16) -> bool
+    fn modes(id: i64) -> Option<process.Modes>
+    fn front(id: i64) -> Option<i32>
+    /// Closes our end. After it nobody types in what may be another file by then.
+    fn close(id: i64)
+}
+
+priv fn fd_of(h: Hall, id: i64) -> i32 { if h.all.get_view(id) is .Some(t) { t.fd } else { -1 } }
+
+pub layer Ttys.On(state: std.sync.Mutex<Hall>): Ttys needs { std.os.Libc } {
+    fn hall(f: (mut Hall) -> ()) { state.with { mut h => f(mut h) } }
+    fn tty(id: i64, f: (mut Tty) -> ()) -> bool { state.with { mut h => h.all.modify(id) { mut t => f(mut t) } } }
+    fn flush(id: i64) -> bool {
+        state.with { mut h =>
+            let alive = false
+            let _ = h.all.modify(id) { mut t =>
+                alive = t.fd >= 0
+                while alive && t.waiting.len() > 0 {
+                    match process.type_in(t.fd, t.waiting.view_of()) { .None => alive = false, .Some(n) => { if n == 0 { break }; t.waiting.consume(n) } }
+                }
+            }
+            alive
+        }
+    }
+    fn resize(id: i64, cols: u16, rows: u16) -> bool { state.with { mut h => let fd = fd_of(h, id); fd >= 0 && process.resize_tty(fd, cols, rows) } }
+    fn modes(id: i64) -> Option<process.Modes> { state.with { mut h => let fd = fd_of(h, id); if fd < 0 { .None } else { process.modes_of(fd) } } }
+    fn front(id: i64) -> Option<i32> { state.with { mut h => let fd = fd_of(h, id); if fd < 0 { .None } else { process.front_group(fd) } } }
+    fn close(id: i64) { state.with { mut h => let _ = h.all.modify(id) { mut t => if t.fd >= 0 { std.sys.close_raw(t.fd); t.fd = -1 } } } }
+}
+
+/// Puts it behind what waits already. False: too much waits.
+pub fn Tty.push(mut t: Tty, bytes: [u8], now: i64) -> bool {
+    if t.waiting.len() + bytes.len() > TYPED_MOST { return false }
+    t.waiting.push_bytes(bytes)
+    t.input_at = now
+    true
+}

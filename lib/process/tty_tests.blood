@@ -1,0 +1,55 @@
+namespace process
+
+priv fn heard(fd: i32, want: str) -> str needs { std.os.Libc, std.sys.Clock } {
+    let all = ""
+    for _ in 0..400 {
+        let part = std.bytes.Bytes.zeroed(4096)
+        match read_tty(fd, mut part.slice_mut(0, 4096)) { .None => return all, .Some(n) => if n == 0 { std.sys.Clock.sleep(std.time.millis(5)) } else { all.push(std.text.from_utf8_lossy(part.view_range(0, n))) } }
+        if want != "" && all.contains(want) { return all }
+    }
+    all
+}
+
+test "a program in a terminal" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc } {
+        let s = start_in_tty(Start { program: "/bin/sh", args: ["-c", "test -t 0 && test -t 2 && stty size && : < /dev/tty && echo tty; read x; echo got-$$x; stty size; exit 3"], env: ["PATH=/usr/bin:/bin"] }, 100, 30)?
+        assert s.err == -1
+        assert heard(s.out, "tty").contains("30 100\r\ntty")
+        assert modes_of(s.out) is .Some(m) && m.icanon && m.echo
+        assert front_group(s.out) == .Some(s.pid)
+        assert resize_tty(s.out, 300, 40)
+        assert type_in(s.out, std.bytes.of_str("abc\n")) == .Some(4u64)
+        let rest = heard(s.out, "")
+        assert rest.contains("got-abc") && rest.contains("40 300")
+        let end: Option<std.sys.Exit> = .None
+        for _ in 0..400 { end = ended(s.pid); if end is .Some(_) { break }; std.sys.Clock.sleep(std.time.millis(5)) }
+        assert end is .Some(.Code { code }) && code == 3
+        std.sys.close_raw(s.out)
+    }
+}
+
+test "the tree of a program" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc } {
+        let s = start(Start { program: "/bin/sh", args: ["-c", "sleep 5 & sleep 5; :"], dir: "/usr", env: ["PATH=/usr/bin:/bin"] })?
+        let all: Vec<Member> = []
+        for _ in 0..200 { all = look().tree(s.pid); if all.len() == 3 && all[2].name == "sleep" && all[1].name == "sleep" { break }; std.sys.Clock.sleep(std.time.millis(10)) }
+        assert all.len() == 3 && all[0].name == "sh" && all[0].depth == 0 && all[1].depth == 1 && all[1].command == "sleep 5" && all[2].parent == s.pid && all[0].dir == "/usr" && all[0].group == s.pid
+        assert signal(s.pid, SIGKILL, true)
+        std.sys.close_raw(s.out)
+        std.sys.close_raw(s.err)
+        for _ in 0..200 { if ended(s.pid) is .Some(_) { break }; std.sys.Clock.sleep(std.time.millis(5)) }
+    }
+}
+
+test "a talk with a program" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc } {
+        let much = ""
+        for _ in 0..30000 { much.push("0123456789") }
+        let t = talk(Start { program: "/bin/sh", args: ["-c", "sleep 0.1; wc -c; echo bad >&2; printf end; exit 3"], env: ["PATH=/usr/bin:/bin"] }, much)?
+        let said: Vec<Heard> = []
+        for _ in 0..500 { for h in t.hear(20) { said.push(h.clone()) }; if t.exit() is .Some(_) { break } }
+        assert t.exit() is .Some(.Code { code: 3 })
+        assert [h.line.trim().clone() for h in said if !h.err] == ["300000", "end"] && [h.line.clone() for h in said if h.err] == ["bad"]
+        t.close()
+    }
+}

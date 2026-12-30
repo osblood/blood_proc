@@ -1,0 +1,38 @@
+/// The output of a program, cut in lines while it comes in.
+namespace process
+
+/// What came in and has no line end yet.
+pub struct Lines { priv rest: std.bytes.Bytes }
+
+pub fn Lines.new() -> Lines { Lines { rest: std.bytes.Bytes.new() } }
+
+/// Goes on with what another program had of a line.
+pub fn Lines.with(rest: str) -> Lines { let l = Lines.new(); l.rest.push_bytes(std.bytes.of_str(rest)); l }
+pub fn Lines.rest(l: Lines) -> str { std.text.from_utf8_lossy(l.rest.view_of()) }
+
+/// A line without its end: `\n` or `\r\n`. What is no UTF-8 is shown as `�`: a program may print what it wants.
+priv fn text_of(line: [u8]) -> str {
+    let end = line.len()
+    if end > 0 && line[end - 1] == '\r' { end -= 1 }
+    std.text.from_utf8_lossy(line[0..end])
+}
+
+/// The lines that are whole now.
+pub fn Lines.take(mut l: Lines, part: [u8]) -> Vec<str> {
+    let had = l.rest.len()
+    l.rest.push_bytes(part)
+    let out: Vec<str> = []
+    let from: u64 = 0
+    let all = l.rest.view_of()
+    for i in had..all.len() { if all[i] == '\n' { out.push(text_of(all[from..i])); from = i + 1 } }
+    if from > 0 { l.rest.consume(from) }
+    out
+}
+
+/// The last line, when the program ended without a line end.
+pub fn Lines.last(mut l: Lines) -> Option<str> {
+    if l.rest.is_empty() { return .None }
+    let line = text_of(l.rest.view_of())
+    l.rest.clear()
+    .Some(line)
+}

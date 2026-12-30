@@ -1,0 +1,23 @@
+namespace proc.jobs
+
+test "a spec as hero_proc wrote it comes back as the same text" {
+    // A row of a live hero_proc, with its order of fields.
+    let text = "{\"name\":\"hero_router\",\"script\":\"/home/x/hero_router --server\",\"interpreter\":\"exec\",\"timeout_ms\":0,\"stop_signal\":\"SIGTERM\",\"stop_timeout_ms\":10000,\"retry_policy\":{\"max_attempts\":5,\"delay_ms\":2000,\"backoff\":true,\"max_delay_ms\":60000,\"stability_period_ms\":30000,\"start_timeout_ms\":30000},\"health_checks\":[{\"tcp_port\":0,\"http_url\":\"\",\"expect_status\":0,\"openrpc_socket\":\"/s/rpc.sock\",\"openrpc_http_url\":\"\",\"health_check_policy\":{\"interval_ms\":2000,\"timeout_ms\":5000,\"retries\":3,\"start_period_ms\":3000}}],\"kill_other\":{\"port\":[9988],\"socket\":[\"/s/rpc.sock\"]},\"log_level_max\":0,\"tty\":false,\"is_process\":true,\"singleton\":true}"
+    assert spec_text(spec_of(text)) == text
+}
+
+test "what is missing in a row has the defaults of hero_proc, and an old row says action for job" {
+    let s = spec_of("{\"name\":\"a\",\"script\":\"true\",\"depends_on\":[{\"action\":\"b\",\"dep_type\":\"requires\"}],\"retry_policy\":{\"max_attempts\":2}}")
+    assert s.interpreter == Interpreter.Bash && s.stop_signal == "SIGTERM" && s.stop_timeout_ms == 10000 && s.log_level_max == 5
+    assert s.depends_on.len() == 1 && s.depends_on[0].job == "b" && s.depends_on[0].dep_type == DepType.Requires
+    assert s.retry_policy is .Some(r) && r.delay_ms == 1000 && r.stability_period_ms == 30000
+    assert s.dir == "" && s.args is .None && s.target is .None
+}
+
+test "blanks of a caller and a local target are not kept" {
+    let s = ExecSpec { name: "a", script: "x", interpreter: .Bash, target: .Some(ExecTarget { kind: .Local, host: .Some("h") }) }
+    assert !spec_text(s).contains("target")
+    let far = ExecSpec { name: "a", script: "x", interpreter: .Bash, target: .Some(ExecTarget { kind: .Ssh, host: .Some("h"), user: .Some(" "), port: .Some(0) }) }
+    assert spec_of(spec_text(far)).target is .Some(t) && t.host == .Some("h") && t.user is .None && t.port is .None
+    assert spec_of("no json").name == ""
+}

@@ -1,0 +1,191 @@
+/// What the calls of the domain `system` do.
+namespace proc.system
+
+/// How long the program that is installed gets to say its version.
+priv const PROBE_NS: u64 = 20000000000
+pub const WIPE: str = "wipe"
+
+/// The file of this program. After an update it is the new one: the kernel then says ` (deleted)` behind the old name.
+pub fn own_program() -> str needs { std.sys.Fs } {
+    let path = std.sys.Fs.read_link("/proc/self/exe") catch { _ => "" }
+    if path.ends_with(" (deleted)") { path[0..path.len() - 10].clone() } else { path }
+}
+
+pub fn about_us() -> SystemInfo needs { std.sys.Fs, std.sys.Clock } {
+    let pid = process.own_pid()
+    let secs: u64 = if process.usage(pid) is .Some(u) { (process.ticks_now() - std.num.min(u.began, process.ticks_now())) / process.TICKS } else { 0 }
+    SystemInfo { version: proc.VERSION, commit: proc.COMMIT, pid: pid.to_u32(), started_at: rpcbin.Time { secs: proc.jobs.now_ms() / 1000 - secs.to_i64() }, exe: own_program() }
+}
+
+/// Ends the server as somebody with a signal would; how it ends is set before.
+pub fn end(how: proc.jobs.Leave) needs { proc.jobs.Keeper, std.sys.Fs, std.sys.ProcSys } {
+    proc.jobs.Keeper.leave(how)
+    let _ = process.signal(process.own_pid(), process.SIGTERM, false)
+}
+
+/// The program that is installed takes our place. First it must say its version: one that does not start would end it all.
+pub fn take_new() -> UpgradeResult needs { sql.Db, proc.jobs.Keeper, std.sys.Fs, std.sys.Process, std.sys.ProcSys } fails { rpcbin.Fault } {
+    let exe = own_program()
+    if !proc.jobs.is_there(exe) { fail proc.jobs.broke("system.upgrade: the daemon's installed binary is gone") }
+    let cmd = std.sys.command(exe)
+    cmd.args = ["--version"]
+    cmd.timeout_ns = PROBE_NS
+    let said = std.sys.Process.run_status(cmd) catch { e => fail proc.jobs.broke("system.upgrade: $exe --version: ${e.kind}; nothing was touched") }
+    if said.timed_out { fail proc.jobs.broke("system.upgrade: $exe --version did not answer in 20 s; nothing was touched") }
+    let version = said.stdout.trim().clone()
+    if version == "" || !(said.status is .Code { code: 0 }) { fail proc.jobs.broke("system.upgrade: $exe --version failed; nothing was touched") }
+    let kept: u32 = 0
+    for j in proc.jobs.running_jobs()? { if j.pid is .Some(_) { kept += 1 } }
+    end(.Upgrade)
+    UpgradeResult { exe, version, pid: process.own_pid().to_u32(), kept }
+}
+
+@derive(sql.Row) priv struct Count { priv phase: str, priv n: i64, priv archived: i64 }
+
+pub fn counts() -> SystemJobStats needs { sql.Db } fails { rpcbin.Fault } {
+    let s = SystemJobStats {}
+    for r in sql"SELECT phase, COUNT(*) AS n, COALESCE(SUM(archived), 0) AS archived FROM jobs GROUP BY phase".query_as<Count>() catch { e => fail store.broken(e) } {
+        let n = r.n.to_u64()
+        s.total += n
+        s.archived += r.archived.to_u64()
+        match r.phase {
+            "pending" => s.pending += n,
+            "waiting" => s.waiting += n,
+            "running" => s.running += n,
+            "succeeded" => s.succeeded += n,
+            "failed" => s.failed += n,
+            "cancelled" => s.cancelled += n,
+            "retrying" => s.retrying += n,
+            _ => (),
+        }
+    }
+    s.active = s.total - s.archived
+    s
+}
+
+/// Of all that we run together.
+priv fn managed() -> (f64, u64) needs { sql.Db, proc.jobs.Healths } fails { rpcbin.Fault } {
+    let (cpu, memory) = (0.0f64, 0u64)
+    for j in proc.jobs.running_jobs()? { if proc.jobs.Healths.used(j.pid ?? 0) is .Some(u) { cpu += u.cpu; memory += u.memory } }
+    (cpu, memory)
+}
+
+pub fn box_stats() -> SystemStats needs { sql.Db, proc.jobs.Healths, process.Volumes, std.sys.Fs, std.os.Libc } fails { rpcbin.Fault } {
+    let m = process.memory()
+    let (came, went) = process.traffic()
+    let (cpu, memory) = managed()?
+    let load = process.loads()
+    let own = if process.usage(process.own_pid()) is .Some(u) { u.memory } else { 0 }
+    SystemStats {
+        memory_total_bytes: m.total, memory_used_bytes: m.used, cpu_percent: proc.jobs.Healths.box_cpu().to_f32(), process_count: process.count(), network_rx_bytes: came, network_tx_bytes: went, server_memory_bytes: own,
+        service_count: proc.jobs.all_services()?.len(), job_stats: counts()?, managed_cpu_percent: cpu.to_f32(), managed_memory_bytes: memory,
+        disks: .Some([DiskUsage { mount: d.mount.clone(), total_bytes: d.total, used_bytes: d.used } for d in process.disks()]),
+        load_avg_1: .Some(if load.len() > 0 { load[0].to_f32() } else { 0.0 }), load_avg_5: .Some(if load.len() > 1 { load[1].to_f32() } else { 0.0 }), load_avg_15: .Some(if load.len() > 2 { load[2].to_f32() } else { 0.0 }),
+        host_uptime_s: .Some(process.ticks_now() / process.TICKS),
+    }
+}
+
+/// How much each run and each service uses. The newest first.
+pub fn performance() -> Performance needs { sql.Db, proc.jobs.Healths, std.sys.Fs, std.sys.Clock } fails { rpcbin.Fault } {
+    let m = process.memory()
+    let (came, went) = process.traffic()
+    let (cpu, memory) = managed()?
+    let now = proc.jobs.now_ms() / 1000
+    let of_run: Map<i64, PerformanceRun> = Map.new()
+    let of_service: Map<str, PerformanceRun> = Map.new()
+    for j in proc.jobs.running_jobs()? {
+        let pid = j.pid ?? 0
+        let u = proc.jobs.Healths.used(pid)
+        let fresh = PerformanceRun { status: .Running, started_at: rpcbin.Time { secs: now }, pid: if pid > 0 { .Some(pid.to_u32()) } else { .None } }
+        if proc.jobs.service_of(j) is .Some(name) {
+            let r = of_service.remove(name) ?? PerformanceRun { name: .Some(name.clone()), service_sid: .Some(name.clone()), ..fresh }
+            if u is .Some(x) { r.memory_bytes += x.memory; r.cpu_percent += x.cpu.to_f32(); r.started_at = rpcbin.Time { secs: std.num.min(r.started_at.secs, now - x.secs.to_i64()) } }
+            let _ = of_service.insert(name.clone(), r)
+        } else if j.run_id is .Some(id) && u is .Some(x) {
+            let r = of_run.remove(id) ?? fresh
+            r.memory_bytes += x.memory
+            r.cpu_percent += x.cpu.to_f32()
+            let _ = of_run.insert(id, r)
+        }
+    }
+    let runs: Vec<PerformanceRun> = []
+    for r in proc.jobs.all_runs()? {
+        if runs.len() >= 1000 { break }
+        let x = of_run.remove(r.id) ?? PerformanceRun { status: .Running, started_at: rpcbin.Time { secs: 0 } }
+        runs.push(PerformanceRun {
+            name: if r.name == "" { .None } else { .Some(r.name.clone()) }, status: proc.jobs.status_of(r.status), started_at: rpcbin.Time { secs: r.started_at / 1000 },
+            finished_at: if r.finished_at > 0 { .Some(rpcbin.Time { secs: r.finished_at / 1000 }) } else { .None }, ..x
+        })
+    }
+    for n in [k.clone() for k in of_service.keys()] { if of_service.remove(n) is .Some(r) { runs.push(r.clone()) } }
+    runs.sort_by_key(|r| 0 - r.started_at.secs)
+    Performance { memory_total_bytes: m.total, memory_used_bytes: m.used, cpu_percent: proc.jobs.Healths.box_cpu().to_f32(), managed_cpu_percent: cpu.to_f32(), managed_memory_bytes: memory, network_rx_bytes: came, network_tx_bytes: went, runs }
+}
+
+/// All rows on the disk, so that another program can open the file.
+pub fn all_on_disk() -> PrepareRestartResult needs { sql.Db, proc.jobs.Places } fails { rpcbin.Fault } {
+    let busy = sql"PRAGMA wal_checkpoint(TRUNCATE)".scalar<i64>() catch { e => fail store.broken(e) }
+    PrepareRestartResult { state_path: proc.jobs.Places.file(), ready: busy == 0 }
+}
+
+pub fn state_text() -> str needs { sql.Db, proc.jobs.Places } fails { rpcbin.Fault } {
+    let all = proc.jobs.all_services()?
+    let s = counts()?
+    let out = "db_path: ${proc.jobs.Places.file()}\nservices: ${all.len()}\n"
+    for x in all { out.push("  ${x.name} processes=${x.processes.len()}\n") }
+    out.push("jobs: total=${s.total} running=${s.running} pending=${s.pending} succeeded=${s.succeeded} failed=${s.failed}\n")
+    out
+}
+
+/// The jobs, of one service or of all, one on each line.
+pub fn tree_text(name: str) -> str needs { sql.Db } fails { rpcbin.Fault } {
+    let of: Option<str> = if name == "" { .None } else { .Some(name.clone()) }
+    let out = ""
+    for j in proc.jobs.jobs_wanted(proc.jobs.Wanted { r#service: of, limit: 100 })? { out.push("job:${j.id} phase=${j.phase} pid=${j.pid ?? 0} action=${j.action}\n") }
+    if out == "" { "(no jobs found)" } else { out }
+}
+
+/// The way in for all others: without it nobody could look at what is left.
+priv const STAYS: Vec<str> = ["hero_router", "hero_router_server", "blood_router", "hrouter"]
+
+@derive(std.Json) priv struct Said { priv message: str }
+@derive(std.Json, Copy) priv struct Wiped { priv ok: bool, priv pids_killed: u64, priv rows_deleted: u64, priv sockets_swept: u64, priv logs_deleted: u64 }
+
+priv fn tell(event: str, text: str) needs { rpcbin.Live } { rpcbin.Live.publish(WIPE, event, std.json.encode(Said { message: text.clone() })) }
+
+/// Kills all jobs and takes away all rows, the log and the sockets of what was here. Only the router stays.
+pub fn wipe() -> WipeAllResult needs { sql.Db, proc.jobs.Keeper, proc.jobs.Healths, proc.jobs.Places, rpcbin.Live, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Stdio, std.sys.ProcSys } fails { rpcbin.Fault } {
+    proc.jobs.say("wipe: all jobs, runs, schedules and services go")
+    tell("wipe.log", "wipe requested — draining the supervisor")
+    proc.jobs.Keeper.drain(true)
+    defer proc.jobs.Keeper.drain(false)
+    try { wipe_now()? } catch { rpcbin.Fault { status, code, text, data } => { tell("wipe.err", text); fail rpcbin.Fault { status, code, text, data } } }
+}
+
+priv fn wipe_now() -> WipeAllResult needs { sql.Db, proc.jobs.Keeper, proc.jobs.Healths, proc.jobs.Places, rpcbin.Live, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Stdio, std.sys.ProcSys } fails { rpcbin.Fault } {
+    let services = proc.jobs.all_services()?
+    let jobs = [j.clone() for j in proc.jobs.jobs_wanted(proc.jobs.Wanted { archived: .All })? if !(STAYS.contains(proc.jobs.service_of(j) ?? "") && !proc.jobs.is_final(proc.jobs.status_of(j.phase)))]
+    let killed: u64 = 0
+    for j in jobs { if proc.jobs.runs(j) { killed += 1 } }
+    tell("wipe.log", "$killed running job PIDs collected")
+    proc.jobs.stop_jobs([j.clone() for j in jobs if !proc.jobs.is_final(proc.jobs.status_of(j.phase))], false)?
+    tell("wipe.log", "$killed process tree(s) terminated")
+    let rows: u64 = 0
+    for j in jobs { if proc.jobs.drop_job(j)? { rows += 1 } }
+    for s in services { if !STAYS.contains(s.name) { proc.jobs.Healths.forget(s.name); if proc.jobs.drop_service(s.name)? { rows += 1 } } }
+    let more = sql"DELETE FROM runs".exec() catch { e => fail store.broken(e) }
+    let last = sql"DELETE FROM schedules".exec() catch { e => fail store.broken(e) }
+    rows += (more + last).to_u64()
+    tell("wipe.log", "$rows database row(s) removed")
+    let swept: u64 = 0
+    for s in services {
+        if STAYS.contains(s.name) { continue }
+        for d in s.sockets { let path = proc.jobs.socket_path(s.name, d); if proc.jobs.is_there(path) && !proc.jobs.answers(path) && (try std.sys.Fs.remove(path)) is .Ok(_) { swept += 1 } }
+    }
+    tell("wipe.log", "$swept orphan socket(s) swept")
+    let lines = log_files.drop_files(proc.jobs.logs_folder(), "", false, .None)
+    tell("wipe.log", "$lines log entr(ies) deleted")
+    let w = WipeAllResult { ok: true, pids_killed: killed, rows_deleted: rows, sockets_swept: swept, logs_deleted: lines }
+    rpcbin.Live.finish(WIPE, "wipe.done", std.json.encode(Wiped { ok: true, pids_killed: killed, rows_deleted: rows, sockets_swept: swept, logs_deleted: lines }))
+    w
+}

@@ -1,0 +1,113 @@
+/// The way to another box: which key, which host key, and one short command there. The system's `ssh` does the talking.
+namespace proc.ssh
+
+/// How long one short command may take, with the way there.
+priv const LONGEST_MS: i64 = 60000
+
+/// `id` is the name of the host here, and `who` has the user before it. `known`: its key, when we have met.
+pub struct Way { pub id: str, pub who: str, pub key: str, pub host: str, pub at: ssh.Target, pub known: Option<HostRow> }
+
+/// What came of one command. `new_host`: this was the first time we met.
+pub struct Answer { pub code: i64, pub out: str, pub fingerprint: str, pub new_host: bool }
+
+/// The environment of `ssh` itself.
+pub fn ssh_env() -> Vec<str> needs { proc.jobs.Places } {
+    let out: Vec<str> = ["LC_ALL=C.UTF-8"]
+    for x in proc.jobs.Places.own_env() { if x.starts_with("PATH=") || x.starts_with("HOME=") || x.starts_with("USER=") { out.push(x.clone()) } }
+    out
+}
+
+fn folder() -> str needs { proc.jobs.Places } { "${proc.jobs.Places.folder()}/ssh" }
+fn key_file(name: str) -> str needs { proc.jobs.Places } { "${folder()}/key_$name" }
+
+/// A part of a name that nobody else has.
+fn new_word() -> str needs { std.sys.Random } fails { rpcbin.Fault } { let b: Vec<u8> = std.sys.Random.bytes(8) catch { _ => fail proc.jobs.broke("no random numbers") }; std.enc.hex_str(b) }
+
+/// A file that only we may read, written whole or not at all.
+priv fn keep(path: str, text: str) needs { proc.jobs.Places, std.sys.Fs } fails { rpcbin.Fault } {
+    if (std.sys.Fs.read_text(path) catch { _ => "" }) == text && text != "" { return }
+    try {
+        if !std.sys.Fs.exists(folder())? { std.sys.Fs.create_dir_mode(folder(), 0o700)? }
+        let f = std.sys.AtomicFile.create(path, 0o600)?
+        let wrote = try f.write_all(std.bytes.of_str(text))
+        if wrote is .Err(e) { std.sys.AtomicFile.abort(move f); fail e }
+        std.sys.AtomicFile.commit(move f)?
+    } catch { e => fail proc.jobs.broke("$path: ${e.kind}") }
+}
+
+pub fn drop_key_file(name: str) needs { proc.jobs.Places, std.sys.Fs } { std.sys.Fs.remove(key_file(name)) ?? () }
+
+/// `named`: the login is with a key. Else with a password, and no key is asked for.
+pub fn way_to(t: proc.jobs.ExecTarget, with_key: bool) -> Way needs { sql.Db, proc.jobs.Places, std.sys.Fs } fails { rpcbin.Fault } {
+    let host = (t.host.clone() ?? "").trim().clone()
+    if host == "" { fail proc.jobs.broke("ssh target has no host") }
+    if proc.jobs.host_problem(host) is .Some(p) { fail proc.jobs.broke(p) }
+    let port = t.port ?? 22
+    let given = (t.user.clone() ?? "").trim().clone()
+    let user = if given == "" { "root" } else { given }
+    let id = ssh.host_id(host, port)
+    let key = ""
+    if with_key {
+        let wanted = (t.ssh_key.clone() ?? "").trim().clone()
+        let row = if wanted == "" { usual_key()? } else { key_row(wanted)? }
+        let .Some(k) = row else { fail proc.jobs.broke(if wanted == "" { "no ssh key stored: create one with ssh_key_generate or ssh_key_import" } else { "ssh key '$wanted' not found" }) }
+        key = k.name.clone()
+        keep(key_file(key), k.private_key)?
+    }
+    let known = host_row(id)?
+    if known is .None && ssh.old_id(host, port) is .Some(old) { move_host(old, id)?; known = host_row(id)? }
+    let file = "${folder()}/host_${std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(id)))[0..32]}"
+    if known is .Some(h) { keep(file, ssh.known_file(h.public_key))? }
+    Way { id: id.clone(), who: "$user@$id", key: key.clone(), host: ssh.bare(host), at: ssh.Target { host: ssh.bare(host), port, user, key_file: if key == "" { "" } else { key_file(key) }, known: file }, known }
+}
+
+/// Why `ssh` could not bring us there, in the words of hero_proc.
+pub fn why_not(w: Way, said: str, password: bool) -> str {
+    match ssh.trouble_in(said) {
+        .OtherKey { shown } => {
+            let had = if w.known is .Some(h) { "${h.key_type} ${h.fingerprint}" } else { "another key" }
+            "host key for ${w.id} changed: recorded $had, presented $shown — if the host was reinstalled, remove it with ssh_known_host_delete"
+        },
+        .Refused => if password { "ssh password login as ${w.at.user} was refused by ${w.id}" } else {
+            "ssh authentication as ${w.at.user} with key '${w.key}' was refused by ${w.id} — add its public key (ssh_key_get) to the remote ~/.ssh/authorized_keys"
+        },
+        .Unreachable { why } => if why.contains("timed out") { "ssh connect to ${w.id} timed out" } else { "ssh connect to ${w.id}: $why" },
+    }
+}
+
+/// One script on the other box. The key of a host that we meet for the first time is kept, also when it lets us not in.
+pub fn ask(w: Way, script: str, password: Option<str>) -> Answer needs { sql.Db, proc.jobs.Places, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.ProcSys, std.os.Libc } fails { rpcbin.Fault } {
+    let at = w.at.clone()
+    // Each first contact has a file of its own: two at a time must not write in one.
+    if w.known is .None { at.known = "${w.at.known}.new_${new_word()?}"; keep(at.known, "")? }
+    defer { if w.known is .None { std.sys.Fs.remove(at.known) ?? () } }
+    let by = if password is .Some(_) { ssh.Login.Password } else if w.known is .None { ssh.Login.First } else { ssh.Login.Key }
+    let args = ssh.options(at, by)
+    if password is .Some(_) && w.known is .Some(_) { args = [if a == "StrictHostKeyChecking=accept-new" { "StrictHostKeyChecking=yes" } else { a.clone() } for a in args] }
+    for x in ["-T", "--", w.host.clone(), ssh.FROM_STDIN] { args.push(x.clone()) }
+    let env = ssh_env()
+    // `ssh` asks a program for the password: that is us, see `main`. So it is in no file and in no list of processes.
+    if password is .Some(p) { for x in ["$SAYS=$p", "SSH_ASKPASS=${proc.system.own_program()}", "SSH_ASKPASS_REQUIRE=force"] { env.push(x.clone()) } }
+    let t = process.talk(process.Start { program: program("ssh"), args, env }, "echo ${ssh.MARK}$$$$; $script\n") catch { process.Error.Failed { .. } => fail proc.jobs.broke("ssh is not installed on this box (package openssh-client)") }
+    defer t.close()
+    let until = proc.jobs.now_ms() + LONGEST_MS
+    let (out, said, there) = ("", "", false)
+    while t.exit() is .None {
+        for h in t.hear(200) { if h.err { said.push("${h.line}\n") } else if !there && h.line.starts_with(ssh.MARK) { there = true } else { out.push("${h.line}\n") } }
+        if proc.jobs.now_ms() >= until { let _ = process.signal(t.pid, process.SIGKILL, true); until += LONGEST_MS; said = "Connection timed out" }
+    }
+    let seen = w.known.clone()
+    if seen is .None && ssh.known_in(std.sys.Fs.read_text(at.known) catch { _ => "" }) is .Some(k) {
+        add_host(HostRow { host: w.id.clone(), key_type: k.kind.clone(), fingerprint: k.fingerprint(), public_key: k.line(), first_seen: proc.jobs.now_ms() / 1000 })?
+        seen = host_row(w.id)?
+    }
+    if !there { fail proc.jobs.broke(why_not(w, said, password is .Some(_))) }
+    let code: i64 = if t.exit() is .Some(.Code { code }) { code.to_i64() } else { 255 }
+    Answer { code, out, fingerprint: if seen is .Some(h) { h.fingerprint.clone() } else { "" }, new_host: w.known is .None }
+}
+
+/// Where a program of the system is, by our own PATH.
+pub fn program(name: str) -> str needs { proc.jobs.Places, std.sys.Fs } { proc.jobs.found(name, ssh_env()) }
+
+/// The variable in which we give a password to ourselves.
+pub const SAYS: str = "HERO_PROC_SAYS"

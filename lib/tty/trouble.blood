@@ -1,0 +1,59 @@
+/// Why a call to a session is refused. Each kind has a word that programs look at.
+namespace tty
+
+pub enum Trouble {
+    NotFound { text: str }, Unauthorized { text: str }, AlreadyExists { sid: str }, WrongIncarnation { current: u64 }, StaleWriter { epoch: u64 },
+    InputConflict { seq: u64 }, InputGap { expected: u64 }, Busy { text: str }, Limit { text: str }, Invalid { text: str }, Internal { text: str },
+}
+
+pub fn Trouble.kind(t: Trouble) -> str {
+    match t {
+        .NotFound { .. } => "not_found", .Unauthorized { .. } => "unauthorized", .AlreadyExists { .. } => "already_exists", .WrongIncarnation { .. } => "wrong_incarnation",
+        .StaleWriter { .. } => "stale_writer", .InputConflict { .. } => "input_conflict", .InputGap { .. } => "input_gap", .Busy { .. } => "busy", .Limit { .. } => "limit",
+        .Invalid { .. } => "invalid", .Internal { .. } => "internal",
+    }
+}
+
+pub fn Trouble.text(t: Trouble) -> str {
+    match t {
+        .NotFound { text } => text.clone(), .Unauthorized { text } => text.clone(), .Busy { text } => text.clone(), .Limit { text } => text.clone(), .Invalid { text } => text.clone(), .Internal { text } => text.clone(),
+        .AlreadyExists { sid } => "a live session with that name already exists (sid $sid)",
+        .WrongIncarnation { current } => "the session was restarted (incarnation is now $current)",
+        .StaleWriter { epoch } => "not the writer: the lease is at epoch $epoch; attach again",
+        .InputConflict { seq } => "input seq $seq was already used with different bytes",
+        .InputGap { expected } => "input gap: expected seq $expected next",
+    }
+}
+
+/// As JSON: the word, and the one value that helps to go on. Numbers are text, for JavaScript.
+pub fn Trouble.data(t: Trouble) -> str {
+    let more = match t {
+        .AlreadyExists { sid } => ",\"sid\":\"$sid\"", .WrongIncarnation { current } => ",\"current\":\"$current\"", .StaleWriter { epoch } => ",\"current_epoch\":\"$epoch\"",
+        .InputConflict { seq } => ",\"seq\":\"$seq\"", .InputGap { expected } => ",\"expected\":\"$expected\"", _ => "",
+    }
+    "{\"kind\":\"${t.kind()}\"$more}"
+}
+
+/// A number of a caller, who sends it as text.
+pub fn number(what: str, v: str) -> u64 fails { Trouble } {
+    let t = v.trim()
+    let good = t != "" && t.len() <= 20
+    for i in 0..t.len() { if t.byte(i) < '0' || t.byte(i) > '9' { good = false } }
+    if !good { fail Trouble.Invalid { text: "$what: '$v' is not a decimal u64" } }
+    std.num.parse_u64(t) catch { _ => fail Trouble.Invalid { text: "$what: '$v' is out of range" } }
+}
+
+/// `*` stands for any text.
+pub fn fits(pattern: str, s: str) -> bool {
+    let parts = pattern.split("*")
+    if parts.len() == 1 { return pattern == s }
+    let last = parts[parts.len() - 1].clone()
+    if s.len() < parts[0].len() + last.len() || !s.starts_with(parts[0]) || !s.ends_with(last) { return false }
+    let at = parts[0].len()
+    let end = s.len() - last.len()
+    for i in 1..parts.len() - 1 {
+        let found = s[at..end].find(parts[i]) catch { _ => return false }
+        at += found + parts[i].len()
+    }
+    true
+}

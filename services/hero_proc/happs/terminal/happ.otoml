@@ -1,0 +1,27 @@
+O:
+format = "hero.happ/1"
+name   = "terminal"
+id     = "hero.terminal"
+title  = "Terminal"
+line   = "Shells on your Hero, one per tab, for administrators."
+stage  = "test"
+entry  = "views/main.hview"
+icon   = "keyboard"
+group  = "Platform"
+core   = false
+tick   = true
+
+[needs]
+services   = ["hero_proc"]
+rpc        = ["hero_proc.pty.pty_list", "hero_proc.pty.pty_open", "hero_proc.pty.pty_info", "hero_proc.pty.pty_attach", "hero_proc.pty.pty_takeover", "hero_proc.pty.pty_detach", "hero_proc.pty.pty_write", "hero_proc.pty.pty_resize", "hero_proc.pty.pty_read", "hero_proc.pty.pty_signal", "hero_proc.pty.pty_close"]
+streams    = ["hero_proc.pty"]
+flows      = []
+store_mb   = 1
+mutating   = false
+books      = false
+rents      = false
+privileged = false
+
+[limits]
+memory_mb      = 128
+fuel_per_event = 6000000000

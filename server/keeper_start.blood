@@ -1,0 +1,155 @@
+/// Starting a job: what its process gets, and what goes before it.
+namespace proc.jobs
+
+/// A process that was just started.
+pub struct Fresh { pub job: JobRow, pub spec: ExecSpec, pub started: process.Started, pub since: Option<u64>, pub launch: Launch = Launch {} }
+
+/// What the keeper says in its own log, on stderr.
+pub fn say(text: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln(text) }
+
+priv fn retry_of(s: ExecSpec) -> Option<job_rules.Retry> {
+    if s.retry_policy is .Some(r) { .Some(job_rules.Retry { max_attempts: r.max_attempts, delay_ms: r.delay_ms, backoff: r.backoff, max_delay_ms: r.max_delay_ms, stability_period_ms: r.stability_period_ms }) } else { .None }
+}
+
+/// When the next attempt of a `retrying` job may begin.
+pub fn ready_at(j: JobRow, s: ExecSpec) -> i64 {
+    if j.phase != "retrying" { return j.run_at }
+    if retry_of(s) is .Some(r) { j.finished_at + job_rules.delay_before(r, j.attempt.to_u32()).to_i64() } else { 0 }
+}
+
+pub fn budget_left(s: ExecSpec, spent: i64) -> bool { job_rules.has_budget(retry_of(s), spent.to_u32()) }
+
+/// Whether something goes before the process that can take time: then the keeper does not do it itself.
+pub fn takes_time(j: JobRow, s: ExecSpec, of: Option<Service>) -> bool {
+    if s.kill_other is .Some(_) || s.singleton || is_far(s) { return true }
+    let .Some(x) = of else { return false }
+    if x.secrets is .Some(keys) && !keys.is_empty() { return true }
+    j.is_process && !x.sockets.is_empty()
+}
+
+pub fn is_far(s: ExecSpec) -> bool { if s.target is .Some(t) { t.kind != ExecTargetKind.Local } else { false } }
+
+/// The job fails before it has a process.
+pub fn cannot_start(j: JobRow, why: str) needs { sql.Db, std.sys.Clock, std.sys.Stdio } {
+    say("job ${j.id} (${j.action}): $why")
+    let _ = note_failed(j.id, why, .None, now_ms()) catch { e => { say("job ${j.id}: ${e.text}"); false } }
+}
+
+/// The program by the PATH that the job itself has. Without one, the system looks.
+pub fn found(program: str, env: Vec<str>) -> str needs { std.sys.Fs } {
+    if program.contains("/") { return program.clone() }
+    for line in env {
+        if !line.starts_with("PATH=") { continue }
+        for dir in std.text.split(line[5..line.len()].clone(), ":") {
+            if dir != "" && (std.sys.Fs.exists("$dir/$program") catch { _ => false }) { return "$dir/$program" }
+        }
+    }
+    program.clone()
+}
+
+/// The flow that a job works for: a tag `flow:<id>`. Its programs get it, so that what they do is counted to it.
+priv fn flow_of(tags: Vec<str>) -> Option<str> {
+    for t in tags { if t.starts_with("flow:") && t.len() > 5 { return .Some(t[5..t.len()].clone()) } }
+    .None
+}
+
+/// The first process of a handover: it listens beside the old one until that one is gone.
+pub fn is_beside(j: JobRow) -> bool { j.attempt <= 1 && texts_of(j.tags_json).contains(HANDOVER) }
+
+/// One line in the log for each job: which flow it is of, and who asked for it. The program behind the router counts them.
+priv fn log_flow(j: JobRow, flow: Option<str>) needs { Places, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+    let tags: Vec<str> = []
+    if flow is .Some(f) { tags.push("flow:$f") }
+    tags.push("job:job_${j.id}")
+    if j.run_id is .Some(r) { tags.push("run:run_$r") }
+    let who = (j.submitter ?? "").trim()
+    if is_hex(who) { if who.len() == 40 { tags.push("person:${who.upper()}") } else if who.len() == 64 { tags.push("peer:${who.lower()}") } }
+    log_files.append(logs_folder(), [log_files.Line { src: "proc.flow", at: now_ms() / 1000, level: job_rules.INFO, tags, text: "job ${name_of(j)} (job_${j.id})" }]) catch { e => say("log: ${e.kind}") }
+}
+
+priv fn is_hex(s: str) -> bool { for i in 0..s.len() { let c = s.byte(i); if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) { return false } }; true }
+
+/// What a job on this box runs. None: it cannot start, and its row says why.
+priv fn run_of(j: JobRow, spec: ExecSpec, secrets: Vec<(str, str)>, flow: Option<str>) -> Option<(process.Start, Launch)> needs { sql.Db, Places, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+    let script = if j.script != "" { j.script.clone() } else { spec.script.clone() }
+    if script == "" { cannot_start(j, "no script to execute"); return .None }
+    let made = job_rules.environment(Places.own_env(), if spec.env_defaults is .Some(d) { d.clone() } else { Map.new() }, secrets, spec.env)
+    for key in made.hidden { say("job ${j.id} (${j.action}): its own $key hides the stored secret of that name") }
+    let env = made.all
+    if flow is .Some(f) && !spec.env.contains("HERO_FLOW") { env = [x.clone() for x in env if !x.starts_with("HERO_FLOW=")]; env.push("HERO_FLOW=$f") }
+    if is_beside(j) { env.push("HERO_SOCKET_SUFFIX=$NEXT") }
+    let words = if spec.interpreter == Interpreter.Ai { job_rules.Words { program: herox(), args: ai_words(spec, script, spec.dir) } } else { job_rules.words_of(store.word(spec.interpreter), script) }
+    let launch = Launch {}
+    if spec.tty {
+        let (asked, rest) = launch_in(env)
+        launch = asked
+        env = rest
+        // A session of `pty_open` gives its program word by word, and always our kind of terminal.
+        if !launch.argv.is_empty() {
+            words.program = launch.argv[0].clone()
+            words.args = [launch.argv[i].clone() for i in 1..launch.argv.len()]
+            env = [x.clone() for x in env if !x.starts_with("TERM=") && !x.starts_with("COLORTERM=")]
+            env.push("COLORTERM=truecolor")
+        }
+        // What our own terminal is does not matter to the job.
+        if !launch.argv.is_empty() || !spec.env.contains("TERM") { env = [x.clone() for x in env if !x.starts_with("TERM=")]; env.push("TERM=xterm-256color") }
+    }
+    .Some((process.Start { program: found(words.program, env), args: words.args, dir: spec.dir.clone(), env }, launch))
+}
+
+/// The program that asks a model: the one that is installed with the Hero, or else by PATH.
+priv fn herox() -> str needs { Places, std.sys.Fs } {
+    let (bin, home) = ("", "")
+    for x in Places.own_env() { if x.starts_with("PATH_BIN=") { bin = x[9..x.len()].clone() }; if x.starts_with("HOME=") { home = x[5..x.len()].clone() } }
+    let path = "${if bin == "" { "$home/hero/bin" } else { bin }}/herox"
+    if std.sys.Fs.exists(path) catch { _ => false } { path } else { "herox" }
+}
+
+/// Its words: the script of the job is the question.
+pub fn ai_words(spec: ExecSpec, question: str, dir: str) -> Vec<str> {
+    let o = spec.ai.clone() ?? AiOptions {}
+    let mode = if o.mode == .Some(AiMode.Agent) { if o.approval == .Some(AiApproval.Yolo) { "--yolo" } else { "--plan" } } else { "--chat" }
+    let out: Vec<str> = ["--plain", mode]
+    for (name, value) in [("--agent", o.persona.clone() ?? ""), ("--aiconfig", o.aiconfig.clone() ?? ""), ("--workdir", dir.clone())] { if value.trim() != "" { out.push(name.clone()); out.push(value.trim().clone()) } }
+    out.push("--")
+    out.push(question.clone())
+    out
+}
+
+/// Starts a job of this box, and writes it in the row. None: it did not start, or nobody wants it any more.
+pub fn start_job(j: JobRow, spec: ExecSpec, secrets: Vec<(str, str)>) -> Option<Fresh> needs { sql.Db, Places, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.ProcSys, std.os.Libc } {
+    let flow = flow_of(texts_of(j.tags_json))
+    let .Some(made) = run_of(j, spec, secrets, flow) else { return .None }
+    let (run, launch) = made
+    begin(j, spec, run, launch, flow)
+}
+
+/// The same for a job elsewhere: `run` is the program here that sees to it.
+pub fn start_far(j: JobRow, spec: ExecSpec, run: process.Start) -> Option<Fresh> needs { sql.Db, Places, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.ProcSys, std.os.Libc } {
+    let (launch, _) = launch_in([])
+    begin(j, spec, run, launch, flow_of(texts_of(j.tags_json)))
+}
+
+priv fn begin(j: JobRow, spec: ExecSpec, run: process.Start, launch: Launch, flow: Option<str>) -> Option<Fresh> needs { sql.Db, Places, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.ProcSys, std.os.Libc } {
+    let started = try { if spec.tty { process.start_in_tty(run, launch.cols, launch.rows)? } else { process.start(run)? } } catch {
+        process.Error.Failed { code, .. } => { cannot_start(j, "spawn error: ${error_text(code)}"); return .None },
+    }
+    let since = process.began(started.pid)
+    let now = now_ms()
+    let attempt = if j.attempt == 0 { 1 } else { j.attempt }
+    let taken = note_started(j.id, attempt, started.pid, since, now) catch { e => { say("job ${j.id}: ${e.text}"); false } }
+    if !taken {
+        // Stopped or deleted in this moment: nobody would ever end this process.
+        let stop = process.begin_stop(started.pid, process.SIGKILL, 0, false, now)
+        std.sys.close_raw(started.out)
+        if started.err >= 0 { std.sys.close_raw(started.err) }
+        for _ in 0..200 { if process.ended(started.pid) is .Some(_) { break }; std.sys.Clock.sleep(std.time.millis(5)) }
+        let _ = stop.is_over(now)
+        return .None
+    }
+    if attempt <= 1 && !j.is_process { log_flow(j, flow) }
+    .Some(Fresh { job: JobRow { attempt, started_at: now, phase: "running", ..j.clone() }, spec: spec.clone(), started, since, launch: launch.clone() })
+}
+
+/// As Rust says it: `No such file or directory (os error 2)`.
+priv fn error_text(code: i32) -> str { "${(std.os.Errno { code }).message()} (os error $code)" }

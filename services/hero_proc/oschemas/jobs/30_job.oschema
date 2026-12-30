@@ -1,0 +1,53 @@
+# hero_proc.jobs — Job, JobStats & JobCreate
+
+# what created the job: standalone=job_create, run=part of a run, service=a service process
+JobOwner = "standalone" | "run" | "service"
+
+# Job [rootobject]
+Job = {
+  name:         str
+  description:  str
+  target:       str               # "local" | "ssh:<user>@<host>:<port>" | "router:<node>"
+  remote_sid?:  str               # router target remote job sid
+  status:       Status
+  attempt:      u32               # 1-based
+  started_at?:  otime             # ?=not started
+  finished_at?: otime             # ?=unfinished
+  exit_code?:   i32               # ?=not exited
+  error:        str               # ""=none
+  tags:         [str]
+  pid?:         u32               # OS pid of the live process; ?=none yet or exited
+  service_sid?: str @ref(Service) # ?=not service job
+  run_sid?:     str @ref(Run)     # ?=not run job (exclusive with service_sid)
+  owner?:       JobOwner          # read-only, derived
+  generation?:  u32               # service jobs only; read-only
+  submitter?:   str               # X-Hero-User; read-only
+  run_at?:      otime             # ?=ASAP; stays pending until reached
+  is_process:   bool
+  tty:          bool
+  archived:     bool
+  step:         str               # current phase; ""=unreported
+  steps_done:   u32               # 0=unreported
+  steps_total:  u32               # 0=unreported (spinner)
+  cpu_time_ms?: i64               # ms total (user+sys) after exit; ?=running/unmeasured
+  max_rss_kb?:  u64               # KB peak after exit; ?=running/unmeasured
+  run_count:    u64 = 0           # total runs for this job name; read-only
+}
+
+# JobStats [rootobject]
+# live resource sample while running
+JobStats = {
+  job_sid:       str # the job these samples belong to
+  cpu_percent:   f32 # 0.0..100.0
+  memory_bytes:  u64 # RSS bytes
+  uptime_secs:   u64 # s
+  stats_samples: u64
+}
+
+# input of job_create: one job to run
+JobCreate = {
+  spec:    ExecSpec # the job to run
+  inputs:  str      # JSON object rendered via {{var}} & HERO_INPUT_<UPPER>; ""=none
+  retry:   u32      # total attempts (0/1=no retry, =1); ignored if spec.retry_policy set
+  run_at?: otime    # ?=ASAP
+}

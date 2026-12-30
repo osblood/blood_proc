@@ -1,0 +1,118 @@
+# hero_proc.jobs — service status, specs & args
+
+# brief live status of a service
+ServiceStatus = {
+  name:      str
+  state:     Status
+  restarts:  u32
+  exit_code: i32    # last finished process in current run; 0=none exited
+  error:     str    # ""=none
+  not_started?: str # why the last start was refused, "waiting on X, Y"; ?=none
+}
+
+# input of job_wait
+JobWaitArgs = {
+  sid:        str
+  timeout_ms: u32 # ms; 0=60000, max 300000
+}
+
+# input of service_wait
+ServiceWaitArgs = {
+  sid:        str # service name
+  timeout_ms: u32 # ms; 0=60000, max 300000
+}
+
+# one hard dependency and whether it is currently satisfied
+ServiceDepInfo = {
+  name:      str
+  satisfied: bool
+}
+
+# unstamped=no commit; unanswerable=legacy binary; boots_instead=probe started service & killed
+BuildIdentityState = "stamped" | "unstamped" | "unanswerable" | "boots_instead" | "unknown"
+
+# detailed live status of a service incl. dependencies, active jobs, build identity
+ServiceStatusFull = {
+  name:         str
+  state:        Status
+  restarts:     u32
+  exit_code:    i32                   # last finished process in current run; 0=none exited
+  error:        str                   # ""=none
+  dependencies: [ServiceDepInfo]
+  jobs:         [JobInfo]             # active jobs
+  wanted?:      ServiceWantedStatus   # ?=older supervisor
+  source_tag?:  str                   # ""=untracked
+  build_sha?:   str                   # earliest job; "" unless stamped
+  build_state?: BuildIdentityState
+  job_builds?:  [JobBuildIdentity]    # per running job, start order
+  probe_error?: str                   # last probe error; ""=none; ?=older supervisor
+  not_started?: str                   # why the last start was refused, "waiting on X, Y"; ?=none
+}
+
+# build commit of one running job of a service
+JobBuildIdentity = {
+  job:         str                # job sid
+  name:        str                # process name
+  build_sha:   str                # "" unless stamped
+  build_state: BuildIdentityState
+}
+
+# foreign processes that match a service's kill/conflict filter
+ServiceProcessConflictDetails = {
+  filter:    str
+  processes: [ProcessInfo]
+}
+
+# diagnosis of why a service is held back; ascii is a human-readable rendering
+ServiceWhyBlocked = {
+  name:              str
+  blocked:           bool
+  waiting_on:        [str]                          # hard deps not yet running
+  conflicts_with:    [str]                          # conflicting services currently up
+  port_conflict:     str                            # ""=none
+  process_conflict?: ServiceProcessConflictDetails
+  ascii:             str # human-readable explanation
+}
+
+# never_sleep wins over idle_sleep_secs
+ServiceSleep = {
+  never_sleep:      bool
+  idle_sleep_secs?: u64  # s; ?=stay awake unless never_sleep
+}
+
+# quick-submit payload (not rootobject; decomposed on arrival)
+ServiceSpec = {
+  name:             str
+  description:      str
+  processes:        [ExecSpec]           # target must be local
+  status:           ServiceWantedStatus
+  restart:          ServiceRestartPolicy
+  class:            ServiceClass
+  critical:         bool
+  dependency_names: [str]
+  after?:           [str]
+  wants?:           [str]
+  conflicts?:       [str]
+  probes:           [ServiceProbe]
+  sources?:         [ServiceSource]
+  sockets:          [str]
+  ipv6_ports:       [u16]
+  ipv4_ports:       [u16]
+  require_ready:    bool
+  handover?:        bool                 # ?=false; opt-in for service_restart_handover
+  tags:             [str]
+  secrets?:         [str]                # ?=keep stored; []=clear
+  sleep?:           ServiceSleep         # ?=keep stored
+}
+
+# writes persisted intent only (call service_start/stop to apply)
+ServiceStatusUpdate = {
+  sid:    str                 # service name (legacy `name` accepted)
+  status: ServiceWantedStatus
+}
+
+# input of service_process_list
+ServiceProcessListArgs = {
+  sid:         str # service name
+  generation?: u32 # ?=0 = current generation
+}

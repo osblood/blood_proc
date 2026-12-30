@@ -1,0 +1,22 @@
+namespace proc.jobs
+
+test "who comes too late changes nothing" {
+    provide { std.sys.Host, sql.sqlite.Memory } {
+        open_tables()?
+        let id = add_job(JobRow { action: "a", created_at: 1 })?
+        assert note_started(id, 1, 4242, .Some(process.BOOT_TICKS | 7), 5)?
+        let .Some(j) = job_row(id)? else { assert false; return }
+        assert j.phase == "running" && j.pid == .Some(4242) && j.pid_start == .Some(4611686018427387911) && j.started_at == 5
+        // It failed and is tried again; the end of the first attempt comes in once more.
+        assert note_ended(Ending { id, ran: 1, phase: .Retrying, code: 3, error: "exited with code 3", at: 6, next: .Some(2) })?
+        assert !note_ended(Ending { id, ran: 1, phase: .Succeeded, code: 0, at: 7 })?
+        let .Some(r) = job_row(id)? else { assert false; return }
+        assert r.phase == "retrying" && r.attempt == 2 && r.exit_code == 3 && r.pid is .None && waiting_jobs()?.len() == 1
+        // Stopped: neither a start nor an end changes that.
+        assert note_cancelled(id, .None, 8)? && !note_cancelled(id, .Some("again"), 9)?
+        assert !note_started(id, 2, 1, .None, 9)? && !note_failed(id, "x", .None, 9)?
+        assert !note_ended(Ending { id, ran: 2, phase: .Failed, code: 1, at: 9 })?
+        let .Some(c) = job_row(id)? else { assert false; return }
+        assert c.phase == "cancelled" && c.error == "exited with code 3" && c.finished_at == 8 && waiting_jobs()?.is_empty()
+    }
+}

@@ -1,0 +1,131 @@
+/// Copying files to or from another box, as `scp` does: into a folder that is there, or under the name given.
+/// `sftp` moves the bytes. Which files, and what the log says of each, is ours.
+namespace proc.trip
+
+@derive(Copy) priv struct Count { priv files: u64, priv folders: u64, priv bytes: u64 }
+
+/// One thing to copy, in the order in which it happens.
+priv struct Item { priv folder: bool, priv from: str, priv to: str }
+
+/// How a round with `sftp` went. `there`: it let us in. `code` is 0 when each line of the round was done.
+priv struct Round { priv there: bool, priv code: u8, priv said: str, priv stopped: bool }
+
+/// Why a copy ends early, with the exit code of the job.
+priv enum Broken { Off { text: str, code: u8 } }
+
+priv fn off(text: str) -> Broken { Broken.Off { text: "copy failed: $text", code: 1 } }
+
+priv fn is_folder(path: str) -> bool needs { std.sys.Fs } { (try std.sys.Fs.stat(path)) is .Ok(s) && s.kind is .Dir }
+
+priv fn under(folder: str, name: str) -> str { if folder == "" || folder == "." { name.clone() } else if folder.ends_with("/") { "$folder$name" } else { "$folder/$name" } }
+
+/// Without `/` at the end.
+priv fn bare_end(path: str) -> str { let n = path.len(); while n > 0 && path.byte(n - 1) == '/' { n -= 1 }; path[0..n].clone() }
+
+priv fn last_name(path: str) -> str { let p = bare_end(path); std.path.file_name(p) catch { _ => p.clone() } }
+
+/// All below a folder: each folder before what is in it.
+priv fn walk(from: str, to: str, mut items: Vec<Item>) needs { std.sys.Fs, std.sys.Stdio } fails { Broken } {
+    items.push(Item { folder: true, from: from.clone(), to: to.clone() })
+    let all = std.sys.Fs.list(from) catch { e => fail off("$from: ${e.kind}") }
+    all.sort_by_key(|x| x.name.clone())
+    for x in all {
+        if x.kind is .File { items.push(Item { folder: false, from: under(from, x.name), to: under(to, x.name) }) }
+        else if !(x.kind is .Dir) { out("skipped ${under(from, x.name)} (not a regular file)") }
+    }
+    for x in all { if x.kind is .Dir { walk(under(from, x.name), under(to, x.name), mut items)? } }
+}
+
+/// The line in the log for one that is done.
+priv fn tell_done(up: bool, x: Item, size: u64, mut n: Count) needs { std.sys.Stdio } {
+    if x.folder { n.folders += 1; out("dir ${x.from} → ${x.to}"); return }
+    n.files += 1
+    n.bytes += size
+    out("${if up { "uploaded" } else { "downloaded" }} ${x.from} → ${x.to} ($size bytes)")
+}
+
+priv fn size_of(path: str) -> u64 needs { std.sys.Fs } { if (try std.sys.Fs.stat(path)) is .Ok(s) { s.len } else { 0 } }
+
+/// Lets `sftp` do these lines, up to the first that fails. `begun` hears how many it began with.
+priv fn round(t: Trip, lines: str, watch: std.sys.SignalWatcher, begun: (u64) -> ()) -> Round needs { std.sys.Clock, std.sys.Stdio, std.sys.Signals, std.sys.ProcSys, std.os.Libc } fails { Broken } {
+    let .Some(x) = call(t, t.sftp, ["-b", "-", "--", if t.host.contains(":") { "[${t.host}]" } else { t.host.clone() }], lines, watch) else { fail Broken.Off { text: "", code: LOST } }
+    defer x.close()
+    let r = Round { there: false, code: LOST, said: "", stopped: false }
+    let n: u64 = 0
+    while x.exit() is .None {
+        for h in x.hear(60000) {
+            if h.err { r.said.push("${h.line}\n") } else if ssh.begins(h.line) { r.there = true; n += 1; begun(n) }
+        }
+        if told(watch) {
+            let _ = process.signal(x.pid, process.SIGKILL, true)
+            fail Broken.Off { text: "copy stopped; the file in flight may be incomplete", code: STOPPED }
+        }
+    }
+    if x.exit() is .Some(.Code { code }) { r.code = code }
+    if !r.there { fail Broken.Off { text: why_not(t, r.said), code: LOST } }
+    r
+}
+
+/// The reason in what `sftp` said.
+priv fn reason(r: Round) -> str {
+    for l in r.said.split("\n") { if l.trim() != "" { return l.trim().clone() } }
+    "sftp ended"
+}
+
+priv fn line_of(words: str, paths: Vec<str>) -> str fails { Broken } { ssh.copy_line(words, paths) catch { ssh.Error.Says { text } => fail off(text) } }
+
+priv fn upload(t: Trip, c: proc.jobs.SshCopy, there: bool, watch: std.sys.SignalWatcher, mut n: Count) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Signals, std.sys.ProcSys, std.os.Libc } fails { Broken } {
+    let to = if there { under(c.remote_path, last_name(c.local_path)) } else { c.remote_path.clone() }
+    let items: Vec<Item> = []
+    if is_folder(c.local_path) { walk(c.local_path, to, mut items)? } else { items.push(Item { folder: false, from: c.local_path.clone(), to }) }
+    let lines = ""
+    // A folder may be there already: `-` goes on then.
+    for x in items { lines.push(if x.folder { line_of("-mkdir", [x.to.clone()])? } else { line_of("put", [x.from.clone(), x.to.clone()])? }) }
+    let done: u64 = 0
+    let r = round(t, lines, watch, |at| { while done + 1 < at { tell_done(true, items[done], size_of(items[done].from), mut n); done += 1 } })?
+    if r.code != 0 { fail off(reason(r)) }
+    while done < items.len() { tell_done(true, items[done], size_of(items[done].from), mut n); done += 1 }
+}
+
+priv fn download(t: Trip, c: proc.jobs.SshCopy, there: bool, watch: std.sys.SignalWatcher, mut n: Count) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Signals, std.sys.ProcSys, std.os.Libc } fails { Broken } {
+    if there && !c.recursive { fail off("remote ${c.remote_path} is a directory: set recursive") }
+    let to = if is_folder(c.local_path) { under(c.local_path, last_name(c.remote_path)) } else { c.local_path.clone() }
+    std.sys.Fs.make_dir_all(std.path.parent(to) ?? "/") catch { e => fail off("$to: ${e.kind}") }
+    if !there {
+        let r = round(t, line_of("get", [c.remote_path.clone(), to.clone()])?, watch, |_| ())?
+        if r.code != 0 { fail off(reason(r)) }
+        tell_done(false, Item { folder: false, from: c.remote_path.clone(), to: to.clone() }, size_of(to), mut n)
+        return
+    }
+    // A whole folder comes beside its place first: then we know what came, and a copy that breaks leaves no half files.
+    let part = "${bare_end(to)}.part_${std.sys.Clock.wall().ns}"
+    defer { std.sys.Fs.remove_tree(part) ?? () }
+    let r = round(t, line_of("get -r", [c.remote_path.clone(), part.clone()])?, watch, |_| ())?
+    if r.code != 0 { fail off(reason(r)) }
+    for l in r.said.split("\n") {
+        if (try l.find(": not a regular file")) is .Ok(i) { let name = l[0..i].clone(); out("skipped ${name.replace("download ", "")} (not a regular file)") }
+    }
+    let items: Vec<Item> = []
+    walk(part, to, mut items)?
+    for x in items {
+        let size = size_of(x.from)
+        if x.folder { std.sys.Fs.make_dir_all(x.to) catch { e => fail off("${x.to}: ${e.kind}") } } else { std.sys.Fs.rename(x.from, x.to) catch { e => fail off("${x.to}: ${e.kind}") } }
+        tell_done(false, Item { folder: x.folder, from: "${bare_end(c.remote_path)}${x.from[part.len()..x.from.len()]}", to: x.to.clone() }, size, mut n)
+    }
+}
+
+fn copy_files(t: Trip, c: proc.jobs.SshCopy, watch: std.sys.SignalWatcher) -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Signals, std.sys.ProcSys, std.os.Libc } {
+    let up = c.direction == proc.jobs.SshCopyDirection.Upload
+    let n = Count { files: 0, folders: 0, bytes: 0 }
+    try {
+        if up {
+            let kind = std.sys.Fs.stat(c.local_path) catch { _ => fail off("${c.local_path}: No such file or directory (os error 2)") }
+            if !c.recursive && kind.kind is .Dir { fail off("${c.local_path} is a directory: set recursive") }
+        }
+        // Whether the other end is a folder decides under which name it comes.
+        let there = round(t, line_of("cd", [c.remote_path.clone()])?, watch, |_| ())?.code == 0
+        if up { upload(t, c, there, watch, mut n)? } else { download(t, c, there, watch, mut n)? }
+    } catch { Broken.Off { text, code } => { if text != "" { std.sys.Stdio.eprintln(text) }; return code } }
+    out("copy done: ${n.files} file(s), ${n.folders} dir(s), ${n.bytes} bytes")
+    0
+}

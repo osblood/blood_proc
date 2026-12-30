@@ -1,0 +1,113 @@
+/// What stands on a screen, and what went by.
+namespace proc.terminal
+
+fn color(c: vt.Color, base: u64) -> str {
+    match c {
+        .Default => "",
+        .Indexed(n) => if n < 8 { ";${base + n.to_u64()}" } else if n < 16 { ";${base + 52 + n.to_u64()}" } else { ";${base + 8};5;$n" },
+        .Rgb { r, g, b } => ";${base + 8};2;$r;$g;$b",
+    }
+}
+
+/// The codes for a style, from no style.
+fn codes(s: vt.Style) -> str {
+    let out = "\u{1b}[0"
+    for (bit, code) in [(vt.ATTR_BOLD, "1"), (vt.ATTR_DIM, "2"), (vt.ATTR_ITALIC, "3"), (vt.ATTR_BLINK, "5"), (vt.ATTR_REVERSE, "7"), (vt.ATTR_HIDDEN, "8"), (vt.ATTR_STRIKE, "9")] { if s.has_attr(bit) { out.push(";$code") } }
+    if s.underline() != vt.Underline.None { out.push(";4") }
+    out.push(color(s.fg(), 30))
+    out.push(color(s.bg(), 40))
+    out.push("m")
+    out
+}
+
+/// What stands in one place; "" behind a letter that takes two.
+fn letter(t: vt.Terminal, row: u64, col: u64) -> str {
+    let joined = t.grapheme_at(row, col)
+    if joined != "" { return joined }
+    let c = t.cell(row, col)
+    if c.width() is .WideTail { return "" }
+    let out = ""
+    if c.codepoint() == 0 { out.push(" ") } else { std.text.push_scalar(mut out, c.codepoint()) }
+    out
+}
+
+/// The rows up to the last one with something in it. With `ansi` each row has its colors, and ends without.
+pub fn screen_text(t: vt.Terminal, ansi: bool) -> str {
+    let rows: Vec<str> = []
+    for r in 0..t.rows() { rows.push(t.row_text(r).trim_end().clone()) }
+    while !rows.is_empty() && rows[rows.len() - 1] == "" { rows.truncate(rows.len() - 1) }
+    if !ansi { return std.text.join(rows, "\n") }
+    let out = ""
+    for r in 0..rows.len() {
+        if r > 0 { out.push("\n") }
+        let last = t.cols()
+        while last > 0 && t.style_at(r, last - 1).is_default() && t.cell(r, last - 1).is_empty() { last -= 1 }
+        let style = vt.Style.default()
+        for c in 0..last {
+            let s = t.style_at(r, c)
+            if codes(s) != codes(style) { out.push(codes(s)); style = s }
+            out.push(letter(t, r, c))
+        }
+        out.push("\u{1b}[0m")
+    }
+    out
+}
+
+pub fn screen(name: str, ansi: bool) -> TerminalScreen needs { sql.Db, proc.jobs.Ttys, std.sys.Clock, std.tasks.Tasks } fails { rpcbin.Fault } {
+    let t = running(name)?
+    let out: Option<TerminalScreen> = .None
+    let _ = proc.jobs.Ttys.tty(t.id) { mut x =>
+        let c = x.screen.cursor()
+        // Behind the last letter of a full row it still belongs to that row.
+        out = .Some(TerminalScreen {
+            name: name.clone(), cols: x.cols, rows: x.rows, cursor_row: c.row.to_u16(), cursor_col: (c.col + if c.pending_wrap { 1 } else { 0 }).to_u16(), alternate: x.screen.is_alt_screen(), title: x.screen.title(), ansi, text: screen_text(x.screen, ansi),
+        })
+    }
+    if out is .Some(s) { s.clone() } else { fail no_session(name) }
+}
+
+pub fn scrollback(req: TerminalScrollbackArgs) -> TerminalLog needs { sql.Db, proc.jobs.Ttys, std.sys.Clock, std.tasks.Tasks } fails { rpcbin.Fault } {
+    let t = running(req.name)?
+    let ansi = req.ansi ?? false
+    let most = proc.jobs.BACK_BYTES
+    if req.max_bytes is .Some(n) && n > 0 { most = std.num.min(most, n) }
+    let (bytes, total) = last_bytes(t.id, most)
+    let text = if ansi { std.text.from_utf8_lossy(bytes) } else { tty.plain(bytes) }
+    let cut = total > bytes.len()
+    if req.lines is .Some(n) && n > 0 { let tail = tty.last_lines(text, n.to_u64()); if tail.len() < text.len() { cut = true }; text = tail }
+    TerminalLog { name: req.name.clone(), ansi, total_bytes: total, truncated: cut, text }
+}
+
+/// The last bytes, and how many there ever were.
+fn last_bytes(id: i64, most: u64) -> (Vec<u8>, u64) needs { proc.jobs.Ttys } {
+    let bytes: Vec<u8> = []
+    let total: u64 = 0
+    let _ = proc.jobs.Ttys.tty(id) { mut t =>
+        total = t.ring.end()
+        let p = t.ring.read(std.num.max(t.ring.start(), total - std.num.min(total, most)), most) catch { _ => return }
+        bytes = p.data
+    }
+    (bytes, total)
+}
+
+priv const LOOK_MS: i64 = 40
+priv const WAIT_BYTES: u64 = 65536
+
+/// Waits until a text is there, on the screen or in what went by.
+pub fn wait(req: TerminalWaitArgs) -> TerminalWaitResult needs { sql.Db, proc.jobs.Ttys, std.sys.Clock, std.tasks.Tasks } fails { rpcbin.Fault } {
+    if req.pattern == "" { fail store.refused("pattern must not be empty") }
+    let id = running(req.name)?.id
+    let most = std.num.min(req.timeout_ms ?? 10000, 300000).to_i64()
+    let begin = proc.jobs.now_ms()
+    while true {
+        let text = ""
+        let over = true
+        if req.scrollback ?? false { let (bytes, _) = last_bytes(id, WAIT_BYTES); text = tty.plain(bytes) }
+        let _ = proc.jobs.Ttys.tty(id) { mut t => over = t.gone is .Some(_); if !(req.scrollback ?? false) { text = screen_text(t.screen, false) } }
+        let passed = proc.jobs.now_ms() - begin
+        let found = text.contains(req.pattern)
+        if found || over || passed >= most { return TerminalWaitResult { matched: found, elapsed_ms: passed.to_u64(), text } }
+        std.tasks.sleep(std.time.millis(LOOK_MS)) catch { _ => return TerminalWaitResult { matched: false, elapsed_ms: passed.to_u64(), text } }
+    }
+    fail no_session(req.name)
+}

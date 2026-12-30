@@ -1,0 +1,191 @@
+# Terminal: shells on the selected Hero, one per tab (spec 03_navigator/44_terminal.md).
+# Each shell is a session of hero_proc's `pty` domain, tagged
+# `navigator_terminal`: it runs on when the window closes, and its tab comes
+# back with its screen. The screen is the Terminal component on the `pty`
+# wire; every tab stays attached, the ones not chosen are hidden.
+view main "Terminal"
+
+use hero_proc.pty
+
+state active: string = "" route
+# Tabs closed here, until hero_proc forgets the ended session (10 minutes).
+state closed: [string] = []
+state titles: [{sid: string, title: string}] = []
+state font: int = 13
+state made: int = 0
+# hero_proc's refusal of a new shell, when listing was allowed but opening not.
+state denied: string = ""
+
+query list = hero_proc.pty.pty_list(filter={tag="navigator_terminal"})
+
+let hero = ui.heroes.filter(h, h.selected).map(h, h.label != "" ? h.label : h.name).first().orValue("this Hero")
+# hero_proc turned this caller down: its shell policy (HERO_PROC_PTY_ACL,
+# "peer:<key> may not list") or its admin gate (-32001). A stopped service
+# ("Connection refused") is not a refusal: it is the LoadError below.
+let err_msg = denied != "" ? denied : list.?error.?message.orValue("")
+let refused = denied != "" || (list.?error.hasValue() && (list.?error.?code.orValue(0) == -32001 || err_msg.contains(" may not ") || err_msg.contains("only this box itself")))
+# The admin gate (-32001): this person is not an administrator. The shell
+# policy ("may not"): an administrator whose device the policy does not list.
+let not_admin = refused && !err_msg.contains(" may not ")
+# The principal the shell policy names ("peer:4a1…"), when it says one.
+let who = err_msg.contains(" may not ") ? err_msg.split(" may not ").first().orValue("").split(" ").last().orValue("") : ""
+let grant = "lab secrets set HERO_PROC_PTY_ACL '[{\"principal\": \"" + (who != "" ? who : "peer:<your key>") + "\", \"rights\": [\"open\", \"list\", \"view\", \"write\", \"signal\", \"close\"], \"sessions\": \"own\"}]'"
+let tabs = list.?value.orValue([]).filter(s, not (s.sid in closed)).sortBy(s, s.created_ms)
+let sids = tabs.map(t, t.sid)
+let cur = active in sids ? active : sids.first().orValue("")
+# The shell the keyboard is on. It follows the shown tab a moment later: the
+# Navigator gives a screen the keyboard when one newly asks for it, so the tab
+# left has to stop asking first (a new shell, a click on a tab, Ctrl+Tab). A
+# shell on its way is waited for: the first tab does not take its typing.
+state typing_in: string = ""
+let here = tabs.filter(t, t.sid == cur)
+let cur_ended = here.exists(t, t.state == "exited" || t.state == "lost")
+let full = size(tabs) >= 12
+# The tab row is padded (8 px above and below; taller on a phone for 44 px
+# targets): the screen is that much shorter, so its last line and *Type here*
+# stay in the window.
+let head_h = ui.form == "phone" ? (cur_ended ? 140 : 96) : (cur_ended ? 116 : 72)
+let screen_h = math.greatest(160, ui.height - head_h)
+
+fn label(ts: [{sid: string, title: string}], sid: string, i: int) -> string = ts.filter(x, x.sid == sid).map(x, x.title).first().orValue("Shell " + string(i + 1))
+fn at(xs: [string], i: int) -> string = xs.slice(i, i + 1).first().orValue("")
+fn idx(xs: [string], x: string) -> int = lists.range(size(xs)).filter(i, at(xs, i) == x).first().orValue(0)
+fn step(xs: [string], x: string, d: int) -> string = size(xs) == 0 ? "" : at(xs, (idx(xs, x) + d + size(xs)) % size(xs))
+
+# The Hero user's login shell, never assuming bash (TERM-R16): $SHELL when it
+# is there, else the user's shell in /etc/passwd when that is there, else
+# /bin/sh. Plain POSIX sh, no quotes: it runs where only busybox is.
+let login = "u=${USER:-$(id -un 2>/dev/null)}; s=${SHELL:-/none}; test -x $s || s=$(grep ^$u: /etc/passwd 2>/dev/null | cut -d: -f7); test -x ${s:-/none} || s=/bin/sh; exec $s -l"
+# hero_proc refuses a program it cannot start or does not allow (no /bin/sh,
+# or not in /etc/shells): the Hero has no shell to open.
+fn no_shell(m: string) -> bool = m.contains("allowed programs") || m.contains("No such file") || m.contains("not found") || m.contains("spawn")
+
+# A new shell, in the user's home directory. A day with nobody attached
+# ends it (Q-TERM-04).
+action open_new() = call hero_proc.pty.pty_open(req={op_id="nav_open_" + string(ui.ms) + "_" + string(made), name="nav_" + string(ui.ms) + "_" + string(made), argv=["/bin/sh", "-c", login], tags=["navigator_terminal"], idle_close_after_ms=86400000})
+    on ok
+        set made = made + 1
+        set active = result.sid
+        reload list
+    on err
+        if err.code == -32001 || err.message.contains(" may not "): set denied = err.message
+        if not (err.code == -32001 || err.message.contains(" may not ")): toast error (no_shell(err.message) ? "This Hero has no shell to open." : err.message)
+
+let arriving = open_new.running || (active != "" && !(active in sids) && list.loading)
+
+action end_shell(sid: string) = call hero_proc.pty.pty_close(req={sid=sid, op_id="nav_close_" + sid + "_" + string(ui.ms), signal="HUP", timeout_ms=3000})
+    confirm {title="End this shell?", effect="Everything running in it stops.", object=[["Shell", label(titles, sid, idx(sids, sid))]], verb="End"}
+    on ok
+        set closed = closed + [sid]
+        set active = (active == sid ? step(sids, sid, 1) : active)
+        reload list
+    on err: toast error err.message
+
+# An ended shell closes without asking.
+action drop_shell(sid: string) = local
+    do
+        set closed = closed + [sid]
+        set active = (active == sid ? step(sids.filter(x, x != sid), sid, 0) : active)
+
+action close_tab(sid: string) = local
+    do
+        if tabs.exists(t, t.sid == sid && (t.state == "exited" || t.state == "lost")): drop_shell(sid=sid)
+        if not tabs.exists(t, t.sid == sid && (t.state == "exited" || t.state == "lost")): end_shell(sid=sid)
+
+action again(sid: string) = local
+    do
+        drop_shell(sid=sid)
+        open_new()
+
+action plus() = local
+    do
+        if full: toast "12 shells is the most a window holds"
+        if not full: open_new()
+
+# The window's own keys (TERM-R13): every other key goes to the shell. New
+# and close have no key: Ctrl/Cmd with T, W and N are the window's.
+command next_shell "Next shell" keys="Ctrl+Tab"
+    set active = step(sids, cur, 1)
+command prev_shell "Previous shell" keys="Ctrl+Shift+Tab"
+    set active = step(sids, cur, -1)
+command bigger "Larger text" keys="Mod+= Mod++"
+    set font = math.least(22, font + 1)
+command smaller "Smaller text" keys="Mod+-"
+    set font = math.greatest(9, font - 1)
+command shell_1 "Shell 1" keys="Mod+1"
+    set active = at(sids, 0) != "" ? at(sids, 0) : cur
+command shell_2 "Shell 2" keys="Mod+2"
+    set active = at(sids, 1) != "" ? at(sids, 1) : cur
+command shell_3 "Shell 3" keys="Mod+3"
+    set active = at(sids, 2) != "" ? at(sids, 2) : cur
+command shell_4 "Shell 4" keys="Mod+4"
+    set active = at(sids, 3) != "" ? at(sids, 3) : cur
+command shell_5 "Shell 5" keys="Mod+5"
+    set active = at(sids, 4) != "" ? at(sids, 4) : cur
+command shell_6 "Shell 6" keys="Mod+6"
+    set active = at(sids, 5) != "" ? at(sids, 5) : cur
+command shell_7 "Shell 7" keys="Mod+7"
+    set active = at(sids, 6) != "" ? at(sids, 6) : cur
+command shell_8 "Shell 8" keys="Mod+8"
+    set active = at(sids, 7) != "" ? at(sids, 7) : cur
+command shell_9 "Shell 9" keys="Mod+9"
+    set active = at(sids, size(sids) - 1) != "" ? at(sids, size(sids) - 1) : cur
+
+AppShell clock=ui.today app="terminal"
+    AppWindow "Terminal"
+        if not_admin
+            Column gap=3 padding=6 align=center
+                EmptyState ("Only the administrators of " + hero + " can open a shell on it.") sub=("Ask whoever looks after " + hero + " to make you an administrator, then Try again.")
+                Button "Try again" tone=primary
+                    on click
+                        set denied = ""
+                        reload list
+        elif refused
+            Column gap=3 padding=6 align=center
+                EmptyState (hero + " does not let this device open shells yet") sub=("Shells are allowed per device. " + (who != "" ? "This device is " + who + ". " : "") + "Whoever looks after " + hero + " allows it by running this on " + hero + " (in Proc, Secrets: HERO_PROC_PTY_ACL), then Try again.")
+                Code grant wrap=true
+                Row gap=2
+                    CopyButton grant label="Copy the command"
+                    Button "Try again" tone=primary
+                        on click
+                            set denied = ""
+                            reload list
+                    Button "Details" size=sm
+                        on click: toast info err_msg
+        if not refused
+            Column gap=2 width="100%"
+                for x in [cur].filter(x, x != "" && x != typing_in && not arriving) key x max 1
+                    Debounce x
+                        on settle: set typing_in = x
+                LoadError of=list title="Could not reach the shells" method="hero_proc.pty.pty_list" retry=true
+                    on retry: reload list
+                # Padded: New shell stays clear of the window's top bar and
+                # right edge (UX 17 Dec re-test, item 4). The tabs' line runs
+                # at New shell's foot, not through its middle (re-test 2,
+                # item 5).
+                Row gap=1 align=end padding=2
+                    El class="hcu-tabs" role="tablist" style="flex:1;min-width:0;overflow-x:auto"
+                        for t in tabs key t.sid max 12
+                            El tag="button" class=(t.sid == cur ? "hcu-tab on" : "hcu-tab") role="tab" label=label(titles, t.sid, idx(sids, t.sid)) title=label(titles, t.sid, idx(sids, t.sid))
+                                on click: set active = t.sid
+                                Row gap=1 align=center
+                                    Text label(titles, t.sid, idx(sids, t.sid)) tone=((t.state == "exited" || t.state == "lost") ? "mut" : "text")
+                                    El "×" tag="span" class="hcu-x" label=("Close " + label(titles, t.sid, idx(sids, t.sid)))
+                                        on click: close_tab(sid=t.sid)
+                    Button "+" size=sm label="New shell" disabled=open_new.running
+                        on click: plus()
+                if size(tabs) == 0 && list.?value.hasValue()
+                    EmptyState ("No shells on " + hero + " yet") sub="A shell keeps running when you close the window." action="New shell"
+                        on action: open_new()
+                for t in tabs key t.sid max 12
+                    El style=(t.sid != cur ? "display:none" : (t.state == "exited" || t.state == "lost") ? "width:100%;opacity:.6" : "width:100%")
+                        Terminal t.sid wire="pty" font_size=font height=(string(screen_h) + "px") focus=(t.sid == cur && typing_in == cur && not arriving)
+                            on title: set titles = titles.filter(x, x.sid != t.sid) + [{sid=t.sid, title=title}]
+                            on exit: reload list
+                if cur_ended
+                    Row gap=2 align=center
+                        Text "The shell ended." tone=mut
+                        Button "Close" size=sm
+                            on click: drop_shell(sid=cur)
+                        Button "Start again" size=sm tone=primary
+                            on click: again(sid=cur)

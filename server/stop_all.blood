@@ -1,0 +1,43 @@
+/// The end of the supervisor: all its jobs stop, those first that need others.
+namespace proc.jobs
+
+/// All of it takes at most this long; what still runs then is killed.
+priv const MOST_MS: i64 = 300000
+
+/// The names in waves. Nobody in a wave is needed by one of a later wave.
+pub fn stop_order(running: Vec<Service>) -> Vec<Vec<str>> {
+    let left = running.clone()
+    let out: Vec<Vec<str>> = []
+    while !left.is_empty() {
+        let wave: Vec<str> = []
+        for s in left {
+            let needed = false
+            for o in left { if o.name != s.name && (o.dependency_names.contains(s.name) || (o.after.clone() ?? []).contains(s.name)) { needed = true } }
+            if !needed { wave.push(s.name.clone()) }
+        }
+        // A circle: all of it at once.
+        if wave.is_empty() { wave = [s.name.clone() for s in left] }
+        left = [s.clone() for s in left if !wave.contains(s.name)]
+        out.push(wave)
+    }
+    out
+}
+
+pub fn stop_everything(kill: bool) needs { sql.Db, Keeper, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.ProcSys } {
+    let until = now_ms() + MOST_MS
+    try {
+        let jobs = running_jobs()?
+        if kill { stop_jobs(jobs, false)?; return }
+        let of: Map<str, Vec<JobRow>> = Map.new()
+        let lone: Vec<JobRow> = []
+        for j in jobs { if service_of(j) is .Some(n) { let l = of.remove(n) ?? []; l.push(j.clone()); let _ = of.insert(n.clone(), l) } else { lone.push(j.clone()) } }
+        stop_jobs(lone, true)?
+        for wave in stop_order([s.clone() for s in all_services()? if of.contains(s.name)]) {
+            let now: Vec<JobRow> = []
+            for n in wave { for j in of.remove(n) ?? [] { now.push(j.clone()) } }
+            stop_jobs(now, now_ms() < until)?
+        }
+        // Of a service that is deleted.
+        for n in [k.clone() for k in of.keys()] { stop_jobs(of.remove(n) ?? [], true)? }
+    } catch { rpcbin.Fault { text, .. } => say("the jobs at the end: $text") }
+}

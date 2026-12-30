@@ -1,0 +1,71 @@
+/// A program that we start for ourselves: we give it its stdin, and hear line by line what it says.
+namespace process
+
+pub struct Heard { pub err: bool, pub line: str }
+
+/// `others`: descriptors of somebody else that only wake us.
+pub struct Talk { pub pid: i32, priv ends: [i32; 2], priv lines: [Lines; 2], priv input: i32, priv left: Vec<u8>, priv others: Vec<i32>, priv over: Option<std.sys.Exit> }
+
+priv const NOT_BLOCKING: i32 = 2048
+priv const SET_FLAGS: i32 = 4
+
+/// `input` is all that it reads; then its stdin is at its end.
+pub fn talk(s: Start, input: str) -> Talk needs { std.sys.ProcSys, std.os.Libc } fails { Error } {
+    let (began, typed) = start_with_input(s)?
+    let _ = std.os.Libc.fcntl(typed, SET_FLAGS, NOT_BLOCKING) catch { _ => -1 }
+    let t = Talk { pid: began.pid, ends: [began.out, began.err], lines: [Lines.new(), Lines.new()], input: typed, left: std.bytes.of_str(input), others: [], over: .None }
+    t.give()
+    t
+}
+
+/// Types on, as much as fits. After the last byte its stdin is closed.
+priv fn Talk.give(mut t: Talk) needs { std.os.Libc } {
+    while !t.left.is_empty() {
+        let n = type_in(t.input, t.left.view_of()) ?? t.left.len()
+        if n == 0 { return }
+        t.left = t.left.slice(n, t.left.len())
+    }
+    std.sys.close_raw(t.input)
+    t.input = -1
+}
+
+/// [[Talk.hear]] also comes back when there is something on `fd`, which is not ours.
+pub fn Talk.also(mut t: Talk, fd: i32) { t.others.push(fd) }
+
+/// What it says within so many milliseconds; nothing when it says nothing. Ask [[Talk.exit]] whether there comes more.
+pub fn Talk.hear(mut t: Talk, wait_ms: u64) -> Vec<Heard> needs { std.sys.Clock, std.os.Libc } {
+    let out: Vec<Heard> = []
+    if t.ends[0] < 0 && t.ends[1] < 0 { std.sys.Clock.sleep(std.time.millis(std.num.min(wait_ms, 5).to_i64())); return out }
+    // One that is -1 is passed over.
+    let all = std.os.poll_batch(t.ends[0], std.os.POLLIN)
+    all.items[1] = std.os.PollFd { fd: t.ends[1], events: std.os.POLLIN, revents: 0 }
+    all.items[2] = std.os.PollFd { fd: t.input, events: std.os.POLLOUT, revents: 0 }
+    let n: u64 = 3
+    for fd in t.others { if n < 16 { all.items[n] = std.os.PollFd { fd, events: std.os.POLLIN, revents: 0 }; n += 1 } }
+    let _ = std.os.Libc.poll(mut all, std.ffi.CNfds.from_u64(n), wait_ms.to_i32()) catch { _ => return out }
+    if t.input >= 0 && all.items[2].revents != 0 { t.give() }
+    for i in 0..2 {
+        if t.ends[i] < 0 || all.items[i].revents == 0 { continue }
+        let part = std.bytes.Bytes.zeroed(65536)
+        let got = std.sys.read_raw(t.ends[i], mut part.slice_mut(0, 65536)) catch { _ => 0 }
+        if got > 0 { for l in t.lines[i].take(part.view_range(0, got)) { out.push(Heard { err: i == 1, line: l.clone() }) }; continue }
+        std.sys.close_raw(t.ends[i])
+        t.ends[i] = -1
+        if t.lines[i].last() is .Some(l) { out.push(Heard { err: i == 1, line: l }) }
+    }
+    out
+}
+
+/// How it ended. None: it runs, or there is something of it to hear.
+pub fn Talk.exit(mut t: Talk) -> Option<std.sys.Exit> needs { std.sys.ProcSys } {
+    if t.over is .None { t.over = ended(t.pid) }
+    if t.ends[0] >= 0 || t.ends[1] >= 0 { .None } else { t.over }
+}
+
+/// Whether it ended, though one that it started can still hold its output.
+pub fn Talk.is_gone(mut t: Talk) -> bool needs { std.sys.ProcSys } { if t.over is .None { t.over = ended(t.pid) }; t.over is .Some(_) }
+
+pub fn Talk.close(mut t: Talk) needs { std.os.Libc } {
+    for i in 0..2 { if t.ends[i] >= 0 { std.sys.close_raw(t.ends[i]); t.ends[i] = -1 } }
+    if t.input >= 0 { std.sys.close_raw(t.input); t.input = -1 }
+}

@@ -1,0 +1,84 @@
+namespace process
+
+priv fn sh(script: str) -> Start { Start { program: "sh", args: ["-c", script.clone()], env: ["PATH=/usr/bin:/bin", "WHO=blood"] } }
+
+priv fn all_of(fd: i32) -> str needs { std.os.Libc } {
+    let got = std.bytes.Bytes.new()
+    let part: Vec<u8> = Vec.filled(4096, 0)
+    while true {
+        let n = std.sys.read_raw(fd, mut part.items.slice_mut(0, 4096)) catch { std.os.Errno { .. } => 0 }
+        if n == 0 { break }
+        got.push_bytes(part[0..n])
+    }
+    std.sys.close_raw(fd)
+    got.to_str() ?? "?"
+}
+
+priv fn wait_for(pid: i32) -> std.sys.Exit needs { std.sys.ProcSys, std.sys.Clock } {
+    for _ in 0..500 {
+        if ended(pid) is .Some(e) { return e }
+        std.sys.Clock.sleep(std.time.millis(10))
+    }
+    std.sys.Exit.Unknown
+}
+
+test "output, environment, folder and exit code" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc } {
+        let p = start(Start { dir: "/usr", ..sh("echo $$WHO; pwd; echo wrong >&2; exit 7") })?
+        assert all_of(p.out) == "blood\n/usr\n"
+        assert all_of(p.err) == "wrong\n"
+        assert wait_for(p.pid) == std.sys.Exit.Code { code: 7 }
+    }
+}
+
+test "a stop reaches the children too, also when we hold SIGTERM back" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc } {
+        let p = start(sh("sleep 60 & echo ready; wait"))?
+        assert stat(p.pid) is .Some(s) && s.group == p.pid
+        assert group_members(p.pid).contains(p.pid)
+        assert signal(p.pid, 15, true)
+        // Ends only when the sleep is gone as well: it has the same pipe.
+        let _ = all_of(p.out)
+        let _ = all_of(p.err)
+        assert wait_for(p.pid) == std.sys.Exit.Signal { number: 15 }
+        assert group_members(p.pid).is_empty()
+    }
+}
+
+test "a program that is not there, or a folder that is not, is an error and leaves nothing open" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc } {
+        assert (try start(Start { program: "/no/such/program", ..sh("") })) is .Err(_)
+        assert (try start(Start { dir: "/no/such/folder", ..sh("true") })) is .Err(_)
+    }
+}
+
+test "a pid is only the same process with the same beginning" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc } {
+        let p = start(sh("sleep 60"))?
+        let since = began(p.pid)
+        assert since is .Some(_) && is_live(p.pid, since) && is_live(p.pid, .None)
+        assert !is_live(p.pid, .Some(1))
+        let _ = signal(p.pid, 9, true)
+        std.sys.close_raw(p.out)
+        std.sys.close_raw(p.err)
+        let _ = wait_for(p.pid)
+        assert !is_live(p.pid, since)
+    }
+}
+
+test "a name with brackets and spaces does not move the fields" {
+    let .Some(s) = stat_of("42 (a) b (c) S 7 42 42 0 -1 4194304 1 0 0 0 1 2 0 0 20 0 1 0 98765 1 1") else { assert false; return }
+    assert s.parent == 7 && s.group == 42 && s.state == 'S' && s.ticks == 98765
+    assert stat_of("nonsense") is .None
+}
+
+test "a stored start is ticks with bit 62, or seconds from an older hero_proc" {
+    assert BOOT_TICKS == 1 << 62
+    assert is_start(BOOT_TICKS | 500, 500, .None)
+    assert !is_start(BOOT_TICKS | 500, 501, .None)
+    let boot = boot_second_of("cpu 1 2\nbtime 1700000000\nprocesses 9\n")
+    assert boot == .Some(1700000000)
+    assert is_start(1700000005, 599, boot)
+    assert !is_start(1700000006, 599, boot)
+    assert !is_start(1700000005, 599, .None)
+}

@@ -1,0 +1,2 @@
+/// The commands of a program as a table: it reads what was typed, says what is wrong with it, and writes the help and the completion.
+Package { name: "words", entry: "words" }

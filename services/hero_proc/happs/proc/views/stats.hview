@@ -1,0 +1,120 @@
+# Health (PROC-STAT-S01): this machine and hero_proc itself — six figures
+# from one `stats` call, the job counters from `job_counts` (the Jobs
+# screen's numbers, UI-R06), CPU, memory and network over the last ten
+# minutes, and what each service uses, from one `performance` call for all
+# of them (PROC-STAT-R13). Three calls every 5 s while the view is shown,
+# none while it is hidden (UI-R05). Memory is drawn by `Size` everywhere
+# (PROC-STAT-R04).
+view stats "Health"
+
+import "widgets/frame"
+import "widgets/system"
+
+use hero_proc.system
+
+state measure: string = "memory" route
+
+query stats = hero_proc.system.stats()
+    remote
+    refresh every 5s
+query counts = hero_proc.system.job_counts()
+    remote
+    refresh every 5s
+
+# hero_proc keeps no history, so the view keeps one sample every 5 s while
+# it is on screen (120: ten minutes). Network is counted since the daemon
+# started: a sample keeps the rate since the one before.
+state samples: [{at: int, cpu: number, mem: int, rx: number, tx: number, rx_total: int, tx_total: int}] = []
+state usage: [PerformanceRun] = []
+state since: int = 0
+action sample = call hero_proc.system.performance()
+    remote
+    on ok
+        set usage = result.runs
+        set since = since == 0 ? int(ui.now) : since
+        set samples = (size(samples) >= 120 ? samples.slice(size(samples) - 119, size(samples)) : samples) + [{at=int(ui.now), cpu=result.cpu_percent, mem=result.memory_used_bytes, rx=(samples.last().orValue({at=0, cpu=0.0, mem=0, rx=0.0, tx=0.0, rx_total=0, tx_total=0}).at == 0 ? 0.0 : double(math.greatest(0, result.network_rx_bytes - samples.last().orValue({at=0, cpu=0.0, mem=0, rx=0.0, tx=0.0, rx_total=0, tx_total=0}).rx_total)) / double(math.greatest(1, int(ui.now) - samples.last().orValue({at=0, cpu=0.0, mem=0, rx=0.0, tx=0.0, rx_total=0, tx_total=0}).at))), tx=(samples.last().orValue({at=0, cpu=0.0, mem=0, rx=0.0, tx=0.0, rx_total=0, tx_total=0}).at == 0 ? 0.0 : double(math.greatest(0, result.network_tx_bytes - samples.last().orValue({at=0, cpu=0.0, mem=0, rx=0.0, tx=0.0, rx_total=0, tx_total=0}).tx_total)) / double(math.greatest(1, int(ui.now) - samples.last().orValue({at=0, cpu=0.0, mem=0, rx=0.0, tx=0.0, rx_total=0, tx_total=0}).at))), rx_total=result.network_rx_bytes, tx_total=result.network_tx_bytes}]
+    on err: set since = since
+every 5s: sample()
+
+let waiting = !stats.?value.hasValue()
+let mem_total = stats.?value.?memory_total_bytes.orValue(0)
+let mem_used = stats.?value.?memory_used_bytes.orValue(0)
+let mem_pct = mem_total > 0 ? int(double(mem_used) * 100.0 / double(mem_total)) : 0
+# Every service with a live process, highest first by the chosen measure.
+# (`performance` is read by an action: the checker takes its name for a
+# write, so it cannot be a query.)
+let runs = usage
+let per_service = runs.filter(r, r.?service_sid.orValue("") != "").map(r, {name=r.?service_sid.orValue(""), cpu=r.?cpu_percent.orValue(0.0), mem=r.?memory_bytes.orValue(0)})
+let ordered = measure == "cpu" ? per_service.sortBy(r, 0.0 - r.cpu) : per_service.sortBy(r, 0 - r.mem)
+let top_mem = per_service.map(r, r.mem).sort().last().orValue(1)
+let top_cpu = per_service.map(r, r.cpu).sort().last().orValue(1.0)
+let net_rows = samples.filter(x, x.rx_total > 0).slice(size(samples) > 1 ? 1 : 0, size(samples.filter(x, x.rx_total > 0)))
+
+ProcFrame "stats" crumbs=[{label="Processes", to="main"}, {label="Health", to=""}]
+    PageHead "Health" sub="This machine and hero_proc itself · refreshed every 5 s while visible"
+    LoadError of=stats title="Could not load the figures" method="hero_proc.system.stats" retry=true
+        on retry: reload stats
+    Dashboard min=150
+        MetricCard "CPU" hint="all cores" loading=waiting
+            El (string(int(stats.?value.?cpu_percent.orValue(0.0) * 10.0) / 10) + " %") tag="span"
+        MetricCard "Memory" hint=("of " + string(mem_total / 1073741824) + " GB · " + string(mem_pct) + " %") loading=waiting
+            Size mem_used
+        MetricCard "OS processes" hint="running" loading=waiting
+            El string(stats.?value.?process_count.orValue(0)) tag="span"
+        MetricCard "Services" hint="managed" loading=waiting
+            El string(stats.?value.?service_count.orValue(0)) tag="span"
+        MetricCard "hero_proc" hint="its own memory" loading=waiting
+            Size stats.?value.?server_memory_bytes.orValue(0)
+        MetricCard "Services use" hint=("memory, " + string(int(stats.?value.?managed_cpu_percent.orValue(0.0))) + " % CPU") loading=waiting
+            Size stats.?value.?managed_memory_bytes.orValue(0)
+    Box surface=card padding=3
+        Column gap=2
+            Row gap=2 align=center wrap=true
+                El "Jobs" class="mut" style="font-size:12px;text-transform:uppercase"
+                Spacer
+                Link (string(counts.?value.?active.orValue(0)) + " active · " + string(counts.?value.?total.orValue(0)) + " in total, archived included")
+                    on click: go jobs
+            LoadError of=counts title="Could not load the job counters" method="hero_proc.system.job_counts" retry=true
+                on retry: reload counts
+            if !counts.?value.hasValue()
+                Skeleton rows=1
+            else
+                Row gap=2 wrap=true
+                    Pill (string(counts.?value.?running.orValue(0)) + " running") tone=info
+                    Pill (string(counts.?value.?pending.orValue(0)) + " pending") tone=neutral
+                    Pill (string(counts.?value.?waiting.orValue(0)) + " waiting") tone=neutral
+                    Pill (string(counts.?value.?retrying.orValue(0)) + " retrying") tone=warning
+                    Pill (string(counts.?value.?failed.orValue(0)) + " failed") tone=danger
+                    Pill (string(counts.?value.?succeeded.orValue(0)) + " succeeded") tone=success
+                    Pill (string(counts.?value.?cancelled.orValue(0)) + " cancelled") tone=neutral
+                    Pill (string(counts.?value.?archived.orValue(0)) + " archived") tone=neutral
+    Text ("History kept by this view while it is open: collecting since " + (since == 0 ? "now" : "the first sample") + ", " + string(size(samples)) + " samples.") tone=faint size=14
+    Grid columns=2 gap=3 min=320
+        Card title="CPU"
+            Chart samples x="at" y="cpu" time=true unit="%" height=180 kind=line tone=accent empty="Sampling every 5 s…"
+        Card title="Memory used"
+            Chart samples x="at" y="mem" time=true unit="B" max=double(mem_total) height=180 kind=line tone=accent empty="Sampling every 5 s…"
+        Card title="Network"
+            Chart net_rows x="at" time=true unit="B/s" height=180 series=[{y="rx", label="receive", tone="success"}, {y="tx", label="send", tone="accent"}] empty="Two samples make a rate…"
+        Card title="Usage by service"
+            Column gap=2
+                Row gap=2 align=center
+                    Text (string(size(per_service)) + " services with a live process") tone=mut size=14
+                    Spacer
+                    Segmented ["cpu", "memory"] labels=["CPU", "Memory"] value<=>measure
+                Table ordered as r key=r.name page_size=10 search=false
+                    on select: go service(name=key)
+                    Col "Service" sort=false
+                        ShortId r.name keep=28
+                    Col "" sort=false
+                        Progress (measure == "cpu" ? r.cpu : double(r.mem)) max=(measure == "cpu" ? math.greatest(top_cpu, 0.1) : double(math.greatest(top_mem, 1))) tone=accent
+                    Col (measure == "cpu" ? "CPU" : "Memory") width="100px" align=right sort=false
+                        if measure == "cpu"
+                            El (string(int(r.cpu * 10.0) / 10) + " %") tag="span" style="white-space:nowrap"
+                        else
+                            Size r.mem
+                    empty
+                        if since == 0
+                            Skeleton rows=4
+                        else
+                            EmptyState "No service has a live process"

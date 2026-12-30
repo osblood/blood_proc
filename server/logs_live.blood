@@ -1,0 +1,36 @@
+/// What the domain `logs` does: the lines of all jobs, and what others write.
+namespace proc.logs
+
+pub layer LogsApi.Live: LogsApi needs { sql.Db, proc.jobs.Keeper, proc.jobs.Places, proc.jobs.Audience, rpcbin.Live, std.sys.Fs } {
+    fn log_find(filter: LogFilter) -> std.Vec<LogEntry> fails { rpcbin.Fault } { entries(filter)? }
+    fn log_find_content(filter: LogFilter) -> std.Vec<str> fails { rpcbin.Fault } { texts(filter, false)? }
+    fn log_tail(filter: LogFilter) -> std.Vec<str> fails { rpcbin.Fault } { texts(filter, true)? }
+    fn log_insert(entry: LogEntry) -> str fails { rpcbin.Fault } {
+        if entry.src == "" { fail store.refused("missing 'src' on log entry") }
+        insert([entry.clone()])?
+        entry.job_sid.clone()
+    }
+    fn log_insert_batch(entries: std.Vec<LogEntry>) -> std.Vec<str> fails { rpcbin.Fault } {
+        insert([e.clone() for e in entries if e.src != ""])?
+        [e.job_sid.clone() for e in entries]
+    }
+    fn log_count(filter: LogFilter) -> u64 fails { rpcbin.Fault } { count(filter)? }
+    /// Nothing is remembered here, so `force_refresh` changes nothing.
+    fn log_sources(force_refresh: bool) -> std.Vec<str> fails { rpcbin.Fault } { log_files.sources(proc.jobs.logs_folder(), "") }
+    fn log_sources_children(prefix: str) -> std.Vec<str> fails { rpcbin.Fault } { below(prefix) }
+    fn log_delete(filter: LogFilter) -> u32 fails { rpcbin.Fault } { delete(filter)? }
+    fn log_stream_job(job_sid: str) -> rpcbin.Follow fails { rpcbin.Fault } {
+        let j = proc.jobs.the_job(job_sid)?
+        if j.phase != "running" { fail rpcbin.Fault { status: 1, code: -32002, text: "no active log stream for job ${j.id}" } }
+        rpcbin.Follow { topic: "job/${j.id}" }
+    }
+    fn log_stream(req: LogStreamArgs) -> rpcbin.Follow fails { rpcbin.Fault } {
+        let (name, sid) = (req.r#service.clone() ?? "", req.job.clone() ?? "")
+        if name != "" && sid != "" { fail store.refused("log_stream takes a service or a job, not both") }
+        if name != "" { return rpcbin.Follow { topic: proc.jobs.service_topic(name) } }
+        if sid == "" { return rpcbin.Follow { topic: proc.jobs.ALL_LINES } }
+        let id = proc.jobs.job_id(sid)?
+        proc.jobs.Keeper.later(proc.jobs.Errand.Farewell { id })
+        rpcbin.Follow { topic: proc.jobs.lines_of_job(id) }
+    }
+}

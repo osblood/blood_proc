@@ -1,0 +1,112 @@
+/// Which of the waiting jobs may start now.
+namespace proc.jobs
+
+/// Without news we look this often: a job can wait for something that no row tells us.
+priv const LOOK_AGAIN_MS: i64 = 500
+
+/// What holds a job back.
+priv enum Gate { Open, Waits, Never { why: str } }
+
+/// The jobs of the runs we met in one pass, so that each is read once.
+priv struct Pass { priv runs: Map<i64, Option<RunRow>>, priv jobs: Map<i64, Vec<JobRow>>, priv free: Map<i64, i64> }
+
+priv fn Pass.jobs_of(mut p: Pass, run: i64) -> Vec<JobRow> needs { sql.Db } fails { rpcbin.Fault } {
+    if p.jobs.lookup(run) is .Some(l) { return l }
+    let l = jobs_of_run(run)?
+    let _ = p.jobs.insert(run, l.clone())
+    l
+}
+
+/// How many more jobs of this run may start; none when it has no limit.
+priv fn Pass.room(mut p: Pass, run: i64) -> Option<i64> needs { sql.Db } fails { rpcbin.Fault } {
+    if p.free.lookup(run) is .Some(n) { return .Some(n) }
+    if !p.runs.contains(run) { let _ = p.runs.insert(run, run_row(run)?) }
+    let row: Option<RunRow> = p.runs.lookup(run) ?? .None
+    let .Some(r) = row else { return .None }
+    let .Some(most) = r.max_concurrency else { return .None }
+    let busy: i64 = 0
+    for j in p.jobs_of(run)? { if j.phase == "running" { busy += 1 } }
+    let n = std.num.max(most - busy, 0)
+    let _ = p.free.insert(run, n)
+    .Some(n)
+}
+
+/// The place of a job in the order its run gives, where that has a limit; else all are equal.
+priv fn Pass.place(mut p: Pass, j: JobRow) -> i64 needs { sql.Db } fails { rpcbin.Fault } {
+    let last = 9223372036854775807
+    let .Some(run) = j.run_id else { return last }
+    if p.room(run)? is .None { return last }
+    let row: Option<RunRow> = p.runs.lookup(run) ?? .None
+    let .Some(r) = row else { return last }
+    let order = numbers_of(r.job_sequence_json)
+    for i in 0..order.len() { if order[i] == j.id { return i.to_i64() } }
+    last
+}
+
+/// The job that a dependency names: by its number, or by its name in the same run.
+priv fn Pass.named(mut p: Pass, j: JobRow, name: str) -> Option<JobRow> needs { sql.Db } fails { rpcbin.Fault } {
+    let number: Option<u64> = try std.num.parse_u64(name)
+    if number is .Some(n) { return job_row(n.to_i64())? }
+    let .Some(run) = j.run_id else { return .None }
+    for x in p.jobs_of(run)? { if x.action == name || x.action_id == .Some(name.clone()) { return .Some(x.clone()) } }
+    .None
+}
+
+/// `requires`: the other one must succeed. `after`: it must be over.
+priv fn Pass.gate(mut p: Pass, j: JobRow, s: ExecSpec) -> Gate needs { sql.Db } fails { rpcbin.Fault } {
+    for d in s.depends_on {
+        let .Some(other) = p.named(j, d.job)? else { return .Waits }
+        match status_of(other.phase) {
+            .Succeeded => (),
+            .Failed | .Cancelled => if d.dep_type == DepType.Requires { return .Never { why: "dependency '${d.job}' failed or was cancelled" } },
+            _ => return .Waits,
+        }
+    }
+    .Open
+}
+
+/// A process of a service waits until what the service requires is ready, but not for ever.
+priv fn held_for(j: JobRow, of: Option<Service>, now: i64) -> bool needs { sql.Db, Healths, Places, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } fails { rpcbin.Fault } {
+    let .Some(s) = of else { return false }
+    for d in s.dependency_names {
+        let row = service_row(d)?
+        let .Some(x) = row else { continue }
+        if x.processes.is_empty() || !autostarts(x) || is_ready(x)? { continue }
+        if now - std.num.max(j.created_at, j.finished_at) < ready_time(x) { return true }
+        say("${j.action} starts though $d, which it requires, is not ready")
+        return false
+    }
+    false
+}
+
+/// Starts what may start. Gives the moment to look again.
+pub fn start_waiting(mut all: Map<i64, Kept>, mut starting: Map<i64, bool>, mut poller: std.sys.Poller, now: i64) -> i64
+    needs { sql.Db, Keeper, Healths, Places, Ttys, std.sys.Poll, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Stdio, std.sys.ProcSys, std.os.Libc, std.tasks.Tasks }
+{
+    let next = now + LOOK_AGAIN_MS
+    try {
+        let pass = Pass { runs: Map.new(), jobs: Map.new(), free: Map.new() }
+        let waiting: Vec<(i64, JobRow)> = []
+        for j in waiting_jobs()? { if !all.contains(j.id) && !starting.contains(j.id) { waiting.push((pass.place(j)?, j.clone())) } }
+        // Stable: those that are equal stay in the order in which they were made.
+        waiting.sort_by_key(|x| x.0)
+        for (_, j) in waiting {
+            let spec = spec_of(j.spec_json)
+            let at = ready_at(j, spec)
+            if at > now { next = std.num.min(next, at); continue }
+            if j.run_id is .Some(run) && pass.room(run)? is .Some(n) {
+                if n <= 0 { continue }
+            }
+            match pass.gate(j, spec)? {
+                .Open => (),
+                .Waits => continue,
+                .Never { why } => { let _ = note_cancelled(j.id, .Some(why), now)?; next = now; continue },
+            }
+            let of: Option<Service> = if service_of(j) is .Some(name) { service_row(name)? } else { .None }
+            if held_for(j, of, now)? { continue }
+            if takes_time(j, spec, of) { let _ = starting.insert(j.id, true); Keeper.start_apart(j.id) } else if start_job(j, spec, []) is .Some(f) { take_in(f, mut all, mut poller) }
+            if j.run_id is .Some(run) && pass.free.lookup(run) is .Some(n) { let _ = pass.free.insert(run, n - 1) }
+        }
+    } catch { rpcbin.Fault { text, .. } => say("the waiting jobs: $text") }
+    next
+}

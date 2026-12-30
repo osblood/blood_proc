@@ -1,0 +1,41 @@
+namespace proc.jobs
+
+priv fn one(name: str, at: i64) -> JobRow { JobRow { action: name.clone(), action_id: .Some(name.clone()), created_at: at, spec_json: spec_text(ExecSpec { name: name.clone(), script: "true", interpreter: .Bash }) } }
+
+priv fn ids(w: Wanted) -> Vec<i64> needs { sql.Db } fails { rpcbin.Fault } { [j.id for j in jobs_wanted(w)?] }
+
+test "jobs are kept, found and counted as hero_proc does" {
+    provide { std.sys.Host, sql.sqlite.Memory } {
+        open_tables()?
+        // Twice is no harm: so it opens a file that is there.
+        open_tables()?
+        let a = add_job(JobRow { tags_json: "[\"net_1\",\"50%\"]", ..one("Alpha", 1000) })?
+        let b = add_job(JobRow { service_id: .Some("web"), generation: .Some(1), ..one("beta", 2000) })?
+        let c = add_job(JobRow { run_id: .Some(7), phase: "failed", finished_at: 5000, exit_code: 3, ..one("gamma", 3000) })?
+        let d = add_job(JobRow { archived: true, ..one("Alpha", 4000) })?
+        assert ids(Wanted {})? == [c, b, a]
+        assert ids(Wanted { archived: .All })? == [d, c, b, a]
+        assert ids(Wanted { archived: .Archived })? == [d]
+        assert ids(Wanted { limit: 1, offset: 1 })? == [b]
+        assert ids(Wanted { name_part: .Some(" ALPH ") })? == [a]
+        assert ids(Wanted { owner: .Some(.Service) })? == [b] && ids(Wanted { owner: .Some(.Run) })? == [c] && ids(Wanted { owner: .Some(.Standalone) })? == [a]
+        assert ids(Wanted { phase: .Some(.Failed) })? == [c] && ids(Wanted { run: .Some(7) })? == [c] && ids(Wanted { from: 2000, upto: 2000 })? == [b]
+        // `_` and `%` in a tag are no wildcards.
+        assert ids(Wanted { tags: ["net_1", "50%"] })? == [a] && ids(Wanted { tags: ["netx1"] })?.is_empty() && ids(Wanted { tags: ["5%"] })?.is_empty()
+        assert count_wanted(Wanted { limit: 1 })? == 3
+        let row = (job_row(a)? ?? JobRow {})
+        assert times_run(row)? == 2
+        let shown = job_shown(row, spec_of(row.spec_json), 2)
+        assert shown.sid == .Some(sid_of(a)) && shown.name == "Alpha" && shown.target == "local" && shown.exit_code is .None && shown.created_at == .Some("1")
+        let failed = (job_row(c)? ?? JobRow {})
+        assert job_shown(failed, spec_of(failed.spec_json), 1).exit_code == .Some(3)
+        assert job_row(job_id("zzzz")?)? is .None && (try job_id("!")) is .Err(_)
+        assert (try add_job(JobRow { service_id: .Some("web"), run_id: .Some(1), ..one("both", 1) })) is .Err(_)
+    }
+}
+
+test "older words for a status, and the label of a target" {
+    assert status_of("halted") == Status.Failed && status_of("ok") == Status.Succeeded && status_of("waiting_deps") == Status.WaitingDeps && status_of("what") == Status.Failed
+    assert target_label(.Some(ExecTarget { kind: .Ssh, host: .Some("fe80::1") })) == "ssh:root@[fe80::1]:22"
+    assert target_label(.Some(ExecTarget { kind: .Router, node: .Some("far") })) == "router:far"
+}

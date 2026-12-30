@@ -1,0 +1,56 @@
+/// The script with which a shell completes the commands: after each word, what can follow it.
+namespace words
+
+@derive(Copy) pub enum Shell { Bash, Zsh, Fish, PowerShell }
+
+/// `bash`, `zsh`, `fish` or `powershell`.
+pub fn shell_of(name: str) -> Option<Shell> {
+    match std.text.lower(name) { "bash" => .Some(.Bash), "zsh" => .Some(.Zsh), "fish" => .Some(.Fish), "powershell" => .Some(.PowerShell), _ => .None }
+}
+
+/// Each path with what can follow it: commands, or options.
+priv fn Program.follows(p: Program) -> Vec<(str, str)> {
+    let common = ["--${m.long}" for m in p.marks]
+    common.push("--help")
+    let paths: Vec<str> = [""]
+    for g in p.groups { paths.push(g.path.clone()) }
+    let out: Vec<(str, str)> = []
+    for path in paths { let words = [x.0.clone() for x in p.below(path)]; for x in common { words.push(x.clone()) }; out.push((path.clone(), std.text.join(words, " "))) }
+    for c in p.commands {
+        if c.hidden { continue }
+        let words: Vec<str> = []
+        for m in c.marks { if !m.hidden { words.push(if m.long == "" { "-${m.short}" } else { "--${m.long}" }) } }
+        for x in common { words.push(x.clone()) }
+        out.push((c.path.clone(), std.text.join(words, " ")))
+    }
+    out
+}
+
+pub fn Program.completion(p: Program, shell: Shell) -> str {
+    let name = p.name.clone()
+    let table = p.follows()
+    match shell {
+        .Fish => {
+            let out = "# $name: what can follow each word. Made by `$name completion fish`.\nfunction __${name}_words\n    set -l path\n    for w in (commandline -opc)[2..-1]\n        string match -q -- '-*' $$w; and continue\n        set -l next (string join ' ' $$path $$w)\n        __${name}_after $$next >/dev/null; and set path $$next\n    end\n    __${name}_after \"$$path\" | string split ' '\nend\nfunction __${name}_after\n    switch \"$$argv[1]\"\n"
+            for (path, words) in table { out.push("        case '$path'\n            echo '$words'\n") }
+            "$out        case '*'\n            return 1\n    end\nend\ncomplete -c $name -f -a '(__${name}_words)'\n"
+        },
+        .PowerShell => {
+            let out = "# ${name}: what can follow each word. Made by `$name completion powershell`.\nRegister-ArgumentCompleter -Native -CommandName '$name' -ScriptBlock {\n    param($$word, $$line, $$at)\n    $$after = @{\n"
+            for (path, words) in table { out.push("        '$path' = '$words'\n") }
+            "$out    }\n    $$path = ''\n    foreach ($$e in $$line.CommandElements | Select-Object -Skip 1) {\n        $$next = (\"$$path $$e\").Trim()\n        if ($$after.ContainsKey($$next)) { $$path = $$next }\n    }\n    $$after[$$path] -split ' ' | Where-Object { $$_ -like \"$$word*\" } | ForEach-Object { [System.Management.Automation.CompletionResult]::new($$_, $$_, 'ParameterValue', $$_) }\n}\n"
+        },
+        s => {
+            let zsh = s is .Zsh
+            let out = "${if zsh { "#compdef $name\n" } else { "" }}# ${name}: what can follow each word. Made by `$name completion ${if zsh { "zsh" } else { "bash" }}`.\n_${name}_after() {\n    case \"$$1\" in\n"
+            for (path, words) in table { out.push("        '$path') echo '$words' ;;\n") }
+            out.push("        *) return 1 ;;\n    esac\n}\n")
+            let walk = "    local at='' next w\n    for w in \"$${typed[@]}\"; do\n        case \"$$w\" in -*) continue ;; esac\n        next=\"$${at:+$$at }$$w\"\n        if _${name}_after \"$$next\" >/dev/null; then at=\"$$next\"; fi\n    done\n"
+            if zsh {
+                "${out}_${name}() {\n    local -a typed=(\"$${(@)words[2,CURRENT-1]}\")\n$walk    compadd -- $${=$$(_${name}_after \"$$at\")}\n    _files\n}\nif [ \"$$funcstack[1]\" = \"_$name\" ]; then _$name \"$$@\"; else compdef _$name $name; fi\n"
+            } else {
+                "${out}_${name}() {\n    local typed=(\"$${COMP_WORDS[@]:1:COMP_CWORD-1}\")\n$walk    COMPREPLY=($$(compgen -W \"$$(_${name}_after \"$$at\")\" -- \"$${COMP_WORDS[COMP_CWORD]}\"))\n}\ncomplete -o default -F _$name $name\n"
+            }
+        },
+    }
+}

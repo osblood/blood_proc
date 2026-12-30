@@ -1,0 +1,15 @@
+namespace health_probe
+
+test "every form of an address" {
+    assert target_of("http://127.0.0.1:80/a/b") is .Tcp { at: "127.0.0.1:80", host: "127.0.0.1:80", path: "/a/b" }
+    assert target_of("localhost:9") is .Tcp { at: "localhost:9", host: _, path: "/" }
+    assert target_of("http+unix:///s/web.sock/health") is .Unix { socket: "/s/web.sock", host: "localhost", path: "/health" }
+    assert target_of("http+unix:///s/web.sock") is .Unix { socket: "/s/web.sock", host: _, path: "/" }
+    assert target_of("unix:/s/web.sock|me") is .Unix { socket: "/s/web.sock", host: "me", path: "/" }
+    assert target_of("https://x.y:443/z") is .Tls { at: "x.y:443" }
+}
+
+test "the first line of an answer" {
+    assert status_in("HTTP/1.1 204 No Content") == .Some(204) && status_in("SSH-2.0") is .None && status_in("HTTP/1.1") is .None
+    assert is_wanted(404, 0) && !is_wanted(500, 0) && is_wanted(503, 503) && !is_wanted(200, 204)
+}

@@ -1,0 +1,39 @@
+namespace ssh
+
+test "names of hosts" {
+    assert host_id("box", 22) == "box:22" && host_id("[::1]", 2222) == "[::1]:2222" && host_id("FE80:0::1%eth0", 22) == "[fe80::1%eth0]:22"
+    assert old_id("::1", 22) == .Some("::1:22") && old_id("box", 22) is .None
+    let (a, _) = ids_of("box")?
+    let (b, old) = ids_of("[::1]:2222")?
+    let (c, _) = ids_of("::1")?
+    assert a == "box:22" && b == "[::1]:2222" && old == .Some("::1:2222") && c == "[::1]:22"
+    for bad in ["", ":22", "box:x", "box:99999", "[::1", "[::1]22", "a:b:c"] { assert (try ids_of(bad)) is .Err(_) }
+}
+
+test "the script for the other side" {
+    assert remote_script("/a b", [("A", "it's")], ["echo", "x y"], false)? == "cd '/a b' && exec env A='it'\\''s' 'echo' 'x y'"
+    assert remote_script("", [], ["ls"], true)? == "echo HERO_PROC_PID=$$$$; env 'ls'; exit $$?"
+    assert (try remote_script("", [("A-B", "")], [], false)) is .Err(_)
+    assert stop_script(7, "SIGINT", 2).starts_with("g=7; kill -INT -$$g ") && stop_script(7, "x; rm", 2).contains("kill -TERM ")
+    assert authorize_script("ssh-ed25519 AAAA me@box")?.contains("grep -qF -- 'ssh-ed25519 AAAA' ")
+}
+
+test "keys" {
+    let p = public_in("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl github comment") ?? Public { kind: "", body: "", comment: "" }
+    assert p.fingerprint() == "SHA256:+DiY3wvvV6TuJJhbpZisF/zLDA0zPMSvHdkr4UvCOqU" && p.comment == "github comment"
+    let k = known_in(known_file("ssh-rsa BBBB")) ?? p
+    assert k.kind == "ssh-rsa" && k.body == "BBBB" && known_file("") == ""
+    assert is_key_name("a.b-c_1") && !is_key_name("") && !is_key_name("a/b") && !is_key_name("a b")
+}
+
+test "what ssh says" {
+    assert trouble_in("@@@\nIt is also possible that a host key has just been changed.\nThe fingerprint for the ED25519 key sent by the remote host is\nSHA256:abc.\nHost key verification failed.\n") is .OtherKey { shown: "SHA256:abc" }
+    assert trouble_in("root@box: Permission denied (publickey).") is .Refused
+    assert trouble_in("ssh: connect to host box port 22: Connection refused\r\n") is .Unreachable { why: "Connection refused" }
+    assert trouble_in("ssh: Could not resolve hostname nobox: Name or service not known") is .Unreachable { why: "Could not resolve hostname nobox: Name or service not known" }
+}
+
+test "copies" {
+    assert copy_line("put", ["/a b/*.txt", "-x"])? == "put /a\\ b/\\*.txt ./-x\n" && copy_line("get -r", ["é", "y"])? == "get -r é y\n"
+    assert (try copy_line("put", ["a\nrm b"])) is .Err(_) && begins("sftp> put a b") && !begins("Connected")
+}

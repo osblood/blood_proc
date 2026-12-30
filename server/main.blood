@@ -1,0 +1,297 @@
+/// The wiring of the service: which layer does which domain, where the rows are, and the
+/// commands that are its own. The standard commands are in the library `command_line`.
+namespace proc
+
+pub const NAME: str = "blood_proc"
+pub const VERSION: str = "0.1.0"
+/// Whose schemas these are.
+pub const CONTRACT: str = "hero_proc"
+priv const ABOUT: str = "Keeps services running, runs jobs and holds their logs: hero_proc, written in Blood"
+
+
+/// A program file with the name of the Rust service takes its place: its name, its rows, its logs. Else this is a service of its own beside it.
+priv fn stands_in() -> bool needs { std.sys.Fs } { proc.system.own_program().ends_with("/$CONTRACT") }
+priv fn name_here() -> str needs { std.sys.Fs } { if stands_in() { CONTRACT.clone() } else { NAME.clone() } }
+
+/// `COMMIT` is in `stamp.blood`, which `make` writes.
+priv fn about(name: str, own: str, carried: rpcbin.Carried) -> command_line.About { command_line.About { name: name.clone(), version: VERSION, line: ABOUT, commit: COMMIT, own: own.clone(), carried: carried.clone() } }
+
+/// Calls that wait for a process, or for minutes: a transaction would hold up every other write so long. Each of them
+/// writes its rows by itself.
+priv const LONG: Vec<str> = ["job_stop", "job_stop_matching", "jobs_stop", "job_restart", "job_wait", "run_stop", "run_kill", "run_job_stop", "run_job_kill", "job_delete", "run_delete", "service_delete", "service_set", "job_delete_matching", "jobs_delete", "job_clean", "run_start", "run_clean", "run_retry_failed", "schedule_clean", "service_quick_submit", "service_start", "service_stop", "service_stop_one", "service_restart", "service_restart_handover", "service_kill", "service_wait", "service_start_all", "service_stop_all", "service_restart_failed", "services_start_all", "services_stop_all", "services_restart_failed"]
+
+priv fn in_transaction(m: rpcbin.Method) -> bool {
+    if m.reads || m.full.contains("/system/") || m.full.contains("/pty/") || m.full.contains("/terminal/") || m.full.contains("/ssh/") { return false }
+    for name in LONG { if m.full.ends_with("/jobs/$name") { return false } }
+    true
+}
+
+/// Who can call may run any program here. So only this Hero itself and its admins may; anybody may ask whether we are there.
+priv fn check_caller(m: rpcbin.Method, who: rpcbin.SessionInfo) needs { std.sys.Stdio } fails { rpcbin.Fault } {
+    if who.box || who.admin || m.full.ends_with("/system/ping") { return }
+    std.sys.Stdio.eprintln("refused ${m.full} for a caller that is not this Hero and not one of its admins")
+    fail rpcbin.Fault { status: 4, code: -32001, text: "$CONTRACT refused ${m.full}: only this box itself and the administrators of this box may call $CONTRACT. An administrator is a router key with an admin grant in this box's hero_router (remoting `access_grant_set`)" }
+}
+
+/// What runs for each call. A call that writes is one transaction: all of it, or nothing. After it the keeper looks:
+/// there can be a job to start.
+priv layer App(methods: Vec<rpcbin.Method>): rpcbin.Handler needs { sql.Db, store.Place, proc.jobs.Keeper, proc.jobs.Healths, proc.jobs.Places, proc.jobs.Audience, proc.jobs.Ttys, proc.jobs.Router, rpcbin.Live, process.Volumes, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Stdio, std.sys.ProcSys, std.tasks.Tasks, std.sys.Random, std.os.Libc } {
+    fn run(index: u64, who: rpcbin.SessionInfo, params: Vec<u8>) -> Vec<u8> fails { rpcbin.Fault, rpcbin.Malformed } {
+        check_caller(methods[index], who)?
+        if methods[index].reads { return answer(index, who, params)? }
+        defer proc.jobs.Keeper.wake()
+        if !in_transaction(methods[index]) { return answer(index, who, params)? }
+        try { sql.tx_write() { tx => provide { sql.InTx(tx.id()) } { answer(index, who, params)? } }? } catch {
+            rpcbin.Fault { status, code, text, data } => fail rpcbin.Fault { status, code, text, data },
+            rpcbin.Malformed { what } => fail rpcbin.Malformed { what },
+            e => fail store.broken(e),
+        }
+    }
+    /// Without a session it is this Hero itself: a supervisor answers before there can be a router that gives one. Only who may
+    /// open our socket comes here, and that one could get a session of the Hero at the router too.
+    fn own_session(session: Vec<u8>) -> Option<rpcbin.SessionInfo> fails { rpcbin.Fault } {
+        if session == rpcbin.no_session() { .Some(rpcbin.SessionInfo { rpc_session: rpcbin.Bin { bytes: session.clone() }, box: true, ends_at: rpcbin.Time { secs: 0 } }) } else { .None }
+    }
+    fn follow(index: u64, who: rpcbin.SessionInfo, query: rpcbin.Query) -> rpcbin.Follow fails { rpcbin.Fault, rpcbin.Malformed } { check_caller(methods[index], who)?; follow_it(index, who, query)? }
+}
+
+/// Every domain with the layer that does its work: `Rows.Stored` is made by `oschema`, `Api.Live` is ours.
+/// `std.sys.Fs` and `std.sys.Stdio` are for `export`, `seed`, `apply` and `plan`: they read and write a folder.
+priv fn answer(index: u64, who: rpcbin.SessionInfo, params: Vec<u8>) -> Vec<u8> needs { sql.Db, store.Place, proc.jobs.Keeper, proc.jobs.Healths, proc.jobs.Places, proc.jobs.Audience, proc.jobs.Ttys, proc.jobs.Router, rpcbin.Live, process.Volumes, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Stdio, std.sys.ProcSys, std.tasks.Tasks, std.sys.Random, std.os.Libc } fails { rpcbin.Fault, rpcbin.Malformed } {
+    provide { rpcbin.Caller.Is(who) } {
+        provide {
+            proc.jobs.JobsRows.Own,
+            proc.jobs.JobsApi.Live,
+            proc.logs.LogsApi.Live,
+            proc.pty.PtyApi.Live,
+            proc.ssh.SshApi.Live,
+            proc.system.SystemApi.Live,
+            proc.terminal.TerminalApi.Live,
+        } { rpc_dispatch(index, who, params)? }
+    }
+}
+
+/// The same for a live stream.
+priv fn follow_it(index: u64, who: rpcbin.SessionInfo, query: rpcbin.Query) -> rpcbin.Follow needs { sql.Db, store.Place, proc.jobs.Keeper, proc.jobs.Healths, proc.jobs.Places, proc.jobs.Audience, proc.jobs.Ttys, proc.jobs.Router, rpcbin.Live, process.Volumes, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Stdio, std.sys.ProcSys, std.tasks.Tasks, std.sys.Random, std.os.Libc } fails { rpcbin.Fault, rpcbin.Malformed } {
+    provide { rpcbin.Caller.Is(who) } {
+        provide {
+            proc.jobs.JobsRows.Own,
+            proc.jobs.JobsApi.Live,
+            proc.logs.LogsApi.Live,
+            proc.pty.PtyApi.Live,
+            proc.ssh.SshApi.Live,
+            proc.system.SystemApi.Live,
+            proc.terminal.TerminalApi.Live,
+        } { rpc_follow(index, who, query)? }
+    }
+}
+
+/// The calls, and beside them the keeper and the starts that take time.
+priv fn listen(server: rpcbin.Server, watch: std.sys.SignalWatcher, begin: proc.jobs.Begins) -> Left
+    needs { process.Volumes, std.sys.Process, sql.Db, store.Place, proc.jobs.Places, proc.jobs.Router, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Stdio, std.sys.Signals, std.sys.ProcSys, std.os.Libc, std.tasks.Tasks, std.sys.Random }
+    fails { process.Error }
+{
+    let bus = rpcbin.Bus.new()
+    defer rpcbin.Bus.close(move bus)
+    let tools = proc.jobs.Tools.new()?
+    defer proc.jobs.Tools.close(move tools)
+    listen_with(server, bus, watch, tools.shared, tools.book, tools.hall, tools.apart, tools.ready, tools.copies, tools.bell, begin)
+}
+
+priv fn listen_with(server: rpcbin.Server, bus: rpcbin.Bus, watch: std.sys.SignalWatcher, shared: std.sync.Mutex<proc.jobs.Shared>, book: std.sync.Mutex<proc.jobs.HealthBook>, hall: std.sync.Mutex<proc.jobs.Hall>, apart: std.sync.Channel<proc.jobs.Errand>, ready: std.sync.Channel<proc.jobs.Begun>, copies: std.sync.Channel<str>, bell: process.Bell, begin: proc.jobs.Begins) -> Left
+    needs { process.Volumes, std.sys.Process, sql.Db, store.Place, proc.jobs.Places, proc.jobs.Router, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Stdio, std.sys.Signals, std.sys.ProcSys, std.os.Libc, std.tasks.Tasks, std.sys.Random }
+{
+    provide { rpcbin.Live.On(bus.state, bus.due), proc.jobs.Audience.Of(bus.state), proc.jobs.Keeper.On(shared, apart, ready, copies, bell), proc.jobs.Healths.On(book), proc.jobs.Ttys.On(hall) } { with_keeper(server, bus, watch, apart, copies, bell, begin) }
+}
+
+/// How the server ended. `handed`: the processes that run on.
+priv struct Left { priv code: u8, priv how: proc.jobs.Leave = .Stop, priv handed: str = "" }
+
+priv fn with_keeper(server: rpcbin.Server, bus: rpcbin.Bus, watch: std.sys.SignalWatcher, apart: std.sync.Channel<proc.jobs.Errand>, copies: std.sync.Channel<str>, bell: process.Bell, begin: proc.jobs.Begins) -> Left
+    needs { process.Volumes, std.sys.Process, sql.Db, store.Place, proc.jobs.Keeper, proc.jobs.Healths, proc.jobs.Places, proc.jobs.Audience, proc.jobs.Ttys, proc.jobs.Router, rpcbin.Live, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Stdio, std.sys.Signals, std.sys.ProcSys, std.os.Libc, std.tasks.Tasks, std.sys.Random }
+{
+    let over = std.sync.Atomic.new(false)
+    scope {
+        let keeper = fork { proc.jobs.keep(bell, over, begin) catch { e => { std.sys.Stdio.eprintln("$NAME: the keeper cannot poll: ${e.kind}"); "" } } }
+        // A scope of its own: to cancel a task is to cancel all of its scope, and what follows still needs the rows.
+        let code = scope {
+            let starts = fork { proc.jobs.prepare_apart(apart) }
+            let tidy = fork { proc.jobs.keep_tidy() }
+            let sender = fork { proc.jobs.send_copies(copies, begin.copies_to) }
+            let health = fork { proc.jobs.watch_services(over) }
+            let code = serve_calls(server, bus, watch)
+            // Nothing starts any more, and then what runs is stopped or handed on.
+            proc.jobs.Keeper.drain(true)
+            std.tasks.Task.cancel(move health)
+            std.tasks.Task.cancel(move tidy)
+            std.tasks.Task.cancel(move sender)
+            std.tasks.Task.cancel(move starts)
+            code
+        }
+        let how = proc.jobs.Keeper.leaving()
+        if how != proc.jobs.Leave.Upgrade { proc.jobs.stop_everything(how == proc.jobs.Leave.Kill) }
+        over.store(true, .Release)
+        proc.jobs.Keeper.wake()
+        let handed = std.tasks.Task.join_ok(move keeper)
+        Left { code, how, handed }
+    }
+}
+
+priv fn serve_calls(server: rpcbin.Server, bus: rpcbin.Bus, watch: std.sys.SignalWatcher) -> u8
+    needs { process.Volumes, std.sys.Process, proc.jobs.Audience, proc.jobs.Ttys, rpcbin.Live, sql.Db, store.Place, proc.jobs.Keeper, proc.jobs.Healths, proc.jobs.Places, proc.jobs.Router, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Stdio, std.sys.Signals, std.sys.ProcSys, std.tasks.Tasks, std.sys.Random, std.os.Libc }
+{
+    provide { App(server.methods) } { rpcbin.serve_until_told(server, bus, watch) }
+}
+
+/// The server, with the task that brings its rows to the disk.
+priv fn run(server: rpcbin.Server, begin: proc.jobs.Begins) -> Left
+    needs { process.Volumes, std.sys.Process, sql.Db, sql.sqlite.Sqlite, store.Place, proc.jobs.Places, proc.jobs.Router, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Stdio, std.sys.Signals, std.sys.ProcSys, std.os.Libc, std.tasks.Tasks, std.sys.Random }
+    fails { std.sys.IoError }
+{
+    let watch = rpcbin.stop_signals()?
+    let left = scope {
+        let disk = fork { store.keep_on_disk() }
+        let left = listen(server, watch, begin) catch { process.Error.Failed { what, code } => { std.sys.Stdio.eprintln("$NAME: $what: error $code"); Left { code: 1 } } }
+        std.tasks.Task.cancel(move disk)
+        left
+    }
+    std.sys.Signals.close(move watch) ?? ()
+    left
+}
+
+/// The rows have private SSH keys in them, and the log beside the file (`-wal`) has the newest ones: nobody else may read them.
+/// The files get their rights before the database opens them, so that there is no moment that they can be read.
+priv fn only_ours(folder: str, file: str) needs { std.sys.Fs, std.sys.Stdio, std.os.Libc } fails { std.sys.IoError } {
+    if !std.sys.Fs.exists(folder)? {
+        std.sys.Fs.make_dir_all(std.path.parent(folder) ?? "/")?
+        std.sys.Fs.create_dir_mode(folder, 0o700)?
+    }
+    for path in [file.clone(), "$file-wal", "$file-shm"] {
+        if !std.sys.Fs.exists(path)? {
+            if path.ends_with("-shm") { continue }
+            let made = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .CreateNew, 0o600)?
+            std.sys.Fs.close(move made)?
+            continue
+        }
+        let there = std.sys.Fs.open(path, .ReadWrite)?
+        defer std.sys.Fs.close(move there) ?? ()
+        std.os.fchmod(std.os.Fd.borrow(there).raw_fd(), 0o600) catch { std.os.Errno { code } => { std.sys.Stdio.eprintln("$path: its rights cannot be set, error $code"); fail std.sys.io_of(code, path) } }
+    }
+}
+
+/// `--server`: opens the rows and serves until it is told to stop.
+priv fn serve(about: command_line.About, args: Vec<str>) -> u8
+    needs { process.Volumes, std.sys.Process, std.sys.Signals, std.sys.Env, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.Stdio, std.sys.ProcSys, std.os.Libc, std.tasks.Tasks }
+{
+    let var = std.sys.Env.var("PATH_VAR") ?? "${std.sys.Env.var("HOME") ?? ""}/hero/var"
+    let name = about.name.clone()
+    // The files of the Rust service are in the folder of the Hero itself.
+    let folder = if name == CONTRACT { var.clone() } else { "$var/$name" }
+    let file = if name == CONTRACT { "$var/$name.db" } else { "$folder/$name.sqlite" }
+    let server = rpcbin.Server { path: rpcbin.socket_of(name), router: rpcbin.router(), service: name.clone(), version: VERSION, commit: about.commit_bytes(), methods: rpc_methods(name), carried: about.carried.clone() }
+    let _ = process.room_for_files(OPEN_FILES)
+    process.share_heaps(2)
+    let handed = ""
+    let own: Vec<str> = []
+    // Nobody but us may see what the program before us gave.
+    for x in std.sys.inherited_env() { if x.starts_with("${process.HANDOVER}=") { handed = x[process.HANDOVER.len() + 1..x.len()].clone() } else { own.push(x.clone()) } }
+    let begin = proc.jobs.Begins { handed: process.handed_in(handed), tell_admins: name == CONTRACT || std.sys.Env.var("HERO_PROC_NOTICES") is .Some("on"), copies_to: if name == CONTRACT { "${std.path.parent(rpcbin.socket_of("hero_logger")) ?? ""}/ingest.sock" } else { "" } }
+    let left = Left { code: 0 }
+    try {
+        only_ours(folder, file)?
+        // <sockets>/<location>/blood_proc/rpc_bin.sock
+        let place = std.path.parent(std.path.parent(server.path) ?? "") ?? ""
+        provide { sql.sqlite.Open(file, readers: 4), store.Place.Is(CONTRACT, 0), proc.jobs.Router.At(rpcbin.router()), proc.jobs.Places.At(var, folder, file, std.path.parent(place) ?? "", std.path.file_name(place) ?? "", own) } {
+            store.make_tables()?
+            proc.jobs.open_tables()?
+            left = run(server, begin)?
+        }
+    } catch {
+        rpcbin.Fault { text, .. } => { std.sys.Stdio.eprintln("$file: $text"); return 1 },
+        std.sys.IoError { kind, .. } => { std.sys.Stdio.eprintln("$NAME: $kind"); return 1 },
+        e => { std.sys.Stdio.eprintln("$file: $e"); return 1 },
+    }
+    if left.how == proc.jobs.Leave.Again || left.how == proc.jobs.Leave.Upgrade { start_anew(own, args, left.handed) }
+    left.code
+}
+
+/// Enough for thousands of terminals and callers.
+priv const OPEN_FILES: u64 = 65536
+
+/// `--server`, and the options that a unit of the Rust hero_proc has behind it. False: there is one that we do not have.
+priv fn is_server(args: Vec<str>) -> bool {
+    if args.len() == 0 || args[0] != "--server" { return false }
+    let i: u64 = 1
+    while i < args.len() {
+        // Rust did nothing with it either: all is always written.
+        if args[i].starts_with("--log-level=") { i += 1 } else if args[i] == "--log-level" && i + 1 < args.len() { i += 2 } else { return false }
+    }
+    true
+}
+
+/// The options that only a supervisor has. Nothing when it is not one of these.
+priv fn special(name: str, args: Vec<str>) -> Option<u8> needs { std.sys.Process, std.sys.Env, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+    if args.len() != 1 { return .None }
+    let at = args[0].find("=") ?? args[0].len()
+    let word = args[0][0..at].clone()
+    let value = if at < args[0].len() { args[0][at + 1..args[0].len()].clone() } else { "" }
+    if word == "--upgrade" { return .Some(try { command_line.say(proc.upgrade.run(if value == "" { name.clone() } else { value.clone() }, value != "")?); 0 } catch { proc.upgrade.Error.Failed { text } => { std.sys.Stdio.eprintln(text); 1 } }) }
+    if word != "--print-systemd-unit" && word != "--install-service" { return .None }
+    let root = (std.sys.Fs.read_text("/proc/self/status") catch { _ => "" }).contains("\nUid:\t0\t")
+    let .Some(scope) = proc.unit.scope_of(value, root) else { std.sys.Stdio.eprintln("$word=$value: it is system, user or auto"); return .Some(2) }
+    let u = proc.unit.Unit { name: name.clone(), exe: proc.system.own_program(), home: std.sys.Env.var("HOME") ?? "/root", user: std.sys.Env.var("USER") ?? std.sys.Env.var("LOGNAME") ?? "root", scope }
+    if word == "--print-systemd-unit" { std.sys.Stdio.write_out(std.bytes.of_str(u.text()).view_of()) ?? (); return .Some(0) }
+    if (try rpcbin.info(rpcbin.socket_of(name))) is .Ok(_) { std.sys.Stdio.eprintln("$name runs already: stop it first"); return .Some(1) }
+    try { proc.unit.install(u, root)? } catch { proc.unit.Error.Failed { text } => { std.sys.Stdio.eprintln(text); return .Some(1) } }
+    for _ in 0..300 {
+        if (try rpcbin.info(rpcbin.socket_of(name))) is .Ok(i) && i.ready { command_line.say("$name runs, in systemd"); return .Some(0) }
+        std.sys.Clock.sleep(std.time.millis(100))
+    }
+    std.sys.Stdio.eprintln("$name is started and does not answer after 30 seconds: journalctl ${if scope is .User { "--user " } else { "" }}-u $name -n 50")
+    .Some(1)
+}
+
+priv const SPECIAL: str = "
+  --upgrade            the server that runs becomes this program; all that it keeps runs on
+  --upgrade=NAME       the server NAME becomes the program that is installed in its place
+  --print-systemd-unit[=system|user]
+                       show the unit for systemd
+  --install-service[=system|user]
+                       write that unit, enable it and start it
+"
+
+/// The program that is installed now takes our place, under our pid. It comes back only when that failed.
+priv fn start_anew(own: Vec<str>, args: Vec<str>, handed: str) needs { std.sys.Fs, std.sys.Stdio, std.sys.ProcSys } {
+    let path = proc.system.own_program()
+    try {
+        let env = std.sys.EnvMap.empty()
+        for x in own { let i = x.find("=") catch { _ => continue }; env = std.sys.EnvMap.set(move env, x[0..i], x[i + 1..x.len()])? }
+        if handed != "" { env = std.sys.EnvMap.set(move env, process.HANDOVER, handed)? }
+        let argv: Vec<str> = [path.clone()]
+        for a in args { argv.push(a.clone()) }
+        std.sys.exec_replace(path, argv, env)?
+    } catch {
+        std.os.Errno { code } => std.sys.Stdio.eprintln("$path does not start: error $code"),
+        std.Malformed { .. } => std.sys.Stdio.eprintln("$path does not start: its environment is not right"),
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.sys.ProcSys, std.sys.FsSys, std.os.Libc, process.Volumes, std.tasks.PoolTasks } {
+        // `ssh` asks a program for a password, and we said that this is us.
+        if std.sys.Env.var(proc.ssh.SAYS) is .Some(word) { std.sys.Stdio.write_out(std.bytes.of_str("$word\n").view_of()) ?? (); return 0 }
+        let args = std.os.args()
+        if args == [proc.trip.COMMAND] { return provide { std.sys.Signals.Live } { proc.trip.travel() } }
+        if proc.cli.is_ours(args) {
+            let about = about(name_here(), "", rpcbin.Carried {})
+            return proc.cli.run(about.name, command_line.program_name(about), args)
+        }
+        // All of services/NAME is in this program: see gen/carried.blood.
+        let about = about(name_here(), "${proc.cli.groups_help()}$SPECIAL", provide { Inside } { carried() })
+        if special(about.name, args) is .Some(code) { return code }
+        // First the standard commands: none of them opens the rows or makes a file.
+        if command_line.standard(about, args) is .Some(code) { return code }
+        if !is_server(args) { return command_line.wrong_command(about.name) }
+        provide { std.sys.Signals.Live } { serve(about, args) }
+    }
+}

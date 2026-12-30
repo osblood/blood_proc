@@ -1,0 +1,83 @@
+# The pieces of the Runs and Schedules screens: a run's jobs by phase, a
+# call made once per job of a list, and the fields of one job (an ExecSpec),
+# shared by New run and the schedule editor.
+
+import "widgets/proc"
+
+use hero_proc.jobs
+use hero_proc.ssh
+use hero_proc.logs
+use hero_router.remoting
+
+# A run's jobs by outcome, as a bar and in words: "2 ok · 1 failed"
+# (PROC-RUN-R01). `phases` is each job's phase.
+component RunJobsBar(phases: [string], compact: bool = true)
+    let ok = phases.filter(p, p == "succeeded").size()
+    let bad = phases.filter(p, p == "failed").size()
+    let busy = phases.filter(p, p in ["running", "starting", "stopping", "retrying"]).size()
+    let wait = phases.filter(p, p in ["pending", "waiting_deps", "blocked"]).size()
+    let off = phases.size() - ok - bad - busy - wait
+    StackedBar [{label="ok", n=ok, tone="success"}, {label="failed", n=bad, tone="danger"}, {label="running", n=busy, tone="info"}, {label="waiting", n=wait, tone="warning"}, {label="cancelled", n=off, tone="neutral"}] compact=compact empty="no jobs"
+
+# Follows one running job's output as it is written (log_stream_job, by
+# subscription: UI-R05) and hands each line to the view: `line` per line,
+# `done` when the job ended, so the view reads the stored log again. It
+# draws nothing; draw one per running job.
+component RunFollow(sid: string)
+    event line(job: string, text: string, stderr: bool)
+    event done(job: string)
+    stream out: {line: string, stream: string} = hero_proc.logs.log_stream_job(job_sid=sid)
+        when sid != ""
+        keep 10
+        on log.line: emit line(job=sid, text=data.line, stderr=data.stream == "stderr")
+        on log.done: emit done(job=sid)
+    El tag="span"
+
+# When a schedule fires, in words (PROC-SCH-R01, UI-R13): its cron line said
+# as a sentence, or "every 15 min" for an interval; never milliseconds.
+component SchedWhen(cron: string, interval_ms: int = 0)
+    let s = interval_ms / 1000
+    let words = s <= 0 ? "never fires" : s % 86400 == 0 ? "every " + string(s / 86400) + (s == 86400 ? " day" : " days") : s % 3600 == 0 ? "every " + string(s / 3600) + " h" : s % 60 == 0 ? "every " + string(s / 60) + " min" : "every " + string(s) + " s"
+    El tag="span"
+        if cron != ""
+            CronText cron
+        else
+            Text words
+
+# The last fire of a schedule: when, and how its job went, linked to it.
+component SchedLast(name: string, at: int = 0)
+    query last = hero_proc.jobs.job_query(filter={name=name, tags=["scheduled"], include_archived=true, archived_only=false, offset=0, limit=1})
+        remote
+        when name != ""
+        refresh every 30s
+    let j = last.?value.orValue([])
+    Row gap=2 align=center
+        for x in j key x.?sid.orValue("0000") max 1
+            Time x.?started_at.orValue(at)
+            El tag="button" class="ni" label=("Open the last job of " + name) style="padding:0;background:none"
+                on click: go job(sid=x.?sid.orValue("0000"))
+                PhasePill string(x.status)
+        empty
+            Time at never="never"
+
+# The next fire of a schedule, as hero_proc's scheduler computes it
+# (schedule_next: cron or interval from the last fired job, within its start
+# and end). A disabled schedule has none (PROC-SCH-R32); an enabled one the
+# server gives no time for has ended.
+component SchedNext(sid: string, enabled: bool = true)
+    query next = hero_proc.jobs.schedule_next(req={sid=sid, count=1})
+        remote
+        when sid != "" && enabled
+        refresh every 15s
+    let t = next.?value.orValue([])
+    El tag="span"
+        if !enabled
+            Text "— disabled" tone=mut
+        elif next.?error.hasValue()
+            Text "unknown" tone=mut
+        elif !next.?value.hasValue()
+            Text "…" tone=mut
+        elif size(t) == 0
+            Text "— ended" tone=mut
+        else
+            Time t.first().orValue(0)

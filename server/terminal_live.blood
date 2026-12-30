@@ -1,0 +1,37 @@
+/// What the domain `terminal` does: shells with a name, that live on when nobody looks.
+namespace proc.terminal
+
+pub layer TerminalApi.Live: TerminalApi
+    needs { sql.Db, proc.jobs.Ttys, proc.jobs.Keeper, proc.jobs.Audience, proc.jobs.Places, rpcbin.Live, rpcbin.Caller, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Process, std.sys.ProcSys, std.tasks.Tasks }
+{
+    fn terminal_list(prefix: std.Option<str>) -> std.Vec<TerminalSession> fails { rpcbin.Fault } { list(prefix ?? "")? }
+    fn terminal_tree(prefix: std.Option<str>) -> std.Vec<TerminalNode> fails { rpcbin.Fault } { tree(prefix ?? "")? }
+    fn terminal_get(name: str) -> TerminalSession fails { rpcbin.Fault } { shown(find(name)?, process.look())? }
+    fn terminal_create(req: TerminalCreateArgs) -> TerminalSession fails { rpcbin.Fault } {
+        create(Wanted { name: req.name.clone(), command: (req.command ?? "").clone(), dir: (req.cwd ?? "").clone(), shell: (req.shell ?? "").clone(), cols: req.cols ?? 0, rows: req.rows ?? 0, run: (req.run ?? "").clone() })?
+    }
+    fn terminal_split(req: TerminalSplitArgs) -> TerminalSession fails { rpcbin.Fault } { split(req)? }
+    fn terminal_duplicate(req: TerminalDuplicateArgs) -> TerminalSession fails { rpcbin.Fault } { duplicate(req)? }
+    fn terminal_rename(req: TerminalRenameArgs) -> std.Vec<str> fails { rpcbin.Fault } { rename(req.r#from, req.to)? }
+    fn terminal_kill(req: TerminalKillArgs) -> std.Vec<str> fails { rpcbin.Fault } { kill(req.name, req.recursive ?? false)? }
+    fn terminal_signal(req: TerminalSignalArgs) -> bool fails { rpcbin.Fault } { signal(req)?; true }
+    fn terminal_write(req: TerminalWriteArgs) -> u32 fails { rpcbin.Fault } {
+        let bytes = std.bytes.of_str(req.text ?? "")
+        let raw = (req.data_b64 ?? "").trim()
+        for b in std.enc.base64_decode_vec(std.bytes.of_str(raw), .Standard) catch { _ => fail store.refused("data_b64: this is not base64") } { bytes.push(b) }
+        if req.enter ?? false { bytes.push('\r') }
+        write(req.name, bytes)?
+    }
+    fn terminal_send_keys(req: TerminalKeysArgs) -> u32 fails { rpcbin.Fault } {
+        let bytes: Vec<u8> = []
+        for k in req.keys { for b in tty.key(k) { bytes.push(b) } }
+        write(req.name, bytes)?
+    }
+    fn terminal_resize(req: TerminalResizeArgs) -> bool fails { rpcbin.Fault } { resize(req)?; true }
+    fn terminal_screen(req: TerminalScreenArgs) -> TerminalScreen fails { rpcbin.Fault } { screen(req.name, req.ansi ?? false)? }
+    fn terminal_scrollback(req: TerminalScrollbackArgs) -> TerminalLog fails { rpcbin.Fault } { scrollback(req)? }
+    fn terminal_wait(req: TerminalWaitArgs) -> TerminalWaitResult fails { rpcbin.Fault } { wait(req)? }
+    fn terminal_stats(name: str) -> TerminalStats fails { rpcbin.Fault } { stats(name)? }
+    fn terminal_dev_catalog() -> TerminalDevCatalog fails { rpcbin.Fault } { catalog()? }
+    fn terminal_tail(name: str) -> rpcbin.Follow fails { rpcbin.Fault } { rpcbin.Follow { topic: proc.jobs.terminal_topic(running(name)?.id) } }
+}

@@ -1,0 +1,213 @@
+/// `service ...`: what is kept running.
+namespace proc.cli
+
+/// One row of the list. The order of the fields is that of the JSON.
+@derive(std.Json, Copy)
+priv struct Counts { priv conflicts: u64, priv r#requires: u64, priv wants: u64 }
+
+@derive(std.Json)
+priv struct Row {
+    priv build: str,
+    priv class: str,
+    priv conflicts: Vec<str>,
+    priv cpu_percent: f32,
+    priv dependencies: Counts,
+    priv error: str,
+    priv memory_bytes: u64,
+    priv name: str,
+    priv pid: u32,
+    priv processes: Vec<str>,
+    priv r#requires: Vec<str>,
+    priv restarts: u32,
+    priv state: str,
+    priv wants: Vec<str>,
+}
+
+@derive(std.Json)
+priv struct State { priv error: str, priv exit_code: i32, priv name: str, priv restarts: u32, priv state: str }
+
+fn service_command(g: words.Got, name: str, tool: str) needs { proc.jobs.JobsApi, proc.jobs.JobsRows, Term, Reach, std.sys.Stdio, std.sys.Clock, std.sys.Net, std.tasks.Tasks } fails { Trouble } {
+    match last_word(g) {
+        "list" => list(g.has("with-deps"), g.one("sort"))?,
+        "status" => status(name)?,
+        "start" => start(name, g.has("tree"), tool)?,
+        "stop" => { let _ = proc.jobs.JobsApi.service_stop(name) catch { f => fail because("", f) }; Term.say("Stopped: $name") },
+        "restart" => restart(name, g.has("handover"))?,
+        "kill" => { let _ = proc.jobs.JobsApi.service_kill(name) catch { f => fail because("", f) }; Term.say("Killed: $name") },
+        "add" => add_service(g)?,
+        "add-job" => add_process(g.one("SERVICE"), g.one("NAME"), g, tool)?,
+        "ps" => processes(name, if g.number("generation") is .Some(n) { .Some(n.to_u32()) } else { .None })?,
+        "remove" => { let _ = proc.jobs.JobsRows.service_delete(name) catch { f => fail because("", f) }; Term.say("Removed: $name") },
+        "logs" => logs_of_service(name, g.number("lines") ?? 100, g.has("follow"), tool)?,
+        "why" => why(name)?,
+        "tree" => { let t = proc.jobs.JobsApi.service_tree() catch { f => fail because("", f) }; if t != "" { Term.say(t) } },
+        _ => reset_failed(g.has("force"))?,
+    }
+}
+
+fn service_names() -> Vec<str> needs { proc.jobs.JobsRows } { proc.jobs.JobsRows.service_list() catch { _ => [] } }
+
+/// The commit that the program was built from, or why nobody knows it.
+priv fn build_of(s: proc.jobs.ServiceStatusFull) -> str {
+    let sha = s.build_sha.clone() ?? ""
+    if sha != "" { sha } else if s.build_state is .Some(b) { store.word(b) } else { "-" }
+}
+
+priv fn rows() -> Vec<Row> needs { proc.jobs.JobsApi, proc.jobs.JobsRows } fails { Trouble } {
+    let all = proc.jobs.JobsRows.service_list_full() catch { f => fail because("Failed to fetch service list", f) }
+    let states: Map<str, proc.jobs.ServiceStatusFull> = Map.new()
+    if !all.is_empty() { for s in proc.jobs.JobsApi.service_status_all() catch { _ => [] } { states.insert(s.name.clone(), s.clone()) } }
+    let out: Vec<Row> = []
+    for s in all {
+        let full = states.lookup(s.name.clone())
+        let used = proc.jobs.JobsApi.service_stats(s.name) catch { _ => proc.jobs.ResourceStats {} }
+        let (wants, conflicts) = (s.wants.clone() ?? [], s.conflicts.clone() ?? [])
+        out.push(Row {
+            name: s.name.clone(), class: store.word(s.class), pid: used.pid, memory_bytes: used.memory_bytes, cpu_percent: used.cpu_percent,
+            state: if full is .Some(f) { store.word(f.state) } else { "unknown" },
+            build: if full is .Some(f) { build_of(f) } else { "-" },
+            error: if full is .Some(f) { f.error.clone() } else { "" },
+            restarts: if full is .Some(f) { f.restarts } else { 0 },
+            processes: [p.name.clone() for p in s.processes],
+            dependencies: Counts { r#requires: s.dependency_names.len(), wants: wants.len(), conflicts: conflicts.len() },
+            r#requires: s.dependency_names.clone(), wants, conflicts,
+        })
+    }
+    out
+}
+
+priv fn list(with_deps: bool, sort: str) needs { proc.jobs.JobsApi, proc.jobs.JobsRows, Term } fails { Trouble } {
+    let all = rows()?
+    all.sort_by_key(|r| r.name.clone())
+    match sort {
+        "state" => all.sort_by_key(|r| r.state.clone()),
+        "memory" => all.sort_by_key(|r| 0 - r.memory_bytes.to_i64()),
+        "cpu" => all.sort_by_key(|r| 0 - (r.cpu_percent.to_f64() * 1000.0).to_i64()),
+        _ => {},
+    }
+    if Term.json() { say_json(all); return }
+    if all.is_empty() { Term.say("No services configured"); return }
+    let (name, state, procs, class, build) = (widest(5, [r.name.clone() for r in all]), widest(5, [r.state.clone() for r in all]), widest(9, [process_text(r.processes) for r in all]), widest(5, [r.class.clone() for r in all]), widest(5, [r.build.clone() for r in all]))
+    Term.say("  ${cells([("Name", name), ("State", state), ("PID", 6), ("Memory", 8), ("CPU", 6), ("Processes", procs), ("Deps", 8), ("Class", class), ("Build", build)])}")
+    Term.say(rule(std.num.min(name + state + procs + class + build + 47, 200)))
+    for r in all {
+        Term.say("${state_sign(r.state)} ${cells([(r.name.clone(), name), (r.state.clone(), state), ("${r.pid}", 6), (bytes_text(r.memory_bytes), 8), (percent_text(r.cpu_percent.to_f64()), 6), (process_text(r.processes), procs), (deps_text(r.dependencies), 8), (r.class.clone(), class), (r.build.clone(), build)])}")
+        if !with_deps { continue }
+        for (label, names) in [("Requires", r.r#requires.clone()), ("Wants", r.wants.clone()), ("Conflicts", r.conflicts.clone())] { if !names.is_empty() { Term.say("    $label: ${std.text.join(names, ", ")}") } }
+    }
+}
+
+priv fn widest(least: u64, all: Vec<str>) -> u64 { let n = least; for x in all { n = std.num.max(n, width_of(x)) }; n }
+
+/// The first two, and how many more.
+fn process_text(names: Vec<str>) -> str {
+    if names.is_empty() { return "—" }
+    let shown = std.text.join([names[i].clone() for i in 0..std.num.min(names.len(), 2)], ", ")
+    if names.len() > 2 { "$shown, +${names.len() - 2} more" } else { shown }
+}
+
+/// `2R 1W 1C`: how many it requires, wants, and conflicts with.
+priv fn deps_text(c: Counts) -> str {
+    let out = [x.clone() for x in [if c.r#requires > 0 { "${c.r#requires}R" } else { "" }, if c.wants > 0 { "${c.wants}W" } else { "" }, if c.conflicts > 0 { "${c.conflicts}C" } else { "" }] if x != ""]
+    if out.is_empty() { "—" } else { std.text.join(out, " ") }
+}
+
+priv fn status(name: str) needs { proc.jobs.JobsApi, Term } fails { Trouble } {
+    let s = proc.jobs.JobsApi.service_status(name) catch { f => fail because("", f) }
+    let state = store.word(s.state)
+    if Term.json() { say_json(State { error: s.error.clone(), exit_code: s.exit_code, name: s.name.clone(), restarts: s.restarts, state }); return }
+    Term.say("Service: ${s.name}")
+    Term.say("State:   ${state_sign(state)} $state")
+    if s.restarts > 0 { Term.say("Restarts: ${s.restarts}") }
+    if s.error != "" { Term.say("Error:   ${s.error}") }
+}
+
+/// When it cannot be asked, nothing holds it back.
+priv fn blocked(name: str) -> proc.jobs.ServiceWhyBlocked needs { proc.jobs.JobsApi } { proc.jobs.JobsApi.service_why_blocked(name) catch { _ => proc.jobs.ServiceWhyBlocked {} } }
+
+priv fn start(name: str, tree: bool, tool: str) needs { proc.jobs.JobsApi, Term, std.sys.Clock } fails { Trouble } {
+    if tree {
+        for d in blocked(name).waiting_on { Term.say("Starting dependency: $d"); let _ = try start_one(d) }
+    }
+    if !blocked(name).blocked { start_one(name)?; return }
+    // It will not run before what it waits for, so there is nothing to wait for here.
+    let _ = proc.jobs.JobsApi.service_start(name) catch { f => fail because("", f) }
+    Term.say("Started: $name")
+    Term.say("\nService is blocked")
+    Term.say("\nTip: use '$tool service start $name --tree' to start dependencies too")
+}
+
+priv const START_MS: i64 = 30000
+
+/// Starts it and waits until it runs, half a minute at most.
+fn start_one(name: str) needs { proc.jobs.JobsApi, std.sys.Clock } fails { Trouble } {
+    let _ = proc.jobs.JobsApi.service_start(name) catch { f => fail because("service_start failed for $name", f) }
+    let until = proc.jobs.now_ms() + START_MS
+    while proc.jobs.now_ms() < until {
+        let wait = std.num.min(until - proc.jobs.now_ms(), 10000)
+        let s = proc.jobs.JobsApi.service_wait(proc.jobs.ServiceWaitArgs { sid: name.clone(), timeout_ms: std.num.max(wait, 1).to_u32() }) catch { f => fail because("service_wait failed", f) }
+        match store.word(s.state) {
+            "running" => return,
+            "succeeded" => return,
+            "failed" => fail bad("$name: startup failed — state 'failed'"),
+            "unsupervised" => fail bad("$name: not started — ${s.error}"),
+            _ => {},
+        }
+    }
+    fail bad("$name: startup timeout (${START_MS / 1000}s)")
+}
+
+priv fn restart(name: str, handover: bool) needs { proc.jobs.JobsApi, Term } fails { Trouble } {
+    if handover {
+        let _ = proc.jobs.JobsApi.service_restart_handover(name) catch { f => fail because("", f) }
+        Term.say("Restarted (handover): $name")
+        Term.say("If the service is not opted in (handover = true), the server fell back to a plain restart — see its logs.")
+        return
+    }
+    let _ = proc.jobs.JobsApi.service_restart(name) catch { f => fail because("", f) }
+    Term.say("Restarted: $name")
+}
+
+priv fn processes(name: str, generation: Option<u32>) needs { proc.jobs.JobsApi, Term } fails { Trouble } {
+    let all = proc.jobs.JobsApi.service_process_list(proc.jobs.ServiceProcessListArgs { sid: name.clone(), generation }) catch { f => fail because("Failed to list processes of $name", f) }
+    if Term.json() { say_json(all); return }
+    if all.is_empty() { Term.say("Service $name has not been started"); return }
+    Term.say("Service $name, generation ${if all[0].job.generation is .Some(g) { "$g" } else { "?" }}")
+    Term.say("${cells([("SID", 24), ("PROCESS", 30), ("PHASE", 12), ("PID", 8), ("ATTEMPT", 8)])} ${pad_left("MEMORY", 10)}")
+    Term.say(rule(97))
+    for x in all {
+        Term.say("${cells([(x.job.sid.clone() ?? "—", 24), (x.job.name.clone(), 30), (store.word(x.job.status), 12), (number_or_dash(x.job.pid), 8), ("${x.job.attempt}", 8)])} ${pad_left("${x.stat.memory_bytes / 1048576} MB", 10)}")
+    }
+}
+
+priv fn why(name: str) needs { proc.jobs.JobsApi, Term } fails { Trouble } {
+    let w = proc.jobs.JobsApi.service_why_blocked(name) catch { f => fail because("", f) }
+    if Term.json() { say_json(w); return }
+    if !w.blocked { Term.say("$name is not blocked"); return }
+    if w.ascii != "" { Term.say(w.ascii) }
+    if !w.waiting_on.is_empty() { Term.say("\nWaiting on: ${std.text.join(w.waiting_on, ", ")}") }
+    if !w.conflicts_with.is_empty() { Term.say("Conflicts with: ${std.text.join(w.conflicts_with, ", ")}") }
+}
+
+priv fn reset_failed(force: bool) needs { proc.jobs.JobsApi, Term } fails { Trouble } {
+    if force {
+        let _ = proc.jobs.JobsApi.service_stop_all() catch { f => fail because("", f) }
+        let _ = proc.jobs.JobsApi.service_start_all() catch { f => fail because("", f) }
+        Term.say("Reset (force=true): restarted all services")
+        return
+    }
+    let ok = proc.jobs.JobsApi.service_restart_failed() catch { f => fail because("", f) }
+    Term.say("Reset (force=false): restart_failed -> $ok")
+}
+
+priv fn logs_of_service(name: str, lines: u64, follow: bool, tool: str) needs { proc.jobs.JobsApi, Term, Reach, std.sys.Stdio, std.sys.Clock, std.sys.Net, std.tasks.Tasks } fails { Trouble } {
+    if follow { follow_all(Whose.Service { name: name.clone(), lines }, tool)?; return }
+    let all = service_lines(name, lines)?
+    if all.is_empty() { Term.say("No logs for service '$name'") }
+    for l in all { Term.say(l) }
+}
+
+/// The last lines that are kept of a service, the oldest first.
+fn service_lines(name: str, lines: u64) -> Vec<str> needs { proc.jobs.JobsApi } fails { Trouble } {
+    proc.jobs.JobsApi.service_logs(proc.jobs.LogsTailInput { sid: name.clone(), lines: .Some(lines.to_i32()) }) catch { f => fail because("Failed to get service logs", f) }
+}

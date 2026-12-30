@@ -1,0 +1,30 @@
+/// Whether and when a job is tried again.
+namespace job_rules
+
+@derive(Copy)
+pub struct Retry { pub max_attempts: u32, pub delay_ms: u64, pub backoff: bool, pub max_delay_ms: Option<u64>, pub stability_period_ms: u64 }
+
+priv const STABLE_MS: u64 = 30_000
+priv const LONGEST_MS: u64 = 300_000
+
+/// The wait before `attempt`, which counts from 1: the second one is the first that waits.
+pub fn delay_before(r: Retry, attempt: u32) -> u64 {
+    let doubled: u64 = if attempt > 2 { (attempt - 2).to_u64() } else { 0 }
+    if !r.backoff || doubled == 0 { return r.delay_ms }
+    let most = r.max_delay_ms ?? LONGEST_MS
+    let wait = r.delay_ms
+    for _ in 0..std.num.min(doubled, 30) {
+        if wait >= most { return most }
+        wait *= 2
+    }
+    std.num.min(wait, most)
+}
+
+/// The attempts that count against the budget after this one ended. A process that ran well for long begins anew;
+/// one that we killed for its health never does, or it would be killed and started for ever.
+pub fn spent(attempt: u32, is_process: bool, ran_ms: u64, stability_period_ms: u64, killed_by_us: bool) -> u32 {
+    let stable = if stability_period_ms == 0 { STABLE_MS } else { stability_period_ms }
+    if is_process && !killed_by_us && ran_ms >= stable { 0 } else { attempt }
+}
+
+pub fn has_budget(retry: Option<Retry>, spent: u32) -> bool { if retry is .Some(r) { spent < r.max_attempts } else { false } }

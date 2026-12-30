@@ -1,0 +1,31 @@
+/// `completion SHELL`: writes the script where that shell looks for it.
+namespace proc.cli
+
+fn install_completion(p: words.Program, typed: str) needs { std.sys.Env, std.sys.Fs, Term } fails { Trouble } {
+    let .Some(shell) = words.shell_of(typed) else { fail bad("Unknown shell: $typed (expected bash, zsh, fish or powershell)") }
+    if !installed(typed) { fail bad("$typed is not installed on this system") }
+    let .Some(home) = std.sys.Env.var("HOME") else { fail bad("HOME is not set") }
+    let (folder, file) = match shell {
+        .Bash => ("$home/.local/share/bash-completion/completions", p.name.clone()),
+        .Zsh => ("$home/.zsh/completions", "_${p.name}"),
+        .Fish => ("$home/.config/fish/completions", "${p.name}.fish"),
+        .PowerShell => ("$home/.config/${p.name}/completions", "${p.name}.ps1"),
+    }
+    let path = "$folder/$file"
+    try {
+        std.sys.Fs.make_dir_all(folder)?
+        std.sys.Fs.write_atomic(path, std.bytes.of_str(p.completion(shell)))?
+    } catch { std.sys.IoError { kind, .. } => fail bad("failed to write $path: $kind") }
+    Term.say("Installed $typed completion script to $path")
+    if shell is .Zsh { Term.say("Add `fpath=(~/.zsh/completions $$fpath)` before `compinit` in your ~/.zshrc if it isn't already there, then restart your shell.") }
+}
+
+priv fn installed(name: str) -> bool needs { std.sys.Env, std.sys.Fs } {
+    for d in std.text.split(std.sys.Env.var("PATH") ?? "", ":") {
+        for file in [std.text.lower(name), "pwsh"] {
+            if file == "pwsh" && std.text.lower(name) != "powershell" { continue }
+            if d != "" && (std.sys.Fs.exists("$d/$file") ?? false) { return true }
+        }
+    }
+    false
+}

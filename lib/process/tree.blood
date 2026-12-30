@@ -1,0 +1,53 @@
+/// What a program and all it started use together.
+namespace process
+
+pub struct Member { pub pid: i32, pub parent: i32, pub group: i32, pub depth: u32, pub name: str, pub command: str, pub dir: str, pub ticks: u64, pub memory: u64 }
+
+/// One look at all processes of the box: cheap, for only `/proc/<pid>/stat` is read.
+pub struct Look { priv lines: Map<i32, str>, priv children: Map<i32, Vec<i32>>, pub at: u64 }
+
+pub fn look() -> Look needs { std.sys.Fs } {
+    let l = Look { lines: Map.new(), children: Map.new(), at: ticks_now() }
+    for e in std.sys.Fs.list("/proc") catch { _ => return l } {
+        let pid = (std.num.parse_u64(e.name) catch { _ => continue }).to_i32()
+        let line = std.sys.Fs.read_text("/proc/$pid/stat") catch { _ => continue }
+        let .Some(s) = stat_of(line) else { continue }
+        l.children.push_entry(s.parent, pid)
+        let _ = l.lines.insert(pid, line)
+    }
+    l
+}
+
+/// The name people know it by: of its first word, without the folder, and without the `-` of a login shell.
+fn name_in(command: Vec<str>, line: str) -> str {
+    let first = if command.is_empty() { "" } else { command[0].clone() }
+    let base = std.path.file_name(first) ?? first
+    while base.starts_with("-") { base = base[1..base.len()].clone() }
+    if base != "" { return base }
+    let from = line.find("(") catch { _ => return "" }
+    let to = line.rfind(")") catch { _ => return "" }
+    line[from + 1..to].clone()
+}
+
+/// It and all below it, each one before what it started.
+pub fn Look.tree(l: Look, root: i32) -> Vec<Member> needs { std.sys.Fs } {
+    let out: Vec<Member> = []
+    let left: Vec<(i32, u32)> = [(root, 0u32)]
+    while !left.is_empty() {
+        let (pid, depth) = left[left.len() - 1]
+        left.truncate(left.len() - 1)
+        let .Some(line) = l.lines.lookup(pid) else { continue }
+        let .Some(s) = stat_of(line) else { continue }
+        let .Some(u) = usage_of(line) else { continue }
+        let words = [w.clone() for w in (std.sys.Fs.read_text("/proc/$pid/cmdline") catch { _ => "" }).split("\0") if w != ""]
+        out.push(Member { pid, parent: s.parent, group: s.group, depth, name: name_in(words, line), command: std.text.join(words, " "), dir: std.sys.Fs.read_link("/proc/$pid/cwd") catch { _ => "" }, ticks: u.cpu_ticks, memory: u.memory })
+        let below = l.children.lookup(pid) ?? []
+        below.sort()
+        let i = below.len()
+        while i > 0 { i -= 1; left.push((below[i], depth + 1)) }
+    }
+    out
+}
+
+/// The time each process had, to compare with a later look.
+pub fn Look.ticks_of(l: Look, pid: i32) -> Option<u64> { if l.lines.lookup(pid) is .Some(line) && usage_of(line) is .Some(u) { .Some(u.cpu_ticks) } else { .None } }

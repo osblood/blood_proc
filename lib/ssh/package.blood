@@ -1,0 +1,2 @@
+/// What we tell the `ssh`, `sftp` and `ssh-keygen` of this box, and what their answers mean. Nothing here runs them.
+Package { name: "ssh" }

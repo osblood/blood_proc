@@ -1,0 +1,135 @@
+/// Commands, copies and tunnels: each is a job with an ssh target, so it has a log, a time and an end like any other.
+namespace proc.ssh
+
+const RUN: str = "ssh_run"
+const TUNNEL: str = "ssh_tunnel"
+/// Of each stream so much goes in the answer of `ssh_run`.
+priv const TAIL: u64 = 262144
+priv const MOST_LINES: u64 = 10000
+
+fn filled(t: Option<str>) -> Option<str> { if t is .Some(x) && x.trim() != "" { .Some(x.clone()) } else { .None } }
+
+pub fn target_of(host: str, port: Option<u16>, user: Option<str>, key: Option<str>) -> proc.jobs.ExecTarget fails { rpcbin.Fault } {
+    if host.trim() == "" { fail store.refused("host is required") }
+    proc.jobs.ExecTarget { kind: .Ssh, host: .Some(host.trim().clone()), port: if port is .Some(p) { .Some(std.num.max(p, 1)) } else { .None }, user: filled(user), ssh_key: filled(key) }
+}
+
+fn interpreter_named(name: Option<str>) -> proc.jobs.Interpreter fails { rpcbin.Fault } {
+    let word = (name ?? "").trim().clone()
+    match word {
+        "" | "bash" => .Bash, "sh" => .Sh, "python3" => .Python3, "bun" => .Bun, "node" => .Node, "nushell" | "nu" => .Nushell, "exec" => .Exec, "ai" => .Ai,
+        _ => fail store.refused("unknown interpreter '$word' (bash, sh, python3, bun, node, nushell, exec, ai)"),
+    }
+}
+
+fn submit(s: proc.jobs.ExecSpec) -> i64 needs { sql.Db, proc.jobs.Keeper, rpcbin.Caller, std.sys.Clock } fails { rpcbin.Fault } {
+    let id = proc.jobs.job_id(proc.jobs.create_job(proc.jobs.JobCreate { spec: s.clone(), inputs: "", retry: 0 })?)?
+    proc.jobs.Keeper.wake()
+    id
+}
+
+/// The last whole lines that fit, and whether that is not all.
+fn tail_of(lines: Vec<str>) -> (str, bool) {
+    let (from, size) = (lines.len(), 0u64)
+    while from > 0 && size + lines[from - 1].len() + 1 <= TAIL { from -= 1; size += lines[from].len() + 1 }
+    let out = ""
+    if from == lines.len() && from > 0 {
+        // Even the last line alone is too long: its end.
+        let l = lines[from - 1].clone()
+        let at = l.len() - (TAIL - 1)
+        while !l.is_char_boundary(at) { at += 1 }
+        return ("${l[at..l.len()]}\n", true)
+    }
+    for i in from..lines.len() { out.push(lines[i]); out.push("\n") }
+    (out, from > 0)
+}
+
+/// How it is with a command, at its end or when the time to wait is over.
+fn outcome(id: i64, wait: Option<u32>) -> SshRunResult needs { sql.Db, proc.jobs.Places, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { rpcbin.Fault } {
+    // 0 would be the usual minute there.
+    let ms = std.num.min(wait ?? 25000, 30000)
+    let _ = proc.jobs.wait_for_job(proc.jobs.JobWaitArgs { sid: proc.jobs.sid_of(id), timeout_ms: std.num.max(ms, 1) })?
+    let j = proc.jobs.the_job(proc.jobs.sid_of(id))?
+    let (out, err): (Vec<str>, Vec<str>) = ([], [])
+    let all = proc.jobs.lines_of(j, MOST_LINES)
+    for l in all { if l.tags.contains("stream:stderr") { err.push(l.text.clone()) } else { out.push(l.text.clone()) } }
+    let (stdout, cut_out) = tail_of(out)
+    let (stderr, cut_err) = tail_of(err)
+    let status = proc.jobs.status_of(j.phase)
+    let done = proc.jobs.is_final(status)
+    let end = if done && j.finished_at > 0 { j.finished_at } else { proc.jobs.now_ms() }
+    SshRunResult {
+        sid: proc.jobs.sid_of(id), done, status, stdout, stderr, truncated: if all.len() >= MOST_LINES || cut_out || cut_err { .Some(true) } else { .None },
+        exit_code: if done && status != proc.jobs.Status.Cancelled && j.started_at > 0 { .Some(j.exit_code.to_i32()) } else { .None },
+        duration_ms: if j.started_at > 0 { .Some(std.num.max(end - j.started_at, 0).to_u64()) } else { .None }, error: if j.error == "" { .None } else { .Some(j.error.clone()) },
+    }
+}
+
+fn run_there(r: SshRunArgs) -> SshRunResult needs { sql.Db, proc.jobs.Keeper, proc.jobs.Places, rpcbin.Caller, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { rpcbin.Fault } {
+    if r.cmd.is_empty() || r.cmd[0].trim() == "" { fail store.refused("cmd needs at least the program: [\"<program>\", \"<arg>\", …]") }
+    let id = submit(proc.jobs.ExecSpec {
+        name: filled(r.name) ?? RUN, script: std.text.join([ssh.quoted(w) for w in r.cmd], " "), interpreter: .Exec, dir: filled(r.dir) ?? "", env: r.env.clone() ?? Map.new(), timeout_ms: r.timeout_ms ?? 0, tags: [RUN], target: .Some(target_of(r.host, r.port, r.user, r.ssh_key)?), ..proc.jobs.plain_spec(),
+    })?
+    outcome(id, r.wait_ms)?
+}
+
+fn exec_there(r: SshExecArgs) -> str needs { sql.Db, proc.jobs.Keeper, rpcbin.Caller, std.sys.Clock } fails { rpcbin.Fault } {
+    proc.jobs.sid_of(submit(proc.jobs.ExecSpec {
+        name: filled(r.name) ?? "ssh_exec", script: r.script.clone(), interpreter: interpreter_named(r.interpreter)?, dir: filled(r.dir) ?? "", env: r.env.clone() ?? Map.new(), tty: r.tty ?? false, timeout_ms: r.timeout_ms ?? 0, tags: ["ssh_exec"], target: .Some(target_of(r.host, r.port, r.user, r.ssh_key)?), ..proc.jobs.plain_spec(),
+    })?)
+}
+
+fn copy_there(r: SshCopyArgs) -> str needs { sql.Db, proc.jobs.Keeper, rpcbin.Caller, std.sys.Clock } fails { rpcbin.Fault } {
+    let up = r.mode == SshCopyMode.Upload
+    proc.jobs.sid_of(submit(proc.jobs.ExecSpec {
+        name: filled(r.name) ?? "ssh_copy", interpreter: .Bash, description: "${if up { "upload" } else { "download" }} ${r.local_path} ${if up { "→" } else { "←" }} ${r.remote_path}", tags: ["ssh_copy"], target: .Some(target_of(r.host, r.port, r.user, r.ssh_key)?),
+        ssh_copy: .Some(proc.jobs.SshCopy { direction: if up { .Upload } else { .Download }, local_path: r.local_path.clone(), remote_path: r.remote_path.clone(), recursive: r.recursive ?? false }), ..proc.jobs.plain_spec(),
+    })?)
+}
+
+/// The jobs that hold a tunnel, those that try again too.
+fn tunnels() -> Vec<proc.jobs.JobRow> needs { sql.Db } fails { rpcbin.Fault } {
+    [j.clone() for j in proc.jobs.jobs_wanted(proc.jobs.Wanted { archived: .All, tags: [TUNNEL] })? if !proc.jobs.is_final(proc.jobs.status_of(j.phase)) && proc.jobs.spec_of(j.spec_json).ssh_tunnel is .Some(_)]
+}
+
+fn open_tunnel(r: SshTunnelArgs) -> str needs { sql.Db, proc.jobs.Keeper, rpcbin.Caller, std.sys.Clock } fails { rpcbin.Fault } {
+    if r.name.trim() == "" { fail store.refused("a tunnel needs a name") }
+    for j in tunnels()? { if j.action == r.name { fail store.refused("a tunnel named '${r.name}' is already open; close it first") } }
+    for (port, what, socket) in [(r.bind_port, "bind_port", r.bind_socket.clone()), (r.dest_port, "dest_port", r.dest_socket.clone())] { if port == 0 && filled(socket) is .None { fail store.refused("$what must be 1..65535, got 0") } }
+    let t = proc.jobs.SshTunnel {
+        direction: if r.mode == SshTunnelMode.Local { .Local } else { .Remote }, bind_host: r.bind_host.clone() ?? "", bind_port: r.bind_port, dest_host: r.dest_host.clone() ?? "", dest_port: r.dest_port, bind_socket: filled(r.bind_socket), dest_socket: filled(r.dest_socket), health_path: filled(r.health_path),
+    }
+    proc.jobs.sid_of(submit(proc.jobs.ExecSpec {
+        name: r.name.clone(), interpreter: .Bash, description: "tunnel ${proc.trip.bind_of(t)} → ${proc.trip.dest_of(t)} (${if r.mode == SshTunnelMode.Local { "local" } else { "remote" }})", tags: [TUNNEL], is_process: true,
+        retry_policy: .Some(proc.jobs.RetryPolicy { max_attempts: 999999, delay_ms: 2000, backoff: true, max_delay_ms: .Some(60000), stability_period_ms: 30000, start_timeout_ms: 30000 }), target: .Some(target_of(r.host, r.port, r.user, r.ssh_key)?), ssh_tunnel: .Some(t), ..proc.jobs.plain_spec(),
+    })?)
+}
+
+fn shown_tunnels() -> Vec<SshTunnelInfo> needs { sql.Db, proc.jobs.Keeper } fails { rpcbin.Fault } {
+    let rows = tunnels()?
+    let links: Map<i64, proc.trip.Link> = Map.new()
+    proc.jobs.Keeper.links() { mut all =>
+        for id in all.keys() { let open = false; for j in rows { if j.id == id { open = true } }; if !open { let _ = all.remove(id) } }
+        links = all.clone()
+    }
+    let out: Vec<SshTunnelInfo> = []
+    for j in rows {
+        let s = proc.jobs.spec_of(j.spec_json)
+        let .Some(t) = s.ssh_tunnel else { continue }
+        let l = links.lookup(j.id) ?? proc.trip.Link {}
+        let up = j.phase == "running" && l.up_since > 0
+        let link: Option<SshTunnelLink> = if up { .Some(.Up) } else if j.phase == "retrying" || (j.phase == "running" && (l.failed || j.attempt > 1)) { .Some(.Retrying) } else if j.phase == "running" { .Some(.Connecting) } else { .None }
+        out.push(SshTunnelInfo {
+            job_sid: proc.jobs.sid_of(j.id), name: j.action.clone(), target: proc.jobs.target_label(s.target), mode: if t.direction == proc.jobs.SshTunnelDirection.Local { .Local } else { .Remote }, bind: proc.trip.bind_of(t), dest: proc.trip.dest_of(t), status: j.phase.clone(), started_at: proc.jobs.time_of(j.started_at), link,
+            connected_at: if up { proc.jobs.time_of(l.up_since) } else { .None }, last_error: if l.last_error != "" { .Some(l.last_error.clone()) } else if j.error != "" { .Some(j.error.clone()) } else { .None },
+        })
+    }
+    out
+}
+
+fn close_tunnel(sid: str) needs { sql.Db, proc.jobs.Keeper, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.ProcSys } fails { rpcbin.Fault } {
+    let all = tunnels()?
+    for j in all { if proc.jobs.sid_of(j.id) == sid { proc.jobs.stop_job(j, true)?; return } }
+    for j in all { if j.action == sid { proc.jobs.stop_job(j, true)?; return } }
+    fail rpcbin.Fault { status: 1, code: -32002, text: "no open tunnel '$sid'" }
+}

@@ -1,0 +1,154 @@
+/// Looks at all services every few seconds: are they ready, are they well, and which program do they run. A sick one gets
+/// the signal to stop; its retry policy starts it again.
+namespace proc.jobs
+
+priv const ROUND_MS: u64 = 5000
+/// Beside the time of the probe itself.
+priv const PROBE_MARGIN_MS: u64 = 500
+
+pub fn watch_services(over: std.sync.Atomic<bool>)
+    needs { sql.Db, Keeper, Healths, Places, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Stdio, std.sys.ProcSys, std.tasks.Tasks }
+{
+    let known: Map<str, Build> = Map.new()
+    let round: u64 = 0
+    while !over.load(.Acquire) {
+        round += 1
+        try { look_at_usage(round)?; look_at_all(mut known)? } catch { rpcbin.Fault { text, .. } => say("the health of the services: $text") }
+        std.tasks.sleep(std.time.millis(ROUND_MS.to_i64())) catch { _ => return }
+    }
+}
+
+/// A service that runs, and since when.
+priv struct Due { priv of: Service, priv jobs: Vec<JobRow>, priv since: i64 }
+
+priv fn look_at_all(mut known: Map<str, Build>)
+    needs { sql.Db, Keeper, Healths, Places, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Stdio, std.sys.ProcSys, std.tasks.Tasks } fails { rpcbin.Fault }
+{
+    let builds: Map<i64, Build> = Map.new()
+    let now_known: Map<str, Build> = Map.new()
+    let due: Vec<Due> = []
+    for s in all_services()? {
+        let jobs = current_jobs(s.name)?
+        let since = began_at(jobs)
+        for j in jobs {
+            if !runs(j) || j.pid is .None { continue }
+            let pid = j.pid ?? 0
+            let key = program_key(pid)
+            let b = now_known.lookup(key) ?? known.lookup(key) ?? build_in(pid)
+            let _ = now_known.insert(key, b.clone())
+            let _ = builds.insert(pid, b)
+        }
+        if !autostarts(s) || since is .None { Healths.rest(s.name); continue }
+        due.push(Due { of: s.clone(), jobs, since: since ?? 0 })
+    }
+    scope {
+        let looks = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+        for i in 0..due.len() { looks.push_linear(fork { look_at(due[i].of, due[i].jobs, due[i].since) }) }
+        for t in move looks { std.tasks.Task.join_ok(move t) }
+    }
+    known = now_known
+    Healths.set_builds(builds)
+}
+
+/// A file that is replaced has another number or another time.
+priv fn program_key(pid: i64) -> str needs { std.sys.Fs } {
+    let s = std.sys.Fs.stat("/proc/$pid/exe") catch { _ => return "$pid" }
+    "${s.dev}/${s.inode}/${s.len}/${s.modified.ns}"
+}
+
+priv fn build_in(pid: i64) -> Build needs { std.sys.Fs } {
+    match process.note_of("/proc/$pid/exe") { .Commit { sha } => Build { sha, state: .Stamped }, .NoCommit => Build { state: .Unstamped }, .Absent => Build { state: .Unanswerable } }
+}
+
+priv fn look_at(s: Service, jobs: Vec<JobRow>, since: i64)
+    needs { Keeper, Healths, Places, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Stdio, std.sys.ProcSys, std.tasks.Tasks }
+{
+    let live: Option<JobRow> = .None
+    for j in jobs { if j.is_process && j.pid is .Some(_) && runs(j) { live = .Some(j.clone()); break } }
+    let before = Healths.of(s.name)
+    before.enter(since)
+    let ready_file = !s.require_ready || is_there(socket_path(s.name, ".ready"))
+    let start_ms: i64 = if s.probes.is_empty() { START_PERIOD_MS.to_i64() } else { (s.probes[0].start_period_ms ?? START_PERIOD_MS).to_i64() }
+    let counts = live is .Some(_) && ready_file && now_ms() - since >= start_ms
+    let look = Look { since, counts, ready_file: s.require_ready && ready_file }
+    let never: Vec<str> = []
+    for d in s.sockets {
+        let path = socket_path(s.name, d)
+        if is_there(path) { look.present.push(d.clone()) } else if before.seen.contains(d) || !counts { if look.gone is .None { look.gone = .Some((d.clone(), path)) } } else { never.push(d.clone()) }
+    }
+    if !never.is_empty() && !before.told {
+        Healths.told(s.name)
+        say("${s.name}: never bound ${std.text.join(never, ", ")}, which it declares. It runs on: the program and what it declares do not agree")
+    }
+    look.sockets_ok = !s.sockets.is_empty() && (before.sockets_ok || all_accept(s, [d.clone() for d in s.sockets if !never.contains(d)]))
+    if !s.probes.is_empty() && (counts || !before.probe_ok) { look.probe = .Some(probe_says(s.probes[0])) }
+    Healths.take(s, look)
+    let h = Healths.of(s.name)
+    let .Some(j) = live else { return }
+    let pid = j.pid ?? 0
+    if h.sick == "" || h.signalled == pid { return }
+    // It can be back since we looked.
+    if h.gone_looks > 0 && look.gone is .Some((_, path)) && is_there(path) { Healths.calm(s.name); return }
+    Healths.signalled(s.name, pid)
+    end_sick(j, pid.to_i32(), h.sick)
+}
+
+priv fn end_sick(j: JobRow, pid: i32, why: str) needs { Keeper, std.sys.Clock, std.sys.Stdio, std.sys.ProcSys } {
+    say("${j.action} (pid $pid) is stopped: $why")
+    Keeper.mark(pid, why)
+    Keeper.tell(proc.notices.unhealthy(service_of(j) ?? j.action), now_ms())
+    let _ = process.signal(pid, process.signal_number(spec_of(j.spec_json).stop_signal) ?? process.SIGTERM, false)
+}
+
+priv fn probe_says(p: ServiceProbe) -> str needs { std.sys.Net, std.tasks.Tasks } {
+    let kind = match p.kind { .Tcp | .OpenRpcHttp => health_probe.Kind.Tcp, .Http => health_probe.Kind.Http, .OpenRpcSocket => health_probe.Kind.Socket }
+    ask(health_probe.Probe { kind, at: p.endpoint.clone(), expect: p.expect_status ?? 0, timeout_ms: (if p.timeout_ms == 0 { 1000 } else { p.timeout_ms }) + PROBE_MARGIN_MS })
+}
+
+/// "" when it answers.
+priv fn ask(p: health_probe.Probe) -> str needs { std.sys.Net, std.tasks.Tasks } { try { health_probe.ask(p)?; "" } catch { health_probe.Trouble.No { why } => why } }
+
+/// A program that never answered yet gets this long before that counts.
+priv const FIRST_ANSWER_MS: i64 = 600000
+
+priv struct Check { priv probe: health_probe.Probe, priv every: i64, priv most: u32, priv wait: i64, priv due: i64 = 0, priv fails: u32 = 0, priv answered: bool = false }
+
+priv fn check_of(c: HealthCheck) -> Option<Check> {
+    let p = c.health_check_policy.clone() ?? HealthCheckPolicy {}
+    let timeout: u64 = if p.timeout_ms == 0 { 5000 } else { p.timeout_ms }
+    let probe = if c.openrpc_socket.trim() != "" { health_probe.Probe { kind: .Socket, at: c.openrpc_socket.clone(), timeout_ms: timeout } }
+        else if c.openrpc_http_url.trim() != "" { health_probe.Probe { kind: .Tcp, at: c.openrpc_http_url.clone(), timeout_ms: timeout } }
+        else if c.http_url.trim() != "" { health_probe.Probe { kind: .Http, at: c.http_url.clone(), expect: c.expect_status, timeout_ms: timeout } }
+        else if c.tcp_port != 0 { health_probe.Probe { kind: .Tcp, at: "127.0.0.1:${c.tcp_port}", timeout_ms: timeout } }
+        else { return .None }
+    .Some(Check { probe, every: std.num.max(if p.interval_ms == 0 { 10000 } else { p.interval_ms }, 100).to_i64(), most: if p.retries == 0 { 3 } else { p.retries }, wait: p.start_period_ms.to_i64() })
+}
+
+/// The health checks of one job, as long as this process runs.
+pub fn watch_job(id: i64, pid: i32) needs { sql.Db, Keeper, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Stdio, std.sys.ProcSys, std.tasks.Tasks } {
+    let .Some(j) = (job_row(id) catch { f => { say("job $id has no health checks, its row cannot be read: ${f.text}"); return } }) else { return }
+    let began = now_ms()
+    let checks: Vec<Check> = []
+    let wait: i64 = 0
+    for c in spec_of(j.spec_json).health_checks { if check_of(c) is .Some(k) { wait = std.num.max(wait, k.wait); checks.push(k.clone()) } }
+    if checks.is_empty() { return }
+    for c in mut checks { c.due = began + wait + c.every }
+    loop {
+        let next = checks[0].due
+        for c in checks { next = std.num.min(next, c.due) }
+        std.tasks.sleep(std.time.millis(std.num.max(next - now_ms(), 10))) catch { _ => return }
+        let row = job_row(id) catch { _ => continue }
+        let .Some(now_row) = row else { return }
+        if now_row.pid != .Some(pid.to_i64()) || !runs(now_row) { return }
+        for c in mut checks {
+            if now_ms() < c.due { continue }
+            c.due = now_ms() + c.every
+            let said = ask(c.probe)
+            if said == "" { c.fails = 0; c.answered = true; continue }
+            if !c.answered && now_ms() - began < FIRST_ANSWER_MS { continue }
+            c.fails += 1
+            say("job $id (${j.action}): health check failed ${c.fails}x: $said")
+            if c.fails >= c.most { end_sick(j, pid, "health check failed ${c.fails}x in a row (process is running but not answering): $said"); return }
+        }
+    }
+}

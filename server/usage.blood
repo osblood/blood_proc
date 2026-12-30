@@ -1,0 +1,39 @@
+/// What the running jobs use, looked at every few seconds.
+namespace proc.jobs
+
+/// The last look at one process. `ticks` and `at` are for the next one.
+@derive(Copy) pub struct Used { pub memory: u64 = 0, pub cpu: f64 = 0.0, pub secs: u64 = 0, priv ticks: u64 = 0, priv at: u64 = 0 }
+
+/// So many looks go in one average of a row.
+priv const STORE_EVERY: u64 = 12
+
+pub fn look_at_usage(round: u64) needs { sql.Db, Healths, std.sys.Fs } fails { rpcbin.Fault } {
+    let (worked, ticks) = process.work()
+    Healths.box_worked(worked, ticks)
+    let now = process.ticks_now()
+    let all: Map<i64, Used> = Map.new()
+    for j in running_jobs()? {
+        let .Some(pid) = j.pid else { continue }
+        let .Some(u) = process.usage(pid.to_i32()) else { continue }
+        // The first time: over its whole life.
+        let (ticks, at) = if Healths.used(pid) is .Some(b) { (b.ticks, b.at) } else { (0u64, u.began) }
+        let x = Used { memory: u.memory, cpu: process.percent(ticks, u.cpu_ticks, if now > at { now - at } else { 0 }), secs: if now > u.began { (now - u.began) / process.TICKS } else { 0 }, ticks: u.cpu_ticks, at: now }
+        if round % STORE_EVERY == 0 { store_usage(j.id, x)? }
+        let _ = all.insert(pid, x)
+    }
+    Healths.set_used(all)
+}
+
+priv fn store_usage(id: i64, u: Used) needs { sql.Db } fails { rpcbin.Fault } {
+    let (cpu, memory, secs) = (u.cpu, u.memory.to_i64(), u.secs.to_i64())
+    let _ = sql"UPDATE jobs SET stats_samples = COALESCE(stats_samples, 0) + 1,
+        cpu_percent = CASE WHEN stats_samples IS NULL THEN $cpu ELSE cpu_percent + ($cpu - cpu_percent) / (stats_samples + 1) END,
+        memory_bytes = CASE WHEN stats_samples IS NULL THEN $memory ELSE memory_bytes + ($memory - memory_bytes) / (stats_samples + 1) END, uptime_secs = $secs
+        WHERE id = $id AND phase IN ('running', 'retrying')".exec() catch { e => fail store.broken(e) }
+}
+
+/// The last look at a process that ended goes in its row, when there was one.
+pub fn keep_last_usage(id: i64, pid: i64) needs { sql.Db, Healths } fails { rpcbin.Fault } {
+    let .Some(u) = Healths.used(pid) else { return }
+    let _ = sql"UPDATE jobs SET cpu_percent = ${u.cpu}, memory_bytes = ${u.memory.to_i64()}, uptime_secs = ${u.secs.to_i64()} WHERE id = $id".exec() catch { e => fail store.broken(e) }
+}

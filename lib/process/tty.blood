@@ -1,0 +1,79 @@
+/// Programs in a terminal of their own. Our end of it is one plain descriptor, that never lets us wait.
+namespace process
+
+/// How the terminal treats what is typed.
+@derive(Copy, std.Eq)
+pub struct Modes { pub icanon: bool, pub echo: bool, pub isig: bool, pub iexten: bool }
+
+// <fcntl.h>, <sys/ioctl.h> and <termios.h> of Linux.
+priv const READ_WRITE: i32 = 2
+priv const NOT_OURS: i32 = 256
+priv const NO_WAIT: i32 = 2048
+priv const UNLOCK: u64 = 0x40045431
+priv const NUMBER: u64 = 0x80045430
+priv const GET_MODES: u64 = 0x5401
+priv const GET_FRONT: u64 = 0x540F
+priv const SET_SIZE: u64 = 0x5414
+priv const AGAIN: i32 = 11
+/// `posix_spawn`: a session of its own. The first terminal that its leader opens is then its terminal.
+priv const NEW_SESSION: i16 = 128
+
+priv fn word(v: std.os.SockValue, at: u64) -> u32 { v.bytes[at].to_u32() | (v.bytes[at + 1].to_u32() << 8) | (v.bytes[at + 2].to_u32() << 16) | (v.bytes[at + 3].to_u32() << 24) }
+
+priv fn asked(fd: i32, what: u64) -> Option<std.os.SockValue> needs { std.os.Libc } {
+    let v = std.os.SockValue { bytes: [0; 128] }
+    let _ = std.os.Libc.ioctl(fd, what, mut v) catch { _ => return .None }
+    .Some(v)
+}
+
+/// Starts it in a new terminal of that size. `out` of what it gives is our end, for reading and writing; `err` is -1.
+pub fn start_in_tty(s: Start, cols: u16, rows: u16) -> Started needs { std.sys.ProcSys, std.os.Libc } fails { Error } {
+    let ours = std.os.Libc.open("/dev/ptmx", READ_WRITE | NOT_OURS | NO_WAIT | CLOSE_ON_EXEC, 0u32) catch { std.os.Errno { code } => fail Error.Failed { what: "terminal", code } }
+    let pid = open_and_launch(s, ours, cols, rows) catch { e => { std.sys.close_raw(ours); fail e } }
+    Started { pid, out: ours, err: -1 }
+}
+
+priv fn open_and_launch(s: Start, ours: i32, cols: u16, rows: u16) -> i32 needs { std.sys.ProcSys, std.os.Libc } fails { Error } {
+    if asked(ours, UNLOCK) is .None { fail Error.Failed { what: "terminal", code: 5 } }
+    let .Some(n) = asked(ours, NUMBER) else { fail Error.Failed { what: "terminal", code: 5 } }
+    let _ = resize_tty(ours, cols, rows)
+    let steps = first_steps()?
+    defer { let _ = std.sys.ProcSys.actions_destroy(mut steps) }
+    go_to(mut steps, s.dir)?
+    launch(s, .Terminal { path: "/dev/pts/${word(n, 0)}" }, mut steps)?
+}
+
+pub fn resize_tty(fd: i32, cols: u16, rows: u16) -> bool needs { std.os.Libc } {
+    let v = std.os.SockValue { bytes: [0; 128] }
+    v.bytes[0] = (rows & 255).to_u8()
+    v.bytes[1] = (rows >> 8).to_u8()
+    v.bytes[2] = (cols & 255).to_u8()
+    v.bytes[3] = (cols >> 8).to_u8()
+    let _ = std.os.Libc.ioctl(fd, SET_SIZE, mut v) catch { _ => return false }
+    true
+}
+
+pub fn modes_of(fd: i32) -> Option<Modes> needs { std.os.Libc } {
+    let .Some(v) = asked(fd, GET_MODES) else { return .None }
+    let local = word(v, 12)
+    .Some(Modes { icanon: local & 2 != 0, echo: local & 8 != 0, isig: local & 1 != 0, iexten: local & 0x8000 != 0 })
+}
+
+/// The group of processes that has the keyboard now.
+pub fn front_group(fd: i32) -> Option<i32> needs { std.os.Libc } {
+    let .Some(v) = asked(fd, GET_FRONT) else { return .None }
+    let group = word(v, 0).to_i32()
+    if group > 0 { .Some(group) } else { .None }
+}
+
+/// Types as much as fits now: 0 when the program does not read. None: there is nobody any more.
+pub fn type_in(fd: i32, bytes: [u8]) -> Option<u64> needs { std.os.Libc } {
+    let n = std.os.Libc.write(fd, bytes) catch { std.os.Errno { code } => return if code == AGAIN { .Some(0) } else { .None } }
+    if n < 0 { .None } else { .Some(n.to_u64()) }
+}
+
+/// What there is to read: 0 bytes when there is nothing yet. None: it is over.
+pub fn read_tty(fd: i32, mut into: [u8]) -> Option<u64> needs { std.os.Libc } {
+    let n = std.sys.read_raw(fd, mut into) catch { std.os.Errno { code } => return if code == AGAIN { .Some(0) } else { .None } }
+    if n == 0 { .None } else { .Some(n) }
+}

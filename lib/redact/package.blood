@@ -1,0 +1,2 @@
+/// Takes secrets out of a text that leaves this Hero, such as the log of a run in a prompt.
+Package { name: "redact" }

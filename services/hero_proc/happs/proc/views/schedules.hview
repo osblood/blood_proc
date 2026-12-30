@@ -1,0 +1,143 @@
+# Schedules (PROC-SCH-S01): jobs that fire on a timer. When it fires in
+# words, a switch that turns it on and off at once and shows the state it
+# has, how the last fire went, and when the next one comes. A short list on
+# a node: loaded whole, found and filtered here (UI-R04). A row opens the
+# schedule; New schedule opens the editor.
+view schedules "Schedules"
+
+import "widgets/frame"
+import "widgets/proc"
+import "widgets/runs"
+
+use hero_proc.jobs
+
+# In the address (UI-R02).
+state find: string = "" route
+state shown: string = "" route
+state tag: string = "" route
+
+query schedules = hero_proc.jobs.schedule_list_full()
+    remote
+    refresh every 10s
+
+let all = schedules.?value.orValue([])
+let word = find.trim().lowerAscii()
+let found = all.filter(s, word == "" || s.?name.orValue("").lowerAscii().contains(word)).filter(s, tag == "" || tag in s.?tags.orValue([]))
+let rows = found.filter(s, shown == "" || (shown == "enabled") == s.?enabled.orValue(false))
+let tags = all.map(s, s.?tags.orValue([])).flatten().distinct().sort()
+let now = int(ui.now)
+# What Clean deletes, as hero_proc decides it: a schedule that is disabled,
+# has neither a cron nor an interval, or is past its end date.
+let doomed = all.filter(s, !s.?enabled.orValue(false) || (s.policy.?cron.orValue("") == "" && s.policy.?interval_ms.orValue(0) == 0) || (s.policy.?end_time.orValue(0) > 0 && s.policy.?end_time.orValue(0) < now)).map(s, s.?name.orValue(""))
+
+action enable(sid: string, name: string) = call hero_proc.jobs.schedule_enable(sid=sid)
+    remote
+    on ok
+        toast ok ("Schedule " + name + " enabled")
+        reload schedules
+    on err
+        toast error ("Could not enable " + name + ": " + err.message)
+        reload schedules
+
+action disable(sid: string, name: string) = call hero_proc.jobs.schedule_disable(sid=sid)
+    remote
+    on ok
+        toast ok ("Schedule " + name + " disabled")
+        reload schedules
+    on err
+        toast error ("Could not disable " + name + ": " + err.message)
+        reload schedules
+
+# hero_proc answers a trigger with true, not the job: the link opens the
+# jobs of this name, newest first.
+# The job the last Trigger now fired, for the toast's link.
+state fired_sid: string = ""
+action trigger(sid: string, name: string) = call hero_proc.jobs.schedule_trigger_job(sid=sid)
+    remote
+    on ok
+        set fired_sid = result
+        toast ok ("Schedule " + name + " fired job " + result) action "Open the job": go job(sid=fired_sid)
+        reload schedules
+    on err: toast error ("Could not fire " + name + ": " + err.message)
+
+action remove(sid: string, name: string) = call hero_proc.jobs.schedule_delete(sid=sid)
+    remote
+    confirm {title="Delete the schedule " + name + "?", effect="It no longer fires its job. The jobs it already fired stay. This cannot be undone.", object=[["Schedule", name]], verb="Delete", type=name}
+    on ok
+        toast ok ("Schedule " + name + " deleted")
+        reload schedules
+    on err: toast error ("Could not delete " + name + ": " + err.message)
+
+action clean = call hero_proc.jobs.schedule_clean()
+    remote
+    confirm {title="Delete " + string(size(doomed)) + " schedules that no longer fire?", effect="These are deleted with the jobs they fired: " + doomed.join(", ") + ". Enabled schedules stay. This cannot be undone.", object=[["Schedules", doomed.join(", ")]], verb="Delete", type=string(size(doomed))}
+    on ok
+        toast ok (string(result) + " schedules deleted")
+        reload schedules
+    on err: toast error ("Could not clean the schedules: " + err.message)
+
+ProcFrame "schedules" crumbs=[{label="Processes", to="main"}, {label="Schedules", to=""}]
+    PageHead "Schedules" sub=(schedules.?value.hasValue() ? string(all.size()) + (all.size() == 1 ? " schedule · " : " schedules · ") + string(all.filter(s, s.?enabled.orValue(false)).size()) + " enabled" : "Loading the schedules…")
+        Button "Clean up…" disabled=(clean.running || size(doomed) == 0)
+            on click: clean()
+        Button "New schedule" tone=primary icon="plus"
+            on click: go schedule(sid="", edit=true)
+    Row gap=2 align=center wrap=true
+        TextInput value<=>find placeholder="Search name"
+        Chip ("All " + string(found.size())) on=(shown == "")
+            on click: set shown = ""
+        Chip ("Enabled " + string(found.filter(s, s.?enabled.orValue(false)).size())) on=(shown == "enabled")
+            on click: set shown = "enabled"
+        Chip ("Disabled " + string(found.filter(s, !s.?enabled.orValue(false)).size())) on=(shown == "disabled")
+            on click: set shown = "disabled"
+        Spacer
+        Select ([""] + tags) labels=(["Tag: any"] + tags.map(t, "Tag: " + t)) value<=>tag width="200px"
+    LoadError of=schedules title="Could not load the schedules" method="hero_proc.jobs.schedule_list_full" retry=true
+        on retry: reload schedules
+    if schedules.loading && !schedules.?value.hasValue()
+        Skeleton rows=4
+    elif all.size() == 0
+        Card
+            Column gap=2
+                Text "A schedule fires a job on a timer: every few minutes, or at fixed times like a cron line."
+                Button "New schedule"
+                    on click: go schedule(sid="", edit=true)
+    else
+        Table rows as s key=s.?sid.orValue("0000") search=false href=("schedule?sid=" + s.?sid.orValue("0000"))
+            Col "Name" by=s.?name.orValue("")
+                Column gap=0
+                    El s.?name.orValue("") tag="b"
+                    TagList s.?tags.orValue([]) max=3
+            Col "When" width="210px" sort=false
+                SchedWhen s.policy.?cron.orValue("") interval_ms=s.policy.?interval_ms.orValue(0)
+            Col "On" width="150px" by=(s.?enabled.orValue(false) ? 1 : 0)
+                Switch value=s.?enabled.orValue(false) label=(s.?enabled.orValue(false) ? "enabled" : "disabled")
+                    on change
+                        if value: enable(sid=s.?sid.orValue("0000"), name=s.?name.orValue(""))
+                        if !value: disable(sid=s.?sid.orValue("0000"), name=s.?name.orValue(""))
+            Col "Last run" width="210px" by=s.?last_run.orValue(0)
+                SchedLast s.?name.orValue("") at=s.?last_run.orValue(0)
+            Col "Next run" width="130px" sort=false
+                SchedNext s.?sid.orValue("0000") enabled=s.?enabled.orValue(false)
+            Col "Running" width="80px" by=s.?active_jobs.orValue(0)
+                Text string(s.?active_jobs.orValue(0))
+            Col "" width="56px" sort=false
+                MenuButton "•••" size=sm title=("Actions for schedule " + s.?name.orValue(""))
+                    menu
+                        MenuItem "Open"
+                            on click: go schedule(sid=s.?sid.orValue("0000"))
+                        MenuItem "Trigger now"
+                            on click: trigger(sid=s.?sid.orValue("0000"), name=s.?name.orValue(""))
+                        MenuItem "Edit"
+                            on click: go schedule(sid=s.?sid.orValue("0000"), edit=true)
+                        MenuSeparator
+                        MenuItem "Delete…" tone=danger
+                            on click: remove(sid=s.?sid.orValue("0000"), name=s.?name.orValue(""))
+            empty
+                Column gap=2 align=center
+                    Text "No schedule matches"
+                    Button "Clear"
+                        on click
+                            set find = ""
+                            set shown = ""
+                            set tag = ""

@@ -1,0 +1,203 @@
+# hero_proc.ssh — keys, TOFU host keys, remote run/exec/copy/tunnels (run as jobs)
+# Built-in client only; ignores ~/.ssh; private keys never leave API.
+
+# stored SSH client key pair; private part is never returned
+SshKey = {
+  name:        str
+  key_type:    str   # e.g. "ssh-ed25519"
+  public_key:  str   # OpenSSH public key line
+  fingerprint: str   # SHA256
+  comment:     str
+  is_default:  bool
+  created_at:  otime
+}
+
+# trusted host key recorded on first use
+SshKnownHost = {
+  host:        str   # "host:port" or "[ipv6]:port"
+  key_type:    str
+  fingerprint: str   # SHA256
+  first_seen:  otime
+}
+
+# input of ssh_key_generate
+SshKeyGenerateArgs = {
+  name:     str
+  comment?: str  # ?="hero_proc@<hostname>"
+  default?: bool # first key always default
+}
+
+# input of ssh_key_import
+SshKeyImportArgs = {
+  name:        str
+  private_key: str  # OpenSSH PEM
+  passphrase?: str  # used once to decrypt; never stored
+  comment?:    str  # ?=key's comment
+  default?:    bool
+}
+
+# input of ssh_test
+SshTestArgs = {
+  host:     str
+  port?:    u16 # ?=22
+  user?:    str # ?="root"
+  ssh_key?: str # ?=default key
+}
+
+# outcome of an SSH connectivity check
+SshTestResult = {
+  ok:               bool
+  host_fingerprint: str  # SHA256; ""=unreachable
+  new_host:         bool # TOFU recorded on this test
+  elapsed_ms:       u64  # ms
+  error:            str  # ""=ok
+}
+
+# upload=local to remote, download=remote to local
+SshCopyMode = "upload" | "download"
+
+# local=ssh -L; remote=ssh -R
+SshTunnelMode = "local" | "remote"
+
+# connection state: connecting, up, or retrying after a drop
+SshTunnelLink = "connecting" | "up" | "retrying"
+
+# input of ssh_exec: run a script on a remote host
+SshExecArgs = {
+  host:         str
+  port?:        u16        # ?=22
+  user?:        str        # ?="root"
+  ssh_key?:     str        # ?=default key
+  name?:        str        # ?="ssh_exec"
+  script:       str
+  interpreter?: str        # bash (default) | sh | python3 | bun | node | nushell | exec (script=argv line, quotes group; ssh_run for a typed argv)
+  dir?:         str        # ?=login dir
+  env?:         {str: str}
+  tty?:         bool
+  timeout_ms?:  u64        # ms; ?=0 = ∞
+}
+
+# input of ssh_copy: SFTP file or directory transfer
+SshCopyArgs = {
+  host:        str
+  port?:       u16         # ?=22
+  user?:       str         # ?="root"
+  ssh_key?:    str         # ?=default key
+  name?:       str         # ?="ssh_copy"
+  mode:        SshCopyMode
+  local_path:  str
+  remote_path: str         # rel=from login dir
+  recursive?:  bool        # ?=false
+}
+
+# input of ssh_tunnel_open
+SshTunnelArgs = {
+  host:         str
+  port?:        u16           # ?=22
+  user?:        str           # ?="root"
+  ssh_key?:     str           # ?=default key
+  name:         str           # unique job name
+  mode:         SshTunnelMode
+  bind_host?:   str           # ?=127.0.0.1
+  bind_port:    u16
+  dest_host?:   str           # ?=127.0.0.1
+  dest_port:    u16           # 0 when dest_socket set
+  bind_socket?: str           # local mode: unix listen (bind_port=0)
+  dest_socket?: str           # local mode: remote unix dest
+  health_path?: str           # HTTP GET path; 3 fails reconnect
+}
+
+# a tunnel job and its link state
+SshTunnelInfo = {
+  job_sid:       str
+  name:          str
+  target:        str           # "ssh:user@host:port"
+  mode:          SshTunnelMode
+  bind:          str           # "host:port"
+  dest:          str           # "host:port"
+  status:        str           # job status
+  started_at?:   otime
+  link?:         SshTunnelLink # ?=pending
+  connected_at?: otime         # present when link=up
+  last_error?:   str
+}
+
+# input of ssh_run: one argv on a remote host, waited for
+SshRunArgs = {
+  host:        str
+  port?:       u16        # ?=22
+  user?:       str        # ?="root"
+  ssh_key?:    str        # ?=default key
+  cmd:         [str]      # argv, min 1; each item = one arg verbatim (spaces/quotes/$ literal, no shell)
+  env?:        {str: str}
+  dir?:        str        # ?=login dir
+  timeout_ms?: u64        # ms job limit; ?=0 = ∞
+  wait_ms?:    u32        # ms this call blocks; ?=25000, max 30000; not done → ssh_run_result
+  name?:       str        # job name; ?="ssh_run"
+}
+
+# input of ssh_run_result: long-poll an ssh_run job
+SshRunWait = {
+  sid:      str  # job sid from ssh_run
+  wait_ms?: u32  # ms; ?=25000, max 30000; 0=no wait
+}
+
+# state of an ssh_run job; poll ssh_run_result while done=false
+SshRunResult = {
+  sid:          str         # hero_proc job sid (job_get/job_logs/job_stop)
+  done:         bool        # terminal status reached
+  status:       jobs:Status
+  exit_code?:   i32         # set when done, not cancelled; 124=timeout, 255=ssh failure
+  stdout:       str         # so far
+  stderr:       str         # so far; incl. ssh connect errors
+  truncated?:   bool        # true = only the LAST 256 KiB per stream kept
+  duration_ms?: u64         # ms since start; ?=not started
+  error?:       str         # job error; ?=none
+}
+
+# input of ssh_key_ensure
+SshKeyEnsureArgs = {
+  name?:    str # ?=the default key; none stored → creates "default" and makes it default
+  comment?: str # only when created; ?="hero_proc@<hostname>"
+}
+
+# input of ssh_key_authorize: install a stored key's public line on a host via password
+SshAuthorizeArgs = {
+  host:     str
+  port?:    u16 # ?=22
+  user?:    str # ?="root"
+  password: str # SECRET: used for one login; never stored, logged or returned
+  ssh_key?: str # ?=default key
+}
+
+# outcome of ssh_key_authorize
+SshAuthorizeResult = {
+  added:            bool # false = key already in authorized_keys
+  host_fingerprint: str  # SHA256
+  new_host:         bool # TOFU recorded now
+  key_login_ok:     bool # key login verified after install
+}
+
+service SshService {
+  version:     "0.1.0"
+  description: "SSH keys, TOFU known hosts, remote exec/run, SFTP copy, and tunnels."
+
+  ssh_key_list()                            -> [SshKey]           # stored SSH keys (public part only)
+  ssh_key_get(name: str)                    -> SshKey             # one stored SSH key by name; not_found if missing
+  ssh_key_generate(req: SshKeyGenerateArgs) -> SshKey             # ed25519
+  ssh_key_import(req: SshKeyImportArgs)     -> SshKey             # store an existing OpenSSH private key under a name
+  ssh_key_ensure(req: SshKeyEnsureArgs)     -> SshKey             # get or create (ed25519); idempotent
+  ssh_key_set_default(name: str)            -> bool               # make a key the default used when ssh_key is omitted
+  ssh_key_delete(name: str)                 -> bool               # delete a stored SSH key; not_found if missing
+  ssh_key_authorize(req: SshAuthorizeArgs)  -> SshAuthorizeResult # password login once; appends key to remote ~/.ssh/authorized_keys if absent; then proves key login
+  ssh_known_host_list()                     -> [SshKnownHost]     # host keys trusted so far
+  ssh_known_host_delete(host: str)          -> bool               # host, host:port, [ipv6]:port, or id
+  ssh_test(req: SshTestArgs)                -> SshTestResult      # connect to host and run `true` to prove SSH login works; trusts and records a new host key on first contact; failures are in the result (ok=false), not an RPC error
+  ssh_run(req: SshRunArgs)                  -> SshRunResult       # run one argv remotely as a job, wait ≤wait_ms; done=false → ssh_run_result
+  ssh_run_result(req: SshRunWait)           -> SshRunResult       # long-poll an ssh_run job; same shape
+  ssh_exec(req: SshExecArgs)                -> str                # ASYNC→job_logs; returns job sid
+  ssh_copy(req: SshCopyArgs)                -> str                # ASYNC→job_get; returns job sid
+  ssh_tunnel_open(req: SshTunnelArgs)       -> str                # returns job sid
+  ssh_tunnel_list()                         -> [SshTunnelInfo]    # pending/running/retrying
+  ssh_tunnel_close(sid: str)                -> bool               # sid or tunnel name
+}

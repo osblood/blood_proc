@@ -1,0 +1,74 @@
+/// The table `schedules`: a job that starts by the clock.
+namespace proc.jobs
+
+@derive(std.Json)
+priv struct StoredPolicy {
+    @std.Json(omit_empty: true) priv nr_of_instances: Option<u8> = .None,
+    priv cron: str = "",
+    priv interval_ms: u32 = 0,
+    priv start_time: u32 = 0,
+    priv end_time: u32 = 0,
+}
+
+@derive(std.Json)
+priv struct StoredSchedule {
+    priv name: str,
+    priv job: StoredSpec,
+    priv policy: StoredPolicy = StoredPolicy {},
+    priv enabled: bool = true,
+    @std.Json(omit_empty: true) priv tags: Vec<str> = [],
+}
+
+@derive(sql.Row) priv struct SpecText { priv spec_json: str }
+
+priv fn seconds(t: Option<rpcbin.Time>) -> u32 { if t is .Some(x) && x.secs > 0 { x.secs.to_u32() } else { 0 } }
+priv fn time_at(s: u32) -> Option<rpcbin.Time> { if s == 0 { .None } else { .Some(rpcbin.Time { secs: s.to_i64() }) } }
+
+/// The text of a schedule. Its job has the name of the schedule: so its jobs are found again.
+pub fn schedule_text(s: Schedule) -> str {
+    let p = s.policy
+    std.json.encode(StoredSchedule {
+        name: s.name.clone(),
+        job: spec_kept(ExecSpec { name: s.name.clone(), ..s.job.clone() }),
+        policy: StoredPolicy { nr_of_instances: .Some(p.nr_of_instances ?? 1), cron: p.cron.clone(), interval_ms: p.interval_ms, start_time: seconds(p.start_time), end_time: seconds(p.end_time) },
+        enabled: s.enabled,
+        tags: s.tags.clone(),
+    })
+}
+
+/// A schedule from its text, without what its jobs say of it. None when the text is none: hero_proc skips it too.
+pub fn schedule_of(text: str) -> Option<Schedule> {
+    let s = std.json.decode<StoredSchedule>(text) catch { _ => return .None }
+    .Some(Schedule {
+        sid: .Some(s.name.clone()),
+        name: s.name.clone(),
+        job: spec_shown(s.job),
+        policy: SchedulePolicy { nr_of_instances: s.policy.nr_of_instances, cron: s.policy.cron.clone(), interval_ms: s.policy.interval_ms, start_time: time_at(s.policy.start_time), end_time: time_at(s.policy.end_time) },
+        enabled: s.enabled,
+        tags: s.tags.clone(),
+    })
+}
+
+pub fn schedule_row(name: str) -> Option<Schedule> needs { sql.Db } fails { rpcbin.Fault } {
+    let text = sql"SELECT spec_json FROM schedules WHERE name = $name".scalar_opt<str>() catch { e => fail store.broken(e) }
+    if text is .Some(t) { schedule_of(t) } else { .None }
+}
+
+pub fn all_schedules() -> Vec<Schedule> needs { sql.Db } fails { rpcbin.Fault } {
+    let found: Vec<Schedule> = []
+    for r in sql"SELECT spec_json FROM schedules ORDER BY name".query_as<SpecText>() catch { e => fail store.broken(e) } {
+        if schedule_of(r.spec_json) is .Some(s) { found.push(s.clone()) }
+    }
+    found
+}
+
+pub fn put_schedule(s: Schedule) needs { sql.Db, std.sys.Clock } fails { rpcbin.Fault } {
+    let now = now_ms()
+    let text = schedule_text(s)
+    let _ = sql"INSERT INTO schedules (name, spec_json, created_at, updated_at) VALUES (${s.name}, $text, $now, $now) ON CONFLICT (name) DO UPDATE SET spec_json = excluded.spec_json, updated_at = excluded.updated_at".exec() catch { e => fail store.broken(e) }
+}
+
+pub fn drop_schedule(name: str) -> bool needs { sql.Db } fails { rpcbin.Fault } {
+    let n = sql"DELETE FROM schedules WHERE name = $name".exec() catch { e => fail store.broken(e) }
+    n > 0
+}

@@ -1,0 +1,40 @@
+/// The names of sessions: a path of words, so that they make a tree.
+namespace proc.terminal
+
+/// The branch of the jobs that have a terminal and are no session.
+pub const JOBS: str = "jobs"
+priv const DEEPEST: u64 = 8
+
+pub fn check_name(name: str) fails { rpcbin.Fault } {
+    if name == "" { fail store.refused("session name must not be empty") }
+    let words = name.split("/")
+    if words.len() > DEEPEST { fail store.refused("session name '$name' is too deep: at most $DEEPEST path segments") }
+    for w in words {
+        if w == "" { fail store.refused("session name '$name': path segments must not be empty (no leading, trailing or double slashes)") }
+        if w == "." || w == ".." { fail store.refused("session name '$name': '.' and '..' are not segments") }
+        for i in 0..w.len() {
+            let c = w.byte(i)
+            if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.') { fail store.refused("session name '$name': segments may only contain letters, digits, '-', '_' and '.'") }
+        }
+    }
+}
+
+/// For a session that somebody makes.
+pub fn check_new_name(name: str) fails { rpcbin.Fault } {
+    check_name(name)?
+    if is_under(name, JOBS) { fail store.refused("'$JOBS/' is reserved for tty jobs; pick another name than '$name'") }
+}
+
+/// Itself, or in its branch.
+pub fn is_under(name: str, branch: str) -> bool { name == branch || name.starts_with("$branch/") }
+
+pub fn parent_of(name: str) -> str { let i = name.rfind("/") catch { _ => return "" }; name[0..i].clone() }
+pub fn leaf_of(name: str) -> str { let i = name.rfind("/") catch { _ => return name.clone() }; name[i + 1..name.len()].clone() }
+
+/// The first of `base`, `base2`, `base3` that nobody has. With `from` 2 it begins at `base2`.
+pub fn free_name(taken: Vec<str>, base: str, between: str, from: u64) -> str {
+    if from <= 1 && !taken.contains(base) { return base.clone() }
+    let n = std.num.max(from, 2)
+    while taken.contains("$base$between$n") { n += 1 }
+    "$base$between$n"
+}

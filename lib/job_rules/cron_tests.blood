@@ -1,0 +1,40 @@
+namespace job_rules
+
+priv fn why(line: str) -> str { if (try Cron.of(line)) is .Err(e) { e.why.clone() } else { "" } }
+
+// 1798588800 is Wednesday 2026-12-30 00:00:00 UTC.
+priv const DAY: i64 = 1798588800
+
+test "a crontab line" {
+    let c = Cron.of("*/15 9-17 * * 1-5")?
+    assert c.is_due(DAY, DAY + 9 * 3600) && !c.is_due(DAY, DAY + 9 * 3600 - 1)
+    assert !c.is_due(DAY + 9 * 3600, DAY + 9 * 3600 + 899) && c.is_due(DAY + 9 * 3600, DAY + 9 * 3600 + 900)
+    // From Friday evening to Monday morning there is none.
+    assert !c.is_due(DAY + 2 * 86400 + 18 * 3600, DAY + 5 * 86400 + 9 * 3600 - 1)
+}
+
+test "weekdays: 0 and 7 are Sunday in crontab, 1 is with seconds" {
+    let sunday = DAY + 4 * 86400
+    for line in ["0 0 * * 0", "0 0 * * 7", "0 0 * * sun", "0 0 0 * * 1", "0 0 0 * * SUN *"] {
+        let c = Cron.of(line)?
+        assert c.is_due(sunday - 1, sunday) && !c.is_due(DAY, sunday - 1)
+    }
+}
+
+test "seconds and a year, and a day must fit both ways" {
+    let c = Cron.of("30 0 0 31 12 ? 2026")?
+    assert c.is_due(DAY, DAY + 86400 + 30) && !c.is_due(DAY + 86400 + 30, DAY + 800 * 86400)
+    // The 31st is a Thursday: with Friday it is none this week.
+    assert !Cron.of("0 0 31 12 5")?.is_due(DAY, DAY + 3 * 86400)
+}
+
+test "what is wrong is said" {
+    assert why("* * *") == "a cron line has 5 fields (minute hour day month weekday), or 6/7 with seconds and year; this one has 3"
+    assert why("61 * * * *") == "'61' is out of range: minute goes from 0 to 59"
+    assert why("*/0 * * * *") != "" && why("x * * * *") == "'x' is no minute" && why("5-1 * * * *") != ""
+}
+
+test "the next moments, and the full line" {
+    assert Cron.of("0 12 * * *")?.coming(DAY, 2) == [DAY + 43200, DAY + 129600] && Cron.of("0 0 30 2 *")?.coming(DAY, 1).is_empty()
+    assert full_line("5 4 * * 1-5") == "0 5 4 * * 2,3,4,5,6 *" && full_line("0 0 * * 7,MON") == "0 0 0 * * 1,MON *" && full_line("1 2 3 4 5 6") == "1 2 3 4 5 6 *"
+}

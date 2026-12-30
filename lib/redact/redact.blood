@@ -1,0 +1,300 @@
+/// First the values that we know, then what looks like a secret by its place or by its form.
+namespace redact
+
+pub const MARKER: str = "«redacted»"
+/// A shorter value is in too many words. One from the environment that is only in a URL must be longer.
+priv const LEAST: u64 = 6
+priv const LEAST_URL: u64 = 8
+
+/// A part of the text, by its bytes.
+@derive(Copy) priv struct Span { priv from: u64, priv upto: u64 }
+
+priv fn masked(text: str, spans: Vec<Span>) -> str {
+    if spans.is_empty() { return text.clone() }
+    let out = ""
+    let at: u64 = 0
+    for s in spans { out.push(text[at..s.from]); out.push(MARKER); at = s.upto }
+    out.push(text[at..text.len()])
+    out
+}
+
+/// Where `what` is, from `from` on; the end of the text when it is not there.
+priv fn index(b: [u8], what: str, from: u64) -> Option<u64> {
+    let w = std.bytes.of_str(what)
+    let i = from
+    while i + w.len() <= b.len() {
+        let k: u64 = 0
+        while k < w.len() && b[i + k] == w[k] { k += 1 }
+        if k == w.len() { return .Some(i) }
+        i += 1
+    }
+    .None
+}
+
+priv fn is_at(b: [u8], i: u64, what: str) -> bool {
+    let w = std.bytes.of_str(what)
+    if i + w.len() > b.len() { return false }
+    for k in 0..w.len() { if b[i + k] != w[k] { return false } }
+    true
+}
+
+priv fn is_space(c: u8) -> bool { c == ' ' || (c >= 9 && c <= 13) }
+priv fn is_word(c: u8) -> bool { is_letter_or_digit(c) || c == '_' }
+priv fn is_name(c: u8) -> bool { is_word(c) || c == '-' || c == '.' }
+
+/// The first of `stops`, or with `spaces` a white space, from `from` on.
+priv fn stop(b: [u8], from: u64, stops: str, spaces: bool) -> u64 {
+    let s = std.bytes.of_str(stops)
+    let i = from
+    while i < b.len() {
+        if spaces && is_space(b[i]) { return i }
+        for c in s { if b[i] == c { return i } }
+        i += 1
+    }
+    i
+}
+
+/// ASCII letters small, everything else as it is: so a place in it is the same place in the text.
+priv fn small(text: str) -> Vec<u8> { [if is_upper(c) { c + 32 } else { c } for c in std.bytes.of_str(text)] }
+
+/// Private keys: the first line stays, so one sees what was there.
+priv fn keys(text: str) -> str {
+    let b = std.bytes.of_str(text)
+    let spans: Vec<Span> = []
+    let from: u64 = 0
+    while index(b, "-----BEGIN ", from) is .Some(start) {
+        let body: Option<u64> = .None
+        let at = start
+        while index(b, "PRIVATE KEY", at) is .Some(k) {
+            at = k + 11
+            if is_at(b, at, "-----") { body = .Some(at + 5) } else if is_at(b, at, " BLOCK-----") { body = .Some(at + 11) }
+            if body is .Some(_) { break }
+        }
+        let .Some(s) = body else { break }
+        let end = index(b, "-----END ", s) ?? if text.ends_with("\n```") { b.len() - 4 } else { b.len() }
+        if end > s { spans.push(Span { from: s, upto: end }) }
+        from = std.num.max(end, s)
+    }
+    masked(text, spans)
+}
+
+priv fn headers(text: str) -> str {
+    let b = std.bytes.of_str(text)
+    let low = small(text)
+    let spans: Vec<Span> = []
+    let from: u64 = 0
+    while index(low, "authorization:", from) is .Some(i) {
+        let s = i + 14
+        while s < b.len() && b[s] == ' ' { s += 1 }
+        let e = stop(b, s, "\n\"'", false)
+        from = s
+        if e > s && !is_at(b, s, MARKER) { spans.push(Span { from: s, upto: e }); from = e }
+    }
+    masked(text, spans)
+}
+
+priv fn bearers(text: str) -> str {
+    let b = std.bytes.of_str(text)
+    let low = small(text)
+    let spans: Vec<Span> = []
+    let from: u64 = 0
+    while index(low, "bearer ", from) is .Some(i) {
+        let s = i + 7
+        from = s
+        if i > 0 && is_word(b[i - 1]) { continue }
+        let e = stop(b, s, "\"',;)", true)
+        if e > s && !is_at(b, s, MARKER) { spans.push(Span { from: s, upto: e }); from = e }
+    }
+    masked(text, spans)
+}
+
+/// `://user:password@`, and a long name alone: that is a token.
+priv fn urls(text: str) -> str {
+    let b = std.bytes.of_str(text)
+    let spans: Vec<Span> = []
+    let from: u64 = 0
+    while index(b, "://", from) is .Some(i) {
+        let s = i + 3
+        from = s
+        let at = stop(b, s, "/\"'?#", true)
+        while at > s && (at == b.len() || b[at] != '@') { at -= 1 }
+        if at == s { continue }
+        if (stop(b, s, ":", false) < at || at - s >= 20) && !is_at(b, s, MARKER) { spans.push(Span { from: s, upto: at }); from = at }
+    }
+    masked(text, spans)
+}
+
+priv fn queries(text: str) -> str {
+    let b = std.bytes.of_str(text)
+    let low = small(text)
+    let spans: Vec<Span> = []
+    let i: u64 = 0
+    while i < b.len() {
+        if b[i] == '?' || b[i] == '&' {
+            for name in ["key=", "pwd=", "pass=", "sig="] {
+                if !is_at(low, i + 1, name) { continue }
+                let s = i + 1 + name.len()
+                let e = stop(b, s, "&\"'#", true)
+                if e > s && !is_at(b, s, MARKER) { spans.push(Span { from: s, upto: e }); i = e - 1 }
+                break
+            }
+        }
+        i += 1
+    }
+    masked(text, spans)
+}
+
+/// The value after the `=` or `:` at `sep`.
+priv fn value_at(b: [u8], sep: u64, whole_line: bool) -> Option<Span> {
+    let s = sep + 1
+    while s < b.len() && (b[s] == ' ' || b[s] == 9) { s += 1 }
+    if s >= b.len() || b[s] == '\n' { return .None }
+    let e = s
+    if b[s] == 92 && s + 1 < b.len() && (b[s + 1] == '"' || b[s + 1] == 39) {
+        // JSON in JSON: `\"value\"`.
+        let mark = b[s + 1]
+        s += 2
+        e = s
+        while e < b.len() && b[e] != '\n' && !(b[e] == 92 && e + 1 < b.len() && b[e + 1] == mark) { e += 1 }
+    } else if b[s] == '"' || b[s] == 39 {
+        let mark = b[s]
+        s += 1
+        e = s
+        while e < b.len() && b[e] != mark && b[e] != '\n' { e += if b[e] == 92 { 2 } else { 1 } }
+        e = std.num.min(e, b.len())
+        // A `\` before a longer character: not in the middle of it.
+        while e < b.len() && b[e] >= 128 && b[e] < 192 { e += 1 }
+    } else if whole_line { e = stop(b, s, "\n\"'", false) } else { e = stop(b, s, "\"',;}]&", true) }
+    if e > s { .Some(Span { from: s, upto: e }) } else { .None }
+}
+
+/// `TOKEN=…`, `password: …`, `"api_key": "…"`.
+priv fn assignments(text: str) -> str {
+    let b = std.bytes.of_str(text)
+    let low = small(text)
+    let spans: Vec<Span> = []
+    let last: u64 = 0
+    let i: u64 = 0
+    while i < b.len() {
+        let sep = i
+        i += 1
+        if (b[sep] != '=' && b[sep] != ':') || sep < last { continue }
+        let j = sep
+        while j > 0 && (b[j - 1] == ' ' || b[j - 1] == 9) { j -= 1 }
+        let quoted = j > 0 && (b[j - 1] == '"' || b[j - 1] == 39)
+        if quoted { j -= 1; if j > 0 && b[j - 1] == 92 { j -= 1 } }
+        let name_end = j
+        while j > 0 && is_name(b[j - 1]) { j -= 1 }
+        if j == name_end || j < last { continue }
+        let words = words_in(text[j..name_end].clone())
+        let only_key = quoted && words.len() == 1 && words[0] == "key"
+        if !are_secret(words) && !only_key { continue }
+        let line = words.contains("authorization") || words.contains("cookie") || words.contains("cookies")
+        let .Some(v) = value_at(b, sep, line) else { continue }
+        let s = v.from
+        for scheme in ["bearer ", "token ", "basic ", "digest "] { if s == v.from && is_at(low, s, scheme) { s += scheme.len() } }
+        if s >= v.upto || is_at(b, s, MARKER) { continue }
+        spans.push(Span { from: s, upto: v.upto })
+        last = v.upto
+        i = v.upto
+    }
+    masked(text, spans)
+}
+
+/// `--password x` and `-u name:password`.
+priv fn options(text: str) -> str {
+    let b = std.bytes.of_str(text)
+    let spans: Vec<Span> = []
+    let i: u64 = 0
+    while i + 2 < b.len() {
+        if b[i] != '-' || (i > 0 && b[i - 1] != ' ' && b[i - 1] != 9) { i += 1; continue }
+        let e = i
+        while e < b.len() && is_name(b[e]) { e += 1 }
+        let name = text[i..e].clone()
+        i = e
+        let user = name == "-u" || name == "--user"
+        if !user && !(name.starts_with("--") && is_secret_name(name)) { continue }
+        let s = e + 1
+        if s >= b.len() || b[e] != ' ' || b[s] == '-' { continue }
+        let end = stop(b, s, "\"'", true)
+        if user { let colon = stop(b, s, ":", false); if colon >= end { continue }; s = colon + 1 }
+        if end > s && !is_at(b, s, MARKER) { spans.push(Span { from: s, upto: end }); i = end }
+    }
+    masked(text, spans)
+}
+
+/// Which characters go on in a token.
+@derive(Copy, Eq) priv enum Run { Plain, Under, Url, Upper }
+
+priv struct Form { priv start: str, priv least: u64, priv run: Run }
+
+priv const FORMS: Vec<Form> = [
+    Form { start: "ghp_", least: 16, run: .Plain }, Form { start: "gho_", least: 16, run: .Plain }, Form { start: "ghs_", least: 16, run: .Plain }, Form { start: "ghu_", least: 16, run: .Plain },
+    Form { start: "ghr_", least: 16, run: .Plain }, Form { start: "github_pat_", least: 16, run: .Under }, Form { start: "glpat-", least: 16, run: .Url },
+    Form { start: "xoxa-", least: 10, run: .Url }, Form { start: "xoxb-", least: 10, run: .Url }, Form { start: "xoxp-", least: 10, run: .Url }, Form { start: "xoxr-", least: 10, run: .Url }, Form { start: "xoxs-", least: 10, run: .Url },
+    Form { start: "sk_live_", least: 16, run: .Plain }, Form { start: "sk_test_", least: 16, run: .Plain }, Form { start: "rk_live_", least: 16, run: .Plain }, Form { start: "rk_test_", least: 16, run: .Plain },
+    Form { start: "AIza", least: 30, run: .Url }, Form { start: "hf_", least: 30, run: .Url }, Form { start: "npm_", least: 30, run: .Url }, Form { start: "pypi-", least: 30, run: .Url },
+    Form { start: "sk-", least: 16, run: .Url }, Form { start: "AKIA", least: 16, run: .Upper }, Form { start: "ASIA", least: 16, run: .Upper },
+]
+
+priv fn run_end(b: [u8], from: u64, run: Run) -> u64 {
+    let i = from
+    while i < b.len() {
+        let c = b[i]
+        let ok = match run { .Plain => is_letter_or_digit(c), .Under => is_word(c), .Url => is_word(c) || c == '-', .Upper => is_upper(c) || is_digit(c) }
+        if !ok { break }
+        i += 1
+    }
+    i
+}
+
+/// The end of a token that starts here.
+priv fn token_end(b: [u8], i: u64) -> Option<u64> {
+    for f in FORMS {
+        if !is_at(b, i, f.start) { continue }
+        let s = i + f.start.len()
+        let e = run_end(b, s, f.run)
+        return if e - s >= f.least { .Some(e) } else { .None }
+    }
+    if !is_at(b, i, "eyJ") { return .None }
+    // A JWT: three parts with a dot between them.
+    let e = run_end(b, i, .Url)
+    for _ in 0..2 {
+        if e >= b.len() || b[e] != '.' { return .None }
+        let next = run_end(b, e + 1, .Url)
+        if next == e + 1 { return .None }
+        e = next
+    }
+    .Some(e)
+}
+
+priv fn tokens(text: str) -> str {
+    let b = std.bytes.of_str(text)
+    let spans: Vec<Span> = []
+    let i: u64 = 0
+    while i < b.len() {
+        if is_letter_or_digit(b[i]) && (i == 0 || !is_word(b[i - 1])) { if token_end(b, i) is .Some(e) { spans.push(Span { from: i, upto: e }); i = e; continue } }
+        i += 1
+    }
+    masked(text, spans)
+}
+
+priv fn add_value(mut all: Vec<str>, value: str, least: u64) {
+    let v = value.trim().clone()
+    if v.len() >= least { all.push(v.clone()) }
+    if v.contains("\n") { for l in std.text.split(v, "\n") { let x = l.trim().clone(); if x.len() >= least { all.push(x) } } }
+}
+
+/// `env`: the variables of whom the text is from. Of those only the secret ones are looked for. `values`: secrets.
+pub fn redact_text(text: str, env: Vec<(str, str)>, values: Vec<str>) -> str {
+    let known: Vec<str> = []
+    for (name, value) in env {
+        if name.starts_with("HERO_INPUT_") || is_secret_name(name) { add_value(mut known, value, LEAST) } else if urls(value) != value { add_value(mut known, value, LEAST_URL) }
+    }
+    for v in values { add_value(mut known, v, LEAST) }
+    // The longest first: so one that has another in it goes as a whole.
+    known.sort_by() { a, b => b.len().cmp(a.len()) }
+    let out = keys(text)
+    for v in known { out = std.text.replace(out, v, MARKER) }
+    tokens(options(assignments(queries(urls(bearers(headers(out)))))))
+}

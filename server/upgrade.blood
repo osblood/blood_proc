@@ -1,0 +1,39 @@
+/// `--upgrade`: the server that runs becomes this program, and all that it keeps runs on.
+namespace proc.upgrade
+
+/// So long may the new one take to answer.
+priv const PATIENCE_MS: u64 = 180000
+
+pub enum Error { Failed { text: str } }
+
+priv fn same(a: str, b: str) -> bool { a != "" && b != "" && (a.starts_with(b) || b.starts_with(a)) }
+
+priv fn is_it(commit: str, before: str, any: bool, waited: u64) -> bool { if any { commit != before || waited > 5000 } else { proc.COMMIT == "" || same(commit, proc.COMMIT) } }
+
+/// `--upgrade`: gives what to say when it is done. `--upgrade=NAME` (`any`): the server of that name becomes what is installed
+/// in its place, also when that is another program than this one, such as the hero_proc in Rust.
+pub fn run(name: str, any: bool) -> str needs { std.sys.Net, std.sys.Env, std.sys.Fs, std.sys.Clock } fails { Error } {
+    let path = rpcbin.socket_of(name)
+    let now = rpcbin.info(path) catch { f => fail Error.Failed { text: "no $name answers on $path: ${f.text}" } }
+    let before = std.enc.hex_str(now.commit.bytes)
+    if !any && same(before, proc.COMMIT) { return "$name is ${proc.COMMIT} already" }
+    let peer = rpcbin.Peer { service: name.clone(), path: path.clone(), session: rpcbin.no_session() }
+    let said: Result<proc.system.UpgradeResult, Error> = try {
+        provide { proc.system.SystemApi.Remote(peer) } {
+            let there = proc.system.SystemApi.info() catch { f => fail Error.Failed { text: f.text } }
+            let own = proc.system.own_program()
+            if !any && there.exe != own { fail Error.Failed { text: "$name runs from ${there.exe}, and this is $own: install this program there first" } }
+            proc.system.SystemApi.upgrade() catch { f => fail Error.Failed { text: f.text } }
+        }
+    }
+    let done = said?
+    let waited: u64 = 300
+    std.sys.Clock.sleep(std.time.millis(300))
+    while waited < PATIENCE_MS {
+        // Of another program we only know that it is not the one before; the same one again is good after a while.
+        if (try rpcbin.info(path)) is .Ok(i) && i.ready && is_it(std.enc.hex_str(i.commit.bytes), before, any, waited) { return "$name is ${done.version} now, and ${done.kept} processes ran on" }
+        std.sys.Clock.sleep(std.time.millis(100))
+        waited += 100
+    }
+    fail Error.Failed { text: "$name does not answer as the new program after ${PATIENCE_MS / 1000} seconds: see its log" }
+}

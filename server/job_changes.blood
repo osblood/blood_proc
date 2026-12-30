@@ -1,0 +1,57 @@
+/// What changes in a row of `jobs` while it runs. Each change says in its `WHERE` what it expects, so whoever comes too
+/// late changes nothing: a job that was stopped stays stopped, and the end of an old attempt does not touch a new one.
+namespace proc.jobs
+
+/// No job leaves these.
+priv const NOT_FINAL: str = "phase NOT IN ('succeeded', 'failed', 'cancelled')"
+
+/// The process runs. False: the job was stopped or deleted meanwhile, and the process must go.
+pub fn note_started(id: i64, attempt: i64, pid: i32, since: Option<u64>, now: i64) -> bool needs { sql.Db } fails { rpcbin.Fault } {
+    let start: Option<i64> = if since is .Some(s) { .Some(s.to_i64()) } else { .None }
+    let n = sql"UPDATE jobs SET phase = 'running', attempt = $attempt, started_at = $now, pid = ${pid.to_i64()}, pid_start = $start, error = '' WHERE id = $id AND ${sql.unsafe_raw(NOT_FINAL)}".exec() catch { e => fail store.broken(e) }
+    n > 0
+}
+
+/// The job is over without a process that ended: it could not start, or nobody knows what became of it.
+pub fn note_failed(id: i64, error: str, attempt: Option<i64>, now: i64) -> bool needs { sql.Db } fails { rpcbin.Fault } {
+    let n = sql"UPDATE jobs SET phase = 'failed', error = $error, attempt = COALESCE($attempt, attempt), finished_at = $now, pid = NULL WHERE id = $id AND ${sql.unsafe_raw(NOT_FINAL)}".exec() catch { e => fail store.broken(e) }
+    n > 0
+}
+
+/// Somebody stopped it. Written before the first signal: so the end of its process is no failure, and is not retried.
+pub fn note_cancelled(id: i64, error: Option<str>, now: i64) -> bool needs { sql.Db } fails { rpcbin.Fault } {
+    let n = sql"UPDATE jobs SET phase = 'cancelled', error = COALESCE($error, error), finished_at = $now, pid = NULL WHERE id = $id AND ${sql.unsafe_raw(NOT_FINAL)}".exec() catch { e => fail store.broken(e) }
+    n > 0
+}
+
+/// The number it has at the hero_proc of the other node.
+pub fn note_elsewhere(id: i64, sid: str) needs { sql.Db } fails { rpcbin.Fault } { let _ = sql"UPDATE jobs SET remote_sid = $sid WHERE id = $id".exec() catch { e => fail store.broken(e) } }
+
+/// How an attempt ended. `next`: the number of the attempt that follows; none when this was the last.
+pub struct Ending { pub id: i64, pub ran: i64, pub phase: Status, pub code: i64, pub error: str = "", pub at: i64, pub next: Option<i64> = .None }
+
+pub fn note_ended(e: Ending) -> bool needs { sql.Db } fails { rpcbin.Fault } {
+    let phase = store.word(e.phase)
+    let n = sql"UPDATE jobs SET phase = $phase, exit_code = ${e.code}, error = ${e.error}, attempt = COALESCE(${e.next}, attempt), finished_at = ${e.at}, pid = NULL
+        WHERE id = ${e.id} AND MAX(attempt, 1) = ${e.ran} AND ${sql.unsafe_raw(NOT_FINAL)}".exec() catch { x => fail store.broken(x) }
+    n > 0
+}
+
+/// All that waits to run, the oldest first: `pending`, and `retrying` after a failed attempt. One question for each: with
+/// `IN` the index is not used, and this is asked with every job.
+pub fn waiting_jobs() -> Vec<JobRow> needs { sql.Db } fails { rpcbin.Fault } {
+    let out: Vec<JobRow> = []
+    for phase in ["pending", "retrying"] {
+        for j in sql"SELECT ${sql.unsafe_raw(JOB_COLUMNS)} FROM jobs WHERE phase = $phase AND archived = 0".query_as<JobRow>() catch { e => fail store.broken(e) } { out.push(j.clone()) }
+    }
+    out.sort_by_key(|j| (j.created_at, j.id))
+    out
+}
+
+pub fn running_jobs() -> Vec<JobRow> needs { sql.Db } fails { rpcbin.Fault } {
+    sql"SELECT ${sql.unsafe_raw(JOB_COLUMNS)} FROM jobs WHERE phase = 'running' ORDER BY id".query_as<JobRow>() catch { e => fail store.broken(e) }
+}
+
+pub fn jobs_of_run(run: i64) -> Vec<JobRow> needs { sql.Db } fails { rpcbin.Fault } {
+    sql"SELECT ${sql.unsafe_raw(JOB_COLUMNS)} FROM jobs WHERE run_id = $run ORDER BY id".query_as<JobRow>() catch { e => fail store.broken(e) }
+}

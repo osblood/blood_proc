@@ -1,0 +1,155 @@
+/// Stopping a service with all that needs it, and bringing those back.
+namespace proc.jobs
+
+/// Those that need `root` and run now, the farthest first.
+pub fn running_dependents(root: str) -> Vec<str> needs { sql.Db, std.sys.Fs } fails { rpcbin.Fault } {
+    let out: Vec<str> = []
+    for d in dependents_of(root, all_services()?) { if summary(d)?.up { out.push(d.clone()) } }
+    out
+}
+
+/// Only this one: what needs it runs on.
+pub fn stop_only(name: str) needs { sql.Db, Keeper, Healths, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.ProcSys, std.tasks.Tasks } fails { rpcbin.Fault } {
+    hold(name)?
+    defer Healths.let_go(name)
+    Healths.start_anew(name)
+    stop_jobs(open_jobs(name)?, true)?
+    archive_ended(name)?
+    Healths.start_anew(name)
+}
+
+pub fn stop_with_dependents(name: str) needs { sql.Db, Keeper, Healths, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.ProcSys, std.tasks.Tasks } fails { rpcbin.Fault } {
+    for d in dependents_of(name, all_services()?) { stop_only(d)? }
+    stop_only(name)?
+}
+
+/// What an earlier stop took down with `root`, as far as it should run and does not.
+priv fn taken_down(root: str) -> Vec<str> needs { sql.Db, std.sys.Fs } fails { rpcbin.Fault } {
+    let out: Vec<str> = []
+    for d in take_taken_down(root)? { let row = service_row(d)?; if row is .Some(s) { if autostarts(s) && !summary(d)?.up { out.push(d.clone()) } } }
+    out
+}
+
+/// Starts them again, the nearest first. One that fails is said in the log, and holds up no other.
+priv fn bring_back(root: str, names: Vec<str>) needs { sql.Db, Keeper, Healths, Places, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Stdio, std.sys.ProcSys, std.tasks.Tasks } {
+    let i = names.len()
+    while i > 0 {
+        i -= 1
+        try { start_service(the_service(names[i])?, .None, false)? } catch { rpcbin.Fault { text, .. } => say("$root: ${names[i]} ran before and does not start again: $text") }
+    }
+}
+
+priv fn want(s: Service, status: ServiceWantedStatus) needs { sql.Db, std.sys.Clock } fails { rpcbin.Fault } { if s.status != status { put_service(Service { status, ..s.clone() })? } }
+
+pub fn begin_service(name: str, by: Option<str>) needs { sql.Db, Keeper, Healths, Places, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Stdio, std.sys.ProcSys, std.tasks.Tasks } fails { rpcbin.Fault } {
+    check_all_there(name)?
+    let s = the_service(name)?
+    if !s.processes.is_empty() {
+        check_conflicts(s)?
+        start_required(s)?
+        want(s, .Start)?
+    }
+    start_service(the_service(name)?, by, false)?
+    bring_back(name, taken_down(name)?)
+}
+
+pub fn end_service(name: str) needs { sql.Db, Keeper, Healths, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.ProcSys, std.tasks.Tasks } fails { rpcbin.Fault } {
+    let s = the_service(name)?
+    want(s, .Stop)?
+    let ran = running_dependents(name)?
+    stop_with_dependents(name)?
+    note_taken_down(name, ran)?
+}
+
+pub fn end_only(name: str) needs { sql.Db, Keeper, Healths, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.ProcSys, std.tasks.Tasks } fails { rpcbin.Fault } {
+    want(the_service(name)?, .Stop)?
+    stop_only(name)?
+}
+
+/// Ends its processes at once; its supervisor cannot be ended so.
+pub fn kill_service(name: str) needs { sql.Db, Keeper, Healths, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.ProcSys } fails { rpcbin.Fault } {
+    if OURSELVES.contains(name) { fail store.refused("$name is the supervisor and cannot be killed; stop it with service_stop instead") }
+    let _ = the_service(name)?
+    Healths.start_anew(name)
+    stop_jobs(open_jobs(name)?, false)?
+}
+
+/// The names under which this program can be a service itself.
+pub const OURSELVES: Vec<str> = ["hero_proc", "hero_proc_server", "blood_proc", "hproc"]
+
+pub fn restart_service(name: str) needs { sql.Db, Keeper, Healths, Places, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Stdio, std.sys.ProcSys, std.tasks.Tasks } fails { rpcbin.Fault } {
+    let s = the_service(name)?
+    if s.processes.is_empty() { fail store.refused("service has no processes") }
+    // Before the stop: when these do not come up, the service had better run on.
+    start_required(s)?
+    let ran = running_dependents(name)?
+    stop_with_dependents(name)?
+    let started: Result<(), rpcbin.Fault> = try { start_service(s, .None, false)? }
+    bring_back(name, ran)
+    if started is .Err(e) { fail e }
+    bring_back(name, taken_down(name)?)
+}
+
+/// Why the new processes cannot run beside the old ones for a moment. None: they can.
+pub fn no_handover(s: Service, runs_now: bool) -> Option<str> {
+    if !(s.handover ?? false) { return .Some("the service has not opted in (set handover = true on the service to allow a brief double-run)") }
+    if s.sockets.is_empty() { return .Some("the service declares no sockets, so there is nothing to hand over") }
+    if !runs_now { return .Some("the service is not running, so there is no old process to keep serving") }
+    for p in s.processes {
+        if p.singleton { return .Some("action '${p.name}' is a singleton — its spawn kills the previous instance, which a handover must keep alive") }
+        if p.kill_other is .Some(_) { return .Some("action '${p.name}' declares kill_other — its spawn clears the ground the old process is standing on") }
+    }
+    .None
+}
+
+/// Without a moment in which nobody answers, when the service can do that; else as a plain restart.
+pub fn restart_beside(name: str) needs { sql.Db, Keeper, Healths, Places, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Stdio, std.sys.ProcSys, std.tasks.Tasks } fails { rpcbin.Fault } {
+    let s = the_service(name)?
+    if s.processes.is_empty() { fail store.refused("service has no processes") }
+    let why = no_handover(s, !summary(name)?.active.is_empty())
+    if why is .None { why = hand_over(s)? }
+    if why is .Some(text) { say("$name: no handover: $text. It is stopped and started."); restart_service(name)? }
+}
+
+/// How long the old processes still answer what they have, after the sockets went over.
+priv const HANDOVER_DRAIN_MS: i64 = 500
+pub const NEXT: str = ".next"
+
+/// None: done. Else why not, and then the old processes still serve.
+priv fn hand_over(s: Service) -> Option<str> needs { sql.Db, Keeper, Healths, Places, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Stdio, std.sys.ProcSys, std.tasks.Tasks } fails { rpcbin.Fault } {
+    let paths = [socket_path(s.name, d) for d in s.sockets]
+    for p in paths { if is_there("$p$NEXT") { std.sys.Fs.remove("$p$NEXT") catch { e => return .Some("cannot clear stale $p$NEXT: ${e.kind}") } } }
+    let old = open_jobs(s.name)?
+    let generation = enqueue(s, Begin { why: "Handover-restart", tags: [HANDOVER] })?
+    let trouble = beside(s, generation, paths)?
+    if trouble is .Some(why) {
+        stop_jobs(jobs_of_generation(s.name, generation)?, false)?
+        let _ = sql"UPDATE jobs SET archived = 1 WHERE service_id = ${s.name} AND generation = $generation".exec() catch { e => fail store.broken(e) }
+        for p in paths { std.sys.Fs.remove("$p$NEXT") ?? () }
+        return .Some(why)
+    }
+    pause(HANDOVER_DRAIN_MS)?
+    stop_jobs(old, true)?
+    archive_ended(s.name)?
+    .None
+}
+
+/// Waits for the new processes, and gives them the sockets.
+priv fn beside(s: Service, generation: i64, paths: Vec<str>) -> Option<str> needs { sql.Db, Healths, Places, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } fails { rpcbin.Fault } {
+    let failed: Result<(), rpcbin.Fault> = try { wait_started(s)? }
+    if failed is .Err(e) { return .Some("the replacement did not start: ${e.text}") }
+    let until = now_ms() + ready_time(s)
+    while true {
+        for j in jobs_of_generation(s.name, generation)? { if is_final(status_of(j.phase)) || j.phase == "retrying" { return .Some("the replacement's '${j.action}' died before its sockets accepted: ${j.error}") } }
+        let shut = [p.clone() for p in paths if !accepts("$p$NEXT")]
+        if shut.is_empty() { break }
+        if now_ms() >= until { return .Some("the replacement never accepted on its $NEXT sockets within ${ready_time(s) / 1000}s: the build is broken, or the program does not know HERO_SOCKET_SUFFIX") }
+        pause(100)?
+    }
+    let over: u64 = 0
+    for p in paths {
+        std.sys.Fs.rename("$p$NEXT", p) catch { e => { if over == 0 { return .Some("cutover of $p failed: ${e.kind}") }; say("${s.name}: $p did not go over: ${e.kind}"); continue } }
+        over += 1
+    }
+    .None
+}

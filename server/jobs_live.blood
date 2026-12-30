@@ -1,0 +1,79 @@
+/// What the domain `jobs` does. This file is yours: `oschema` made it once, and never writes it again.
+namespace proc.jobs
+
+pub layer JobsApi.Live: JobsApi needs { sql.Db, Keeper, Healths, Places, Router, rpcbin.Caller, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Stdio, std.sys.ProcSys, std.tasks.Tasks } {
+    fn service_quick_submit(r#service: ServiceSpec) -> str fails { rpcbin.Fault } { submit_service(service)? }
+    fn service_set_status(req: ServiceStatusUpdate) -> bool fails { rpcbin.Fault } { set_status(req)?; true }
+    fn service_start(sid: str) -> bool fails { rpcbin.Fault } { begin_service(sid, submitter())?; true }
+    fn service_stop(sid: str) -> bool fails { rpcbin.Fault } { end_service(sid)?; true }
+    fn service_stop_one(sid: str) -> bool fails { rpcbin.Fault } { end_only(sid)?; true }
+    fn service_running_dependents(sid: str) -> std.Vec<str> fails { rpcbin.Fault } { running_dependents(the_service(sid)?.name)? }
+    fn service_restart(sid: str) -> bool fails { rpcbin.Fault } { restart_service(sid)?; true }
+    fn service_restart_handover(sid: str) -> bool fails { rpcbin.Fault } { restart_beside(sid)?; true }
+    fn service_kill(sid: str) -> bool fails { rpcbin.Fault } { kill_service(sid)?; true }
+    fn service_status(sid: str) -> ServiceStatus fails { rpcbin.Fault } { service_state(sid)? }
+    fn service_wait(req: ServiceWaitArgs) -> ServiceStatus fails { rpcbin.Fault } { wait_service(req)? }
+    fn service_status_full(sid: str) -> ServiceStatusFull fails { rpcbin.Fault } { service_full(sid)? }
+    fn service_stats(sid: str) -> ResourceStats fails { rpcbin.Fault } { usage_of_service(sid)? }
+    fn service_is_running(sid: str) -> bool fails { rpcbin.Fault } { summary(sid)?.up }
+    fn service_children(sid: str) -> std.Vec<ProcessInfo> fails { rpcbin.Fault } { processes_of(sid)? }
+    fn service_why_blocked(sid: str) -> ServiceWhyBlocked fails { rpcbin.Fault } { why_blocked(sid)? }
+    fn service_logs(req: LogsTailInput) -> std.Vec<str> fails { rpcbin.Fault } { lines_of_service(req)? }
+    fn service_process_list(req: ServiceProcessListArgs) -> std.Vec<JobInfo> fails { rpcbin.Fault } { jobs_of_start(req)? }
+    fn service_status_all() -> std.Vec<ServiceStatusFull> fails { rpcbin.Fault } { all_full()? }
+    fn service_start_all() -> bool fails { rpcbin.Fault } { start_all(submitter())?; true }
+    fn service_stop_all() -> bool fails { rpcbin.Fault } { stop_all()?; true }
+    fn service_restart_failed() -> bool fails { rpcbin.Fault } { restart_failed(submitter())?; true }
+    fn service_tree() -> str fails { rpcbin.Fault } { tree_of(all_services()?) }
+    fn job_create(req: JobCreate) -> str fails { rpcbin.Fault } { create_job(req)? }
+    fn job_query(filter: JobFilter) -> std.Vec<Job> fails { rpcbin.Fault } { query_jobs(filter)? }
+    fn job_query_count(filter: JobFilter) -> u64 fails { rpcbin.Fault } { count_wanted(wanted_of(filter, 1)?)? }
+    fn job_query_info(filter: JobFilter) -> std.Vec<JobInfo> fails { rpcbin.Fault } { query_infos(filter)? }
+    fn job_stop_matching(filter: JobFilter) -> u32 fails { rpcbin.Fault } { stop_chosen(filter)? }
+    fn job_delete_matching(filter: JobFilter) -> u32 fails { rpcbin.Fault } { delete_jobs(chosen_jobs(filter)?)?.to_u32() }
+    fn job_info(sid: str) -> JobInfo fails { rpcbin.Fault } { info_of(the_job(sid)?)? }
+    fn job_wait(req: JobWaitArgs) -> Job fails { rpcbin.Fault } { wait_for_job(req)? }
+    fn job_logs(req: JobLogsArgs) -> std.Vec<JobLogLine> fails { rpcbin.Fault } { logs_of_job(req)? }
+    fn job_stop(sid: str) -> bool fails { rpcbin.Fault } { let j = the_job(sid)?; not_of_service(j, "stop")?; stop_job(j, true)?; true }
+    fn job_restart(sid: str) -> bool fails { rpcbin.Fault } { let j = the_job(sid)?; not_of_service(j, "restart")?; restart_job(j)?; true }
+    fn job_purge(req: JobPurgeArgs) -> u32 fails { rpcbin.Fault } { let old = old_jobs(req.older_than_ms.to_i64(), now_ms())?; if !req.dry_run { for j in old { let _ = drop_job(j)? } }; old.len().to_u32() }
+    fn job_clean() -> u64 fails { rpcbin.Fault } { let over = finished_jobs()?; for j in over { let _ = drop_job(j)? }; over.len() }
+    fn job_is_running(sid: str) -> bool fails { rpcbin.Fault } { the_job(sid)?.phase == "running" }
+    fn job_elapsed_ms(sid: str) -> u64 fails { rpcbin.Fault } { let j = the_job(sid)?; if j.started_at == 0 { 0 } else { std.num.max((if j.finished_at > 0 { j.finished_at } else { now_ms() }) - j.started_at, 0).to_u64() } }
+    fn job_process_stats(sid: str) -> JobStats fails { rpcbin.Fault } { stats_of(the_job(sid)?) }
+    fn job_why_waiting(sid: str) -> WhyWaiting fails { rpcbin.Fault } { why_waiting(sid)? }
+    fn job_graph() -> JobGraph fails { rpcbin.Fault } { graph_of_all()? }
+    fn job_graph_for(req: JobGraphForArgs) -> JobGraph fails { rpcbin.Fault } { graph_of(req.sid)? }
+    fn run_quick_submit(spec: RunSpec) -> str fails { rpcbin.Fault } { submit_run(spec)? }
+    fn run_start(sid: str) -> bool fails { rpcbin.Fault } { start_run(sid)?; true }
+    fn run_stop(sid: str) -> bool fails { rpcbin.Fault } { stop_run(sid, true)?; true }
+    fn run_kill(sid: str) -> bool fails { rpcbin.Fault } { stop_run(sid, false)?; true }
+    fn run_status(sid: str) -> RunStatus fails { rpcbin.Fault } { status_of_run(sid)? }
+    fn run_stats(sid: str) -> RunStats fails { rpcbin.Fault } { stats_of_run(sid)? }
+    fn run_jobs(sid: str) -> std.Vec<JobInfo> fails { rpcbin.Fault } { infos_of(jobs_in(named_run(sid)?)?)? }
+    fn run_logs(req: LogsTailInput) -> std.Vec<str> fails { rpcbin.Fault } { logs_of_run(req)? }
+    fn run_export_prompt(sid: str) -> str fails { rpcbin.Fault } { prompt_of_run(sid)? }
+    fn run_job_add(req: RunJobAdd) -> str fails { rpcbin.Fault } { add_to_run(req)? }
+    fn run_job_remove(req: RunJobRef) -> bool fails { rpcbin.Fault } { remove_from_run(req)?; true }
+    fn run_job_stop(req: RunJobRef) -> bool fails { rpcbin.Fault } { stop_job(job_in_run(req)?, true)?; true }
+    fn run_job_kill(req: RunJobRef) -> bool fails { rpcbin.Fault } { stop_job(job_in_run(req)?, false)?; true }
+    fn run_job_info(req: RunJobRef) -> JobInfo fails { rpcbin.Fault } { info_of(job_in_run(req)?)? }
+    fn run_admin_url(req: RunAdminUrlArgs) -> str fails { rpcbin.Fault } { url_of_run(req)? }
+    fn run_clean() -> u64 fails { rpcbin.Fault } { clean_runs()? }
+    fn run_retry_failed(sid: str) -> std.Vec<str> fails { rpcbin.Fault } { retry_failed(sid)? }
+    fn schedule_enable(sid: str) -> bool fails { rpcbin.Fault } { enable_schedule(sid, true)?; true }
+    fn schedule_disable(sid: str) -> bool fails { rpcbin.Fault } { enable_schedule(sid, false)?; true }
+    fn schedule_trigger(sid: str) -> bool fails { rpcbin.Fault } { let _ = trigger(sid)?; true }
+    fn schedule_trigger_job(sid: str) -> str fails { rpcbin.Fault } { trigger(sid)? }
+    fn schedule_clean() -> u64 fails { rpcbin.Fault } { clean_schedules()? }
+    fn schedule_next(req: ScheduleNextArgs) -> std.Vec<rpcbin.Time> fails { rpcbin.Fault } { next_starts(req)? }
+    fn cron_check(req: CronCheckArgs) -> CronCheck fails { rpcbin.Fault } { check_cron(req) }
+    fn services_status_all() -> std.Vec<ServiceStatusFull> fails { rpcbin.Fault } { all_full()? }
+    fn services_start_all() -> bool fails { rpcbin.Fault } { start_all(submitter())?; true }
+    fn services_stop_all() -> bool fails { rpcbin.Fault } { stop_all()?; true }
+    fn services_restart_failed() -> bool fails { rpcbin.Fault } { restart_failed(submitter())?; true }
+    fn services_tree() -> str fails { rpcbin.Fault } { tree_of(all_services()?) }
+    fn jobs_find(filter: JobFilter) -> std.Vec<JobInfo> fails { rpcbin.Fault } { query_infos(filter)? }
+    fn jobs_stop(filter: JobFilter) -> u32 fails { rpcbin.Fault } { stop_chosen(filter)? }
+    fn jobs_delete(filter: JobFilter) -> u32 fails { rpcbin.Fault } { delete_jobs(chosen_jobs(filter)?)?.to_u32() }
+}

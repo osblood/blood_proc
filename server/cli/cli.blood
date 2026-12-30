@@ -1,0 +1,101 @@
+/// The command line of hero_proc: every command is a few calls to the service that runs.
+namespace proc.cli
+
+priv fn last_word(g: words.Got) -> str { words.last(g.command.path) }
+
+/// What `--help` of the program says about these commands.
+pub fn groups_help() -> str {
+    let rows = table("").below("")
+    let out = "\nCommands for the service that runs (each has --help):\n"
+    for (name, line) in rows { out.push("  ${pad(name, 20)} $line\n") }
+    out
+}
+
+/// Is this a command of ours? Options that go with every command may stand before it.
+pub fn is_ours(args: Vec<str>) -> bool {
+    let p = table("")
+    let i: u64 = 0
+    while i < args.len() {
+        let a = args[i].clone()
+        if !a.starts_with("-") { return a == "help" || p.group(a) is .Some(_) || p.command(a) is .Some(_) }
+        let known: Option<words.Mark> = .None
+        for m in p.marks { if a == "-${m.short}" || a == "--${m.long}" || (m.value != "" && a.starts_with("--${m.long}=")) { known = .Some(m.clone()) } }
+        let .Some(m) = known else { return false }
+        i += if m.value != "" && !a.contains("=") { 2 } else { 1 }
+    }
+    false
+}
+
+/// `tool`: how the person calls the program, for what we tell them to type. `name`: the service.
+pub fn run(name: str, tool: str, args: Vec<str>) -> u8
+    needs { std.os.Libc, std.sys.Env, std.sys.Net, std.sys.Fs, std.sys.FsSys, std.sys.Tty, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks }
+{
+    let p = table(tool)
+    let g = p.read(args) catch { words.Halt.Asked { text } => { std.sys.Stdio.write_out(std.bytes.of_str("$text\n")) ?? (); return 0 }, words.Halt.Wrong { text } => { note(text); return 2 } }
+    try { obey(p, g, name, tool)?; 0 } catch { Trouble { text } => { note("Error: $text"); 1 } }
+}
+
+priv fn obey(p: words.Program, g: words.Got, name: str, tool: str)
+    needs { std.os.Libc, std.sys.Env, std.sys.Net, std.sys.Fs, std.sys.FsSys, std.sys.Tty, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } fails { Trouble }
+{
+    let json = g.one("format") == "json"
+    if json && !g.command.tag { fail bad("--format json: this command has no JSON output (list/get-style commands only)") }
+    let on_terminal = g.command.path == "attach"
+    if on_terminal && (g.has("output") || g.has("quiet")) { fail bad("--output / --quiet cannot be used with an interactive terminal command") }
+    if g.maybe("output") is .Some(file) {
+        let fd = std.sys.Fs.open(file, std.sys.OpenHow.Truncate) catch { e => fail bad("--output $file: ${e.kind}") }
+        defer std.sys.Fs.close(move fd) ?? ()
+        provide { Term.To(std.os.Fd.borrow(fd).raw_fd(), json) } { reach(p, g, name, tool)? }
+        return
+    }
+    provide { Term.To(if g.has("quiet") { -1 } else { 1 }, json) } { reach(p, g, name, tool)? }
+}
+
+/// The service that `--socket` names: the folder of a socket has its name.
+priv fn socket_at(path: str) -> (str, str) {
+    let parts = std.text.split(path, "/")
+    if parts.len() < 2 { return (CONTRACT_NAME.clone(), path.clone()) }
+    // We speak the binary protocol; the other socket beside it is for JSON.
+    let last = parts.len() - 1
+    if parts[last] == "rpc.sock" { parts[last] = "rpc_bin.sock" }
+    (parts[last - 1].clone(), std.text.join(parts, "/"))
+}
+
+priv const CONTRACT_NAME: str = "hero_proc"
+
+/// Opens a session, and does what was asked in it.
+priv fn reach(p: words.Program, g: words.Got, own: str, tool: str)
+    needs { Term, std.os.Libc, std.sys.Env, std.sys.Net, std.sys.Fs, std.sys.FsSys, std.sys.Tty, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } fails { Trouble }
+{
+    if g.command.path == "completion" { install_completion(p, g.one("SHELL"))?; return }
+    let (name, path) = if g.maybe("socket") is .Some(s) { socket_at(s) } else { (own.clone(), rpcbin.socket_of(own)) }
+    let _ = rpcbin.info(path) catch { f => fail bad("Failed to connect to $name daemon: ${f.text}\nIs $name running?") }
+    // Our own service knows us without a session, so this works too when hero_router does not run. Another Hero does not.
+    let here = path == rpcbin.socket_of(own)
+    let peer = if here { rpcbin.Peer { service: name.clone(), path: path.clone(), session: rpcbin.no_session() } } else { command_line.connect(name) catch { f => fail bad("no session at hero_router for a call to $name: ${f.text}") } }
+    peer.path = path
+    let end: Result<(), Trouble> = try {
+        provide { Reach.At(peer), proc.jobs.JobsApi.Remote(peer), proc.jobs.JobsRows.Remote(peer), proc.logs.LogsApi.Remote(peer), proc.ssh.SshApi.Remote(peer), proc.system.SystemApi.Remote(peer), proc.pty.PtyApi.Remote(peer) } { choose(g, name, tool)? }
+    }
+    if !here { let _ = try command_line.disconnect(peer) }
+    end?
+}
+
+priv fn choose(g: words.Got, name: str, tool: str)
+    needs { Reach, Term, proc.jobs.JobsApi, proc.jobs.JobsRows, proc.logs.LogsApi, proc.ssh.SshApi, proc.system.SystemApi, proc.pty.PtyApi, std.os.Libc, std.sys.Env, std.sys.Net, std.sys.Fs, std.sys.FsSys, std.sys.Tty, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } fails { Trouble }
+{
+    let path = g.command.path.clone()
+    match std.text.split(path, " ")[0] {
+        "job" => job_command(g, tool)?,
+        "run" => run_command(g, tool)?,
+        "log" => log_command(g)?,
+        "ssh" => ssh_command(g, tool)?,
+        "system" => system_command(g, name)?,
+        "debug" => system_command(g, name)?,
+        "ping" => system_command(g, name)?,
+        "health" => system_command(g, name)?,
+        "shutdown" => system_command(g, name)?,
+        "attach" => attach(g.one("NAME"))?,
+        _ => service_command(g, g.one("NAME"), tool)?,
+    }
+}

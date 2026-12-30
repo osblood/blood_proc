@@ -1,0 +1,68 @@
+/// How a host is known here: `box:22`, or `[fe80::1%eth0]:22` for an IPv6 address.
+namespace ssh
+
+pub enum Error { Says { text: str } }
+
+fn no(text: str) -> Error { Error.Says { text: text.clone() } }
+
+/// The address in its one right form, with its zone. None: this is no IPv6 address.
+pub fn ipv6(host: str) -> Option<str> {
+    let address = host.clone()
+    let zone = ""
+    if (try host.find("%")) is .Ok(i) {
+        address = host[0..i].clone()
+        zone = host[i..host.len()].clone()
+        if zone.len() < 2 || !is_word(zone[1..zone.len()]) { return .None }
+    }
+    let a = std.sys.Ipv6Addr.parse(address) catch { _ => return .None }
+    .Some("${a.text()}$zone")
+}
+
+fn is_word(s: str) -> bool {
+    for i in 0..s.len() { let c = s.byte(i); if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '-' || c == '_' || c == '.') { return false } }
+    s != ""
+}
+
+/// Without the brackets of an IPv6 address.
+pub fn bare(host: str) -> str {
+    let h = host.trim()
+    let from: u64 = if h.starts_with("[") { 1 } else { 0 }
+    let to = if h.ends_with("]") && h.len() > from { h.len() - 1 } else { h.len() }
+    h[from..to].clone()
+}
+
+pub fn host_id(host: str, port: u16) -> str {
+    let h = bare(host)
+    if ipv6(h) is .Some(a) { "[$a]:$port" } else { "$h:$port" }
+}
+
+/// The name that older versions of hero_proc gave the same host, when it was another one.
+pub fn old_id(host: str, port: u16) -> Option<str> { let old = "$host:$port"; if old == host_id(host, port) { .None } else { .Some(old) } }
+
+/// What a person writes for a host that is known: `host`, `host:port`, `::1` or `[::1]:22`. Gives both names.
+pub fn ids_of(text: str) -> (str, Option<str>) fails { Error } {
+    let t = text.trim().clone()
+    let host = t.clone()
+    let port: u16 = 22
+    if t.starts_with("[") {
+        let close = t.find("]") catch { _ => fail no("'$t': no closing ']'") }
+        host = t[1..close].clone()
+        let rest = t[close + 1..t.len()].clone()
+        if rest != "" {
+            if !rest.starts_with(":") { fail no("'$t': expected ':port' after ']'") }
+            port = port_in(t, rest[1..rest.len()])?
+        }
+    } else if ipv6(t) is .None && (try t.rfind(":")) is .Ok(i) {
+        host = t[0..i].clone()
+        if host.contains(":") && ipv6(host) is .None { fail no("'$t': not a host, host:port, IPv6 address or [addr]:port") }
+        port = port_in(t, t[i + 1..t.len()])?
+    }
+    if host == "" { fail no("'$t': no host") }
+    (host_id(host, port), old_id(host, port))
+}
+
+fn port_in(all: str, text: str) -> u16 fails { Error } {
+    let n = std.num.parse_u64(text) catch { _ => fail no("'$all': '$text' is not a port") }
+    if n > 65535 { fail no("'$all': '$text' is not a port") }
+    n.to_u16()
+}

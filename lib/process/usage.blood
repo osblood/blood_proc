@@ -1,0 +1,33 @@
+/// What a process uses.
+namespace process
+
+@derive(Copy) pub struct Usage { pub cpu_ticks: u64, pub memory: u64, pub began: u64 }
+
+/// Linux counts at 100 a second on every machine a Hero runs on, and has pages of 4096 bytes there.
+pub const TICKS: u64 = 100
+priv const PAGE: u64 = 4096
+
+/// From /proc/<pid>/stat: the time in the program and in the kernel, the pages in memory, and the tick it began at.
+pub fn usage_of(line: str) -> Option<Usage> {
+    let at: Option<u64> = .None
+    let bytes = std.bytes.of_str(line)
+    for i in 0..bytes.len() { if bytes[i] == ')' { at = .Some(i) } }
+    let .Some(close) = at else { return .None }
+    if close + 2 >= line.len() { return .None }
+    let f = std.text.split(line[close + 2..line.len()].trim(), " ")
+    if f.len() < 22 { return .None }
+    try { .Some(Usage { cpu_ticks: std.num.parse_u64(f[11])? + std.num.parse_u64(f[12])?, began: std.num.parse_u64(f[19])?, memory: std.num.parse_u64(f[21])? * PAGE }) } catch { _ => .None }
+}
+
+pub fn usage(pid: i32) -> Option<Usage> needs { std.sys.Fs } { usage_of(std.sys.Fs.read_text("/proc/$pid/stat") catch { _ => return .None }) }
+
+/// How long the box is up, in ticks.
+pub fn ticks_now() -> u64 needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text("/proc/uptime") catch { _ => return 0 }
+    let whole = text.split(" ")[0].split(".")
+    let secs = std.num.parse_u64(whole[0]) catch { _ => return 0 }
+    secs * TICKS + if whole.len() > 1 { std.num.parse_u64(whole[1]) catch { _ => 0 } } else { 0 }
+}
+
+/// Of one processor, between two looks: 150 is one and a half.
+pub fn percent(before: u64, after: u64, ticks: u64) -> f64 { if ticks == 0 || after < before { 0.0 } else { (after - before).to_f64() * 100.0 / ticks.to_f64() } }

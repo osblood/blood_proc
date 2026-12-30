@@ -1,0 +1,37 @@
+namespace process
+
+test "output is cut in lines, however it comes in" {
+    let l = Lines.new()
+    assert l.take(std.bytes.of_str("one\r\ntw").view_of()) == ["one"]
+    assert l.take(std.bytes.of_str("o\n\nthree").view_of()) == ["two", ""]
+    assert l.last() == .Some("three") && l.last() is .None
+    let bad = std.bytes.Bytes.new()
+    bad.push_byte(255); bad.push_str("x\n")
+    assert l.take(bad.view_of()) == ["\u{fffd}x"]
+}
+
+test "names of signals" {
+    assert signal_number("SIGTERM") == .Some(15) && signal_number("int") == .Some(2) && signal_number("9") == .Some(9)
+    assert signal_number("SIGNOTHING") is .None && signal_number("0") is .None && signal_number("") is .None
+}
+
+priv fn close(s: Started) needs { std.os.Libc } { std.sys.close_raw(s.out); std.sys.close_raw(s.err) }
+priv fn now() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1000000 }
+
+test "one that does not listen is killed, with its children" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc } {
+        // A child that ignores it too; `ready` says that both do.
+        let s = start(sh("trap '' TERM; (trap '' TERM; sleep 30) & sleep 0.1; echo ready; wait; sleep 30"))?
+        let buf = std.bytes.Bytes.zeroed(64)
+        let n = std.sys.read_raw(s.out, mut buf.slice_mut(0, 64))?
+        assert n == 6
+        assert below(s.pid).len() == 1
+        let from = now()
+        let stop = begin_stop(s.pid, SIGTERM, 200, false, from)
+        assert !stop.is_over(now())
+        while !stop.is_over(now()) { let _ = ended(s.pid); std.sys.Clock.sleep(std.time.millis(10)) }
+        assert !stop.failed() && now() >= from + 200 && now() < from + 2000
+        assert group_members(s.pid).is_empty()
+        close(s)
+    }
+}

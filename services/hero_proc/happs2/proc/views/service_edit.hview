@@ -1,0 +1,304 @@
+# Service Editor (PROC-SVC-S03): create a service, or edit one. General
+# fields on the left, its processes on the right, one open at a time. What is
+# saved is the stored record with the changed fields laid over it
+# (PROC-SVC-R32), so nothing that is not shown here gets lost. Checked before
+# anything is sent (PROC-SVC-R33); the form stays filled when hero_proc
+# refuses (PROC-SVC-R34); leaving with changes asks (PROC-SVC-R38).
+view service_edit "Edit service"
+
+import "widgets/frame"
+import "widgets/proc"
+import "widgets/exec"
+
+use hero_proc.jobs
+
+# "" = a new service.
+state name: string = "" route
+state loaded: bool = False
+state dirty: bool = False
+state advanced: bool = False
+# The service as it is typed, `f`, and its processes: `p` is the open one,
+# written back when another opens.
+state f: {} = {name="", description="", restart="on-failure", class="user", status="start", critical=false, handover=false, require_ready=false, dependency_names=[], after=[], wants=[], conflicts=[], tags=[], sockets=[], secrets=[], probes=[]}
+state procs: [{}] = [exec_form(blank_exec("", true), 1)]
+state p: {} = exec_form(blank_exec("", true), 1)
+state next_k: int = 2
+state find: string = ""
+state tried: bool = False
+state error: string = ""
+state error_code: int = 0
+state leaving: bool = False
+# After a save: the service runs still with what it was before.
+state stale: bool = False
+
+let creating = name == ""
+query spec = hero_proc.jobs.service_get(sid=name)
+    remote
+    when !creating
+query names = hero_proc.jobs.service_list()
+    remote
+query taken = hero_proc.jobs.service_exists(sid=f.name.trim())
+    remote
+    when creating && f.name.trim() != ""
+    debounce 300ms
+query now_state = hero_proc.jobs.service_status(sid=name)
+    remote
+    when !creating
+
+# A probe asks a service from outside if it is well: what, where, how often.
+fn probe_error(x: {}) -> string = x.endpoint.trim() == "" ? "A probe needs a place to ask" : x.kind == "tcp" && !x.endpoint.contains(":") ? "A TCP probe is a host and a port: 127.0.0.1:8080" : x.kind == "http" && !x.endpoint.startsWith("http") ? "An HTTP probe needs a whole address: http://…" : ""
+
+let stored = spec.?value.orValue({})
+let all_procs = procs.map(x, x.id == p.id ? p : x)
+let proc_names = all_procs.map(x, x.name.trim())
+let known = names.?value.orValue([])
+let name_err = f.name.trim() == "" ? "Name is required" : creating && !f.name.trim().matches("^[a-z0-9_]+$") ? "Lowercase letters, digits and _ only" : creating && taken.?value.orValue(false) ? "A service called " + f.name.trim() + " exists already: the name is taken" : ""
+let twice = proc_names.filter(n, n != "" && proc_names.filter(m, m == n).size() > 1).distinct()
+let proc_errs = (size(all_procs) == 0 ? ["Add at least one process"] : []) + all_procs.map(x, error_list(exec_errors(x)).map(e, (x.name == "" ? "a process without a name" : x.name) + ": " + e)).flatten() + twice.map(n, "Two processes are called " + n)
+let gone = f.dependency_names.filter(d, names.?value.hasValue() && !(d in known))
+let dep_err = gone.map(d, d + " is not a service").join("; ")
+let probe_err = f.probes.map(x, probe_error(x)).filter(e, e != "").first().orValue("")
+let problems = [name_err, dep_err, probe_err].filter(x, x != "") + proc_errs
+let opts = known.filter(n, n != f.name.trim() && n.contains(find.trim().lowerAscii())).map(n, {key=n, label=n})
+
+action fill = local
+    do
+        set f = {name=name, description=stored.?description.orValue(""), restart=string(stored.?restart.orValue("on-failure")), class=string(stored.?class.orValue("user")), status=string(stored.?status.orValue("start")), \
+            critical=stored.?critical.orValue(false), handover=stored.?handover.orValue(false), require_ready=stored.?require_ready.orValue(false), dependency_names=stored.?dependency_names.orValue([]), after=stored.?after.orValue([]), wants=stored.?wants.orValue([]), \
+            conflicts=stored.?conflicts.orValue([]), tags=stored.?tags.orValue([]), sockets=stored.?sockets.orValue([]), secrets=stored.?secrets.orValue([]), probes=stored.?probes.orValue([])}
+        set procs = stored.?processes.orValue([]).transformList(i, x, exec_form(x, i + 1))
+        set p = procs.first().orValue({id=0})
+        set next_k = size(procs) + 1
+        set dirty = False
+        set loaded = True
+
+# A new service that should run is started, then shown.
+action start_new(sid: string) = call hero_proc.jobs.service_start(sid=sid)
+    remote
+    on ok: go service(name=sid)
+    on err
+        toast error ("Saved, but it did not start: " + err.message)
+        go service(name=sid)
+
+action restart(sid: string) = call hero_proc.jobs.service_restart(sid=sid)
+    remote
+    on ok
+        toast ok ("Restarting " + sid)
+        go service(name=sid)
+    on err
+        toast error ("Saved, but it did not restart: " + err.message)
+        go service(name=sid)
+
+# The stored record with the form over it. How long it may sleep is left to
+# the Router app.
+action save = call hero_proc.jobs.service_set(data={ipv4_ports=[], ipv6_ports=[]}.merge(stored).merge({name=f.name.trim(), description=f.description, class=f.class, restart=f.restart, status=f.status, critical=f.critical, handover=f.handover, require_ready=f.require_ready, \
+    dependency_names=f.dependency_names, after=f.after, wants=f.wants, conflicts=f.conflicts, tags=f.tags, sockets=f.sockets, secrets=f.secrets, probes=f.probes, processes=all_procs.map(x, exec_spec(x))}))
+    remote
+    on ok
+        set error = ""
+        set error_code = 0
+        set dirty = False
+        toast ok ((creating ? "Created " : "Saved ") + f.name.trim())
+        if creating && f.status == "start": start_new(sid=f.name.trim())
+        if creating && f.status != "start": go service(name=f.name.trim())
+        # What runs keeps its old definition until it starts again.
+        if !creating && string(now_state.?value.?state.orValue("")) in ["running", "starting", "retrying"]: set stale = True
+        if !creating && !(string(now_state.?value.?state.orValue("")) in ["running", "starting", "retrying"]): go service(name=name)
+    on err
+        set error = err.message
+        set error_code = err.code
+        set tried = True
+        # A dependency may have gone since the form loaded: read the
+        # services again so the field marks the one that is missing.
+        reload names
+
+action open_proc(k: int) = local
+    do
+        set procs = all_procs
+        set p = procs.filter(x, x.id == k).first().orValue(p)
+
+# The first name that is free: the service's own, then with a number.
+fn free_name(base: string, used: [string]) -> string = ([base] + lists.range(size(used) + 2).map(i, base + "_" + string(i + 2))).filter(n, n != "" && !(n in used)).first().orValue(base)
+
+action add_proc = local
+    do
+        set procs = all_procs
+        set p = exec_form(blank_exec(free_name(f.name.trim() == "" ? "main" : f.name.trim(), procs.map(x, x.name.trim())), true), next_k)
+        set procs = procs + [p]
+        set next_k = next_k + 1
+        set dirty = True
+
+action remove_proc(k: int) = local
+    do
+        set procs = all_procs.filter(x, x.id != k)
+        set p = procs.first().orValue({id=0})
+        set dirty = True
+
+component ProbeRow()
+    bind probe: {} = {}
+    event remove()
+    event change()
+    Column gap=2
+        Row gap=2 align=end wrap=true
+            Field "Ask"
+                Select ["tcp", "http", "open_rpc_socket", "open_rpc_http"] labels=["TCP", "HTTP", "RPC over a socket", "RPC over HTTP"] value<=>probe.kind width="180px"
+                    on change: emit change()
+            Column grow=1 width="200px"
+                Field "Where"
+                    TextInput value<=>probe.endpoint placeholder={tcp="127.0.0.1:8080", http="http://127.0.0.1:8080/health", open_rpc_socket="/path/to/rpc.sock", open_rpc_http="http://127.0.0.1:8080/rpc"}[?probe.kind].orValue("")
+                        on input: emit change()
+            Button "Remove" size=sm tone=danger
+                on click: emit remove()
+        Row gap=3 align=end wrap=true
+            Field "Every"
+                DurationInput value<=>probe.interval_ms ms=true units=["seconds", "minutes"]
+                    on change: emit change()
+            Field "Answer within"
+                DurationInput value<=>probe.timeout_ms ms=true units=["seconds", "minutes"]
+                    on change: emit change()
+            Field "Failed after"
+                NumberInput value<=>probe.consecutive_failures_to_red min=1 max=100 width="100px"
+                    on change: emit change()
+            Field "First wait"
+                DurationInput value<=>probe.start_period_ms ms=true units=["seconds", "minutes"] empty="none"
+                    on change: emit change()
+            if probe.kind == "http"
+                Field "Status" hint="0: any below 500"
+                    NumberInput value<=>probe.expect_status min=0 max=599 width="100px"
+                        on change: emit change()
+
+ProcFrame "service_edit" dirty=dirty crumbs=([{label="Processes", to="main"}, {label="Services", to="services"}] + (creating ? [{label="New service", to=""}] : [{label=name, to="service?name=" + name}, {label="Edit", to=""}]))
+    if !loaded && !creating && spec.?value.hasValue()
+        Debounce "load"
+            on settle: fill()
+    PageHead (creating ? "New service" : "Edit " + name) sub=(creating ? "A service hero_proc supervises: one or more processes" : "Changes apply on the next start")
+        Button "Cancel"
+            on click
+                if dirty: set leaving = True
+                if !dirty && creating: go services
+                if !dirty && !creating: go service(name=name)
+        Button (save.running ? "Saving…" : "Save") tone=primary disabled=(save.running || (!creating && !dirty))
+            on click
+                set tried = True
+                if size(problems) == 0: save()
+    if !creating
+        LoadError of=spec title="Could not load the service" method="hero_proc.jobs.service_get" retry=true
+            on retry: reload spec
+    if stored.?sources.orValue([]).size() > 0
+        Alert "This service tracks an upstream source: an update may rewrite this definition." tone=warning
+    if error != ""
+        LoadError error={message=error, code=error_code, method="hero_proc.jobs.service_set"} hint=(error.contains("dependency_names") ? "A dependency it names is no longer a service: remove it, or create that service first" : "") title=((creating ? "Create" : "Save") + " failed: service_set refused the definition. Your changes are kept.") method="hero_proc.jobs.service_set"
+    if tried && size(problems) > 0
+        Alert problems.join("; ") title="Fix before saving" tone=danger
+    if !loaded && !creating && !spec.?error.hasValue()
+        Skeleton rows=8
+    else
+        Grid columns=2 gap=5 min=380
+            Column gap=3
+                Heading "General"
+                Field "Name" error=(tried || f.name != "" ? name_err : "") hint=(creating ? "lowercase letters, digits and _; the service's key" : "Read-only: the name is the service's key")
+                    if creating
+                        TextInput value<=>f.name placeholder="my_service"
+                            on input: set dirty = True
+                    else
+                        Text f.name weight=bold mono=true
+                Field "Description"
+                    TextInput value<=>f.description placeholder="what it is for"
+                        on input: set dirty = True
+                Row gap=4 wrap=true
+                    Field "Restart"
+                        Segmented ["always", "on-failure", "never"] labels=["always", "on failure", "never"] value<=>f.restart
+                            on change: set dirty = True
+                    Field "Class" hint="system: left alone by Stop all and Start all"
+                        Segmented ["user", "system"] value<=>f.class
+                            on change: set dirty = True
+                Field "Wanted" hint={start="It runs, also after a restart of hero_proc", stop="It stays down until somebody starts it", ignore="hero_proc leaves it alone", spec="Only its definition is kept"}[?f.status].orValue("")
+                    Segmented ["start", "stop", "ignore", "spec"] labels=["start", "stop", "ignore", "definition only"] value<=>f.status
+                        on change: set dirty = True
+                Switch "Critical: flag loudly" value<=>f.critical
+                    on change: set dirty = True
+                Field "Dependencies" error=dep_err hint="They run before it does, and stop after it"
+                    SearchSelect opts value<=>f.dependency_names text<=>find placeholder="Add a service…" empty="No such service"
+                        on change: set dirty = True
+                Field "Tags"
+                    TagInput value<=>f.tags placeholder="Add a tag"
+                        on change: set dirty = True
+                El tag="button" class="btn" label="Advanced"
+                    on click: set advanced = !advanced
+                    El ((advanced ? "▾ " : "▸ ") + "Advanced: probes, secrets, sockets, order") tag="span"
+                if advanced || (tried && probe_err != "")
+                    Column gap=4
+                        Column gap=2
+                            Row gap=2 align=center
+                                Text ("Probes (" + string(size(f.probes)) + ")") weight=bold
+                                Spacer
+                                Button "Add a probe" size=sm
+                                    on click
+                                        set f.probes = f.probes + [{kind="tcp", endpoint="", interval_ms=5000, timeout_ms=1000, consecutive_failures_to_red=3, start_period_ms=15000, expect_status=0}]
+                                        set dirty = True
+                            if tried && probe_err != ""
+                                Text probe_err tone=danger
+                            for i, x in f.probes key i max 20
+                                ProbeRow probe<=>f.probes[i]
+                                    on change: set dirty = True
+                                    on remove
+                                        set f.probes = f.probes.transformList(j, y, j != i, y)
+                                        set dirty = True
+                            Switch "What needs it waits until the probes are good" value<=>f.require_ready
+                                on change: set dirty = True
+                        Field "Secrets" hint="Names only. The router keeps the values and gives them to it when it starts; one that is missing stops the start"
+                            TagInput value<=>f.secrets placeholder="FORGE_TOKEN"
+                                on change: set dirty = True
+                        Field "Sockets" hint="Unix socket paths it owns"
+                            TagInput value<=>f.sockets placeholder="local/my_service/rpc.sock"
+                                on change: set dirty = True
+                        Field "Start after" hint="Only the order: it starts also when they do not"
+                            SearchSelect opts value<=>f.after text<=>find placeholder="Add a service…" empty="No such service"
+                                on change: set dirty = True
+                        Field "Wants" hint="Started with it, never waited for"
+                            SearchSelect opts value<=>f.wants text<=>find placeholder="Add a service…" empty="No such service"
+                                on change: set dirty = True
+                        Field "Conflicts" hint="Stopped before it starts"
+                            SearchSelect opts value<=>f.conflicts text<=>find placeholder="Add a service…" empty="No such service"
+                                on change: set dirty = True
+                        Switch "Handover: restart without dropping connections" value<=>f.handover
+                            on change: set dirty = True
+            Column gap=3
+                Row gap=2 align=center
+                    Heading ("Processes (" + string(size(all_procs)) + ")")
+                    Spacer
+                    Button "Add a process" size=sm
+                        on click: add_proc()
+                # The open process is drawn on its own, outside the list, so
+                # typing in it does not redraw its fields.
+                if p.id > 0
+                    Card
+                        Column gap=3
+                            Row gap=2 align=center
+                                Text ("▾ " + (p.name != "" ? p.name : "new process")) weight=bold
+                                Spacer
+                                Button "Remove" size=sm tone=danger
+                                    on click: remove_proc(k=p.id)
+                            ExecFields kind="process" others=proc_names errors=exec_errors(p) tried=tried name_label="Process name" job<=>p
+                                on change: set dirty = True
+                for x in all_procs.filter(x, x.id != p.id) key x.id max 30
+                    El tag="button" class="btn" label=("Open process " + x.name)
+                        on click: open_proc(k=x.id)
+                        El ("▸ " + (x.name == "" ? "(no name)" : x.name) + " · " + x.interpreter + " · " + x.script.split("\n").first().orValue("")) tag="span"
+                if size(procs) == 0
+                    EmptyState "No process yet: add one"
+    Confirm "Discard your changes?" open=leaving effect="What you changed in this form is not saved." verb="Discard"
+        on confirm
+            set leaving = False
+            set dirty = False
+            if creating: go services
+            if !creating: go service(name=name)
+        on cancel: set leaving = False
+    Modal ("Restart " + name + " now?") open=stale width=460
+        on close: go service(name=name)
+        Text "It is saved. The service still runs with what it was before: the change counts from its next start."
+        slot actions
+            Button "Later"
+                on click: go service(name=name)
+            Button "Restart now" tone=primary disabled=restart.running
+                on click: restart(sid=name)

@@ -1,0 +1,188 @@
+/// What a job runs, as hero_proc keeps it in `jobs.spec_json`, `services.spec_json` and `schedules.spec_json`. The
+/// text is that of Rust, so that either program can open the file of the other. It differs from the wire in what is
+/// left out, in what a missing field means, and in the older names that a row can still have.
+namespace proc.jobs
+
+@derive(std.Json)
+priv struct StoredDep {
+    @std.Json(alias: "action") priv job: str,
+    priv dep_type: DepType,
+}
+
+@derive(std.Json, Copy)
+priv struct StoredRetry {
+    priv max_attempts: u32,
+    priv delay_ms: u64 = 1000,
+    priv backoff: bool = false,
+    @std.Json(omit_empty: true) priv max_delay_ms: Option<u64> = .None,
+    priv stability_period_ms: u64 = 30000,
+    priv start_timeout_ms: u64 = 30000,
+}
+
+@derive(std.Json, Copy)
+priv struct StoredCheckPolicy {
+    priv interval_ms: u64 = 10000,
+    priv timeout_ms: u64 = 5000,
+    priv retries: u32 = 3,
+    priv start_period_ms: u64 = 0,
+}
+
+@derive(std.Json)
+priv struct StoredCheck {
+    priv tcp_port: u16 = 0,
+    priv http_url: str = "",
+    priv expect_status: u16 = 0,
+    priv openrpc_socket: str = "",
+    priv openrpc_http_url: str = "",
+    @std.Json(omit_empty: true) priv health_check_policy: Option<StoredCheckPolicy> = .None,
+}
+
+@derive(std.Json)
+priv struct StoredKill {
+    @std.Json(omit_empty: true) priv process_filters: Vec<str> = [],
+    @std.Json(omit_empty: true) priv port: Vec<u16> = [],
+    @std.Json(omit_empty: true) priv socket: Vec<str> = [],
+}
+
+@derive(std.Json)
+pub struct StoredSpec {
+    priv name: str,
+    priv script: str,
+    priv interpreter: Interpreter = .Bash,
+    @std.Json(omit_empty: true) priv dir: Option<str> = .None,
+    @std.Json(omit_empty: true) priv env: Map<str, str> = Map.new(),
+    @std.Json(omit_empty: true) priv args: Map<str, str> = Map.new(),
+    @std.Json(omit_empty: true) priv env_defaults: Map<str, str> = Map.new(),
+    priv timeout_ms: u64 = 0,
+    @std.Json(omit_empty: true) priv depends_on: Vec<StoredDep> = [],
+    @std.Json(omit_empty: true) priv tags: Vec<str> = [],
+    @std.Json(omit_empty: true) priv description: Option<str> = .None,
+    priv stop_signal: str = "SIGTERM",
+    priv stop_timeout_ms: u64 = 10000,
+    @std.Json(omit_empty: true) priv retry_policy: Option<StoredRetry> = .None,
+    @std.Json(omit_empty: true) priv health_checks: Vec<StoredCheck> = [],
+    @std.Json(omit_empty: true) priv kill_other: Option<StoredKill> = .None,
+    priv log_level_max: u8 = 5,
+    priv tty: bool = false,
+    priv is_process: bool = false,
+    priv singleton: bool = false,
+    @std.Json(omit_empty: true) priv target: Option<ExecTarget> = .None,
+    @std.Json(omit_empty: true) priv ssh_copy: Option<SshCopy> = .None,
+    @std.Json(omit_empty: true) priv ssh_tunnel: Option<SshTunnel> = .None,
+    @std.Json(omit_empty: true) priv ai: Option<AiOptions> = .None,
+}
+
+/// `""` is how the wire says "none" for a text.
+priv fn given(x: str) -> Option<str> { if x == "" { .None } else { .Some(x.clone()) } }
+
+/// A text of blanks only is none as well: so hero_proc takes what a caller filled in.
+priv fn filled_in(x: Option<str>) -> Option<str> { if x is .Some(t) && t.trim() != "" { .Some(t.clone()) } else { .None } }
+
+/// A local target is no target.
+priv fn target_kept(x: Option<ExecTarget>) -> Option<ExecTarget> {
+    let .Some(t) = x else { return .None }
+    if t.kind == ExecTargetKind.Local { return .None }
+    .Some(ExecTarget {
+        kind: t.kind,
+        node: filled_in(t.node),
+        host: filled_in(t.host),
+        port: if t.port == .Some(0) { .None } else { t.port },
+        user: filled_in(t.user),
+        ssh_key: filled_in(t.ssh_key),
+    })
+}
+
+priv fn retry_kept(r: RetryPolicy) -> StoredRetry {
+    StoredRetry { max_attempts: r.max_attempts, delay_ms: r.delay_ms, backoff: r.backoff, max_delay_ms: r.max_delay_ms, stability_period_ms: r.stability_period_ms, start_timeout_ms: r.start_timeout_ms }
+}
+
+priv fn retry_shown(r: StoredRetry) -> RetryPolicy {
+    RetryPolicy { max_attempts: r.max_attempts, delay_ms: r.delay_ms, backoff: r.backoff, max_delay_ms: r.max_delay_ms, stability_period_ms: r.stability_period_ms, start_timeout_ms: r.start_timeout_ms }
+}
+
+priv fn check_kept(c: HealthCheck) -> StoredCheck {
+    StoredCheck {
+        tcp_port: c.tcp_port, http_url: c.http_url.clone(), expect_status: c.expect_status, openrpc_socket: c.openrpc_socket.clone(), openrpc_http_url: c.openrpc_http_url.clone(),
+        health_check_policy: if c.health_check_policy is .Some(p) { .Some(StoredCheckPolicy { interval_ms: p.interval_ms, timeout_ms: p.timeout_ms, retries: p.retries, start_period_ms: p.start_period_ms }) } else { .None },
+    }
+}
+
+priv fn check_shown(c: StoredCheck) -> HealthCheck {
+    HealthCheck {
+        tcp_port: c.tcp_port, http_url: c.http_url.clone(), expect_status: c.expect_status, openrpc_socket: c.openrpc_socket.clone(), openrpc_http_url: c.openrpc_http_url.clone(),
+        health_check_policy: if c.health_check_policy is .Some(p) { .Some(HealthCheckPolicy { interval_ms: p.interval_ms, timeout_ms: p.timeout_ms, retries: p.retries, start_period_ms: p.start_period_ms }) } else { .None },
+    }
+}
+
+/// From the wire to the row.
+pub fn spec_kept(s: ExecSpec) -> StoredSpec {
+    StoredSpec {
+        name: s.name.clone(),
+        script: s.script.clone(),
+        interpreter: s.interpreter,
+        dir: given(s.dir),
+        env: s.env.clone(),
+        args: if s.args is .Some(m) { m.clone() } else { Map.new() },
+        env_defaults: if s.env_defaults is .Some(m) { m.clone() } else { Map.new() },
+        timeout_ms: s.timeout_ms,
+        depends_on: [StoredDep { job: d.job.clone(), dep_type: d.dep_type } for d in s.depends_on],
+        tags: s.tags.clone(),
+        description: given(s.description),
+        stop_signal: if s.stop_signal == "" { "SIGTERM" } else { s.stop_signal.clone() },
+        stop_timeout_ms: s.stop_timeout_ms,
+        retry_policy: if s.retry_policy is .Some(r) { .Some(retry_kept(r)) } else { .None },
+        health_checks: [check_kept(c) for c in s.health_checks],
+        kill_other: if s.kill_other is .Some(k) { .Some(StoredKill { process_filters: k.process_filters.clone(), port: k.port.clone(), socket: k.socket.clone() }) } else { .None },
+        log_level_max: s.log_level_max,
+        tty: s.tty,
+        is_process: s.is_process,
+        singleton: s.singleton,
+        target: target_kept(s.target),
+        ssh_copy: s.ssh_copy.clone(),
+        ssh_tunnel: if s.ssh_tunnel is .Some(t) { .Some(SshTunnel { bind_socket: filled_in(t.bind_socket), dest_socket: filled_in(t.dest_socket), health_path: filled_in(t.health_path), ..t.clone() }) } else { .None },
+        ai: if s.ai is .Some(a) { .Some(AiOptions { persona: filled_in(a.persona), aiconfig: filled_in(a.aiconfig), mode: a.mode, approval: a.approval }) } else { .None },
+    }
+}
+
+/// How a job begins that we make ourselves, as hero_proc has it: with time to end well, and all its lines kept. On the wire
+/// both are 0 when nobody says anything, and then it is killed at once.
+pub fn plain_spec() -> ExecSpec { ExecSpec { name: "", interpreter: .Bash, stop_signal: "SIGTERM", stop_timeout_ms: 10000, log_level_max: 5 } }
+
+/// From the row to the wire.
+pub fn spec_shown(s: StoredSpec) -> ExecSpec {
+    ExecSpec {
+        name: s.name.clone(),
+        script: s.script.clone(),
+        interpreter: s.interpreter,
+        dir: s.dir.clone() ?? "",
+        env: s.env.clone(),
+        args: if s.args.is_empty() { .None } else { .Some(s.args.clone()) },
+        env_defaults: if s.env_defaults.is_empty() { .None } else { .Some(s.env_defaults.clone()) },
+        timeout_ms: s.timeout_ms,
+        depends_on: [JobDep { job: d.job.clone(), dep_type: d.dep_type } for d in s.depends_on],
+        tags: s.tags.clone(),
+        description: s.description.clone() ?? "",
+        stop_signal: s.stop_signal.clone(),
+        stop_timeout_ms: s.stop_timeout_ms,
+        retry_policy: if s.retry_policy is .Some(r) { .Some(retry_shown(r)) } else { .None },
+        health_checks: [check_shown(c) for c in s.health_checks],
+        kill_other: if s.kill_other is .Some(k) { .Some(KillOther { process_filters: k.process_filters.clone(), port: k.port.clone(), socket: k.socket.clone() }) } else { .None },
+        log_level_max: s.log_level_max,
+        tty: s.tty,
+        is_process: s.is_process,
+        singleton: s.singleton,
+        target: target_kept(s.target),
+        ssh_copy: s.ssh_copy.clone(),
+        ssh_tunnel: s.ssh_tunnel.clone(),
+        ai: s.ai.clone(),
+    }
+}
+
+/// The text for `spec_json` of a job.
+pub fn spec_text(s: ExecSpec) -> str { std.json.encode(spec_kept(s)) }
+
+/// The spec in a row. A text that is none gives an empty spec, as in Rust: the row stays visible and can be deleted.
+pub fn spec_of(text: str) -> ExecSpec {
+    let stored = std.json.decode<StoredSpec>(text) catch { _ => StoredSpec { name: "", script: "" } }
+    spec_shown(stored)
+}

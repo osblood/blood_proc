@@ -1,0 +1,73 @@
+/// Who a pid is. The kernel gives numbers out again, so a stored pid says nothing without the moment it began.
+namespace process
+
+@derive(Copy) pub struct Stat { pub parent: i32, pub group: i32, pub state: u8, pub ticks: u64 }
+
+/// The fields of /proc/<pid>/stat. The name is between brackets and may hold spaces and brackets itself.
+pub fn stat_of(line: str) -> Option<Stat> {
+    let at: Option<u64> = .None
+    let bytes = std.bytes.of_str(line)
+    for i in 0..bytes.len() { if bytes[i] == ')' { at = .Some(i) } }
+    let .Some(close) = at else { return .None }
+    if close + 2 >= line.len() { return .None }
+    let f = std.text.split(line[close + 2..line.len()].trim(), " ")
+    if f.len() < 20 || f[0].is_empty() { return .None }
+    let ticks = std.num.parse_u64(f[19]) catch { _ => return .None }
+    let parent = std.num.parse_i64(f[1]) catch { _ => return .None }
+    let group = std.num.parse_i64(f[2]) catch { _ => return .None }
+    .Some(Stat { parent: parent.to_i32(), group: group.to_i32(), state: f[0].byte(0), ticks })
+}
+
+pub fn stat(pid: i32) -> Option<Stat> needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text("/proc/$pid/stat") catch { _ => return .None }
+    stat_of(text)
+}
+
+/// Bit 62 says that it is ticks since the boot and no time of day: so hero_proc stores it (`BOOT_TICKS_TAG`).
+/// Ticks do not move when the clock of the box is set, a time of day does.
+pub const BOOT_TICKS: u64 = 4611686018427387904
+
+/// Linux counts these ticks at 100 in a second, on every machine a Hero runs on.
+priv const TICKS_IN_SECOND: u64 = 100
+
+/// When it began, as hero_proc keeps it beside the pid.
+pub fn began(pid: i32) -> Option<u64> needs { std.sys.Fs } { if stat(pid) is .Some(s) { .Some(s.ticks | BOOT_TICKS) } else { .None } }
+
+/// The second the box booted, from the text of /proc/stat.
+pub fn boot_second_of(text: str) -> Option<u64> {
+    for line in std.text.split(text, "\n") {
+        if line.starts_with("btime ") { return .Some(std.num.parse_u64(line[6..line.len()].trim()) catch { _ => return .None }) }
+    }
+    .None
+}
+
+/// Whether a stored start is that of a process which began at `ticks`. A start without the bit is from an older
+/// hero_proc: seconds since 1970.
+pub fn is_start(since: u64, ticks: u64, boot_second: Option<u64>) -> bool {
+    if since & BOOT_TICKS != 0 { return since == (ticks | BOOT_TICKS) }
+    if boot_second is .Some(b) { since == b + ticks / TICKS_IN_SECOND } else { false }
+}
+
+priv fn boot_second() -> Option<u64> needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text("/proc/stat") catch { _ => return .None }
+    boot_second_of(text)
+}
+
+/// Whether this is still that process, and not one that has ended and waits to be asked.
+pub fn is_live(pid: i32, since: Option<u64>) -> bool needs { std.sys.Fs } {
+    let .Some(s) = stat(pid) else { return false }
+    if s.state == 'Z' || s.state == 'X' { return false }
+    let .Some(t) = since else { return true }
+    is_start(t, s.ticks, if t & BOOT_TICKS != 0 { .None } else { boot_second() })
+}
+
+/// The processes of a group that still run. `signal(group, 0, true)` cannot say it: it also counts one that has
+/// ended and waits for its parent, and a child whose parent we stopped waits for init.
+pub fn group_members(group: i32) -> Vec<i32> needs { std.sys.Fs } {
+    let found: Vec<i32> = []
+    for entry in std.sys.Fs.list("/proc") catch { _ => return found } {
+        let pid = std.num.parse_i64(entry.name) catch { _ => continue }
+        if stat(pid.to_i32()) is .Some(s) && s.group == group && s.state != 'Z' && s.state != 'X' { found.push(pid.to_i32()) }
+    }
+    found
+}

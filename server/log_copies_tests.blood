@@ -1,0 +1,7 @@
+namespace proc.jobs
+
+test "a line of a job goes to hero_logger, and no other" {
+    let l = log_files.Line { src: "core.web.7", at: 1767000000, level: 5, tags: ["job:7", "stream:stderr", "flow:f1"], text: "a \"b\"" }
+    let one = copies_of([l.clone(), log_files.Line { src: "proc.flow", ..l.clone() }, log_files.Line { src: "core.web.x", ..l.clone() }])
+    assert one.trim() == r#"{"src":"proc.job.web","level":"error","message":"a \"b\"","at":1767000000,"ctx":0,"tags":["job:7","stream:stderr","flow:f1","action:web"]}"# && one.ends_with("}\n")
+}

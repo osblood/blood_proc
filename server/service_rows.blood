@@ -1,0 +1,211 @@
+/// The table `services`, and `cascade_stopped`: what a stop took down with it.
+namespace proc.jobs
+
+@derive(std.Json)
+priv struct StoredOrder {
+    priv after: Vec<str> = [],
+    priv r#requires: Vec<str> = [],
+    priv wants: Vec<str> = [],
+    priv conflicts: Vec<str> = [],
+}
+
+/// hero_proc writes the kind and its fields between the others, so all kinds are one struct here.
+@derive(std.Json)
+priv struct StoredProbe {
+    priv kind: ServiceProbeKind,
+    @std.Json(omit_empty: true) priv address: Option<str> = .None,
+    @std.Json(omit_empty: true) priv socket: Option<str> = .None,
+    @std.Json(omit_empty: true) priv url: Option<str> = .None,
+    @std.Json(omit_empty: true) priv expect_status: Option<u16> = .None,
+    priv interval_ms: u64 = 5000,
+    priv timeout_ms: u64 = 1000,
+    priv consecutive_failures_to_red: u32 = 3,
+    priv start_period_ms: u64 = START_PERIOD_MS,
+}
+
+@derive(std.Json)
+priv struct StoredSource {
+    priv kind: ServiceSourceKind,
+    priv repo: str = "",
+    priv tag: str = "",
+    priv asset: str = "",
+    priv git_ref: str = "",
+    priv subpath: str = "",
+    priv url: str = "",
+    priv path: str = "",
+    priv digest: str = "",
+    priv dest: str = "",
+}
+
+@derive(std.Json, Copy)
+priv struct StoredSleep { priv never_sleep: bool = false, @std.Json(omit_empty: true) priv idle_sleep_secs: Option<u64> = .None }
+
+@derive(std.Json)
+priv struct StoredService {
+    priv name: str,
+    priv description: str = "",
+    priv status: ServiceWantedStatus = .Start,
+    priv restart: ServiceRestartPolicy = .OnFailure,
+    priv class: ServiceClass = .User,
+    priv critical: bool = false,
+    priv processes: Vec<StoredSpec> = [],
+    priv dependencies: StoredOrder = StoredOrder {},
+    @std.Json(omit_empty: true) priv probe: Option<StoredProbe> = .None,
+    @std.Json(omit_empty: true) priv source: Option<StoredSource> = .None,
+    @std.Json(omit_empty: true) priv sleep: Option<StoredSleep> = .None,
+    @std.Json(omit_empty: true) priv sockets: Vec<str> = [],
+    priv require_ready: bool = false,
+    priv handover: bool = false,
+    @std.Json(omit_empty: true) priv tags: Option<Vec<str>> = .None,
+    @std.Json(omit_empty: true) priv secrets: Vec<str> = [],
+}
+
+@derive(std.Json) priv struct StoredConfig { priv r#service: StoredService }
+
+/// How long a service may take before a probe that fails counts, when it does not say.
+pub const START_PERIOD_MS: u64 = 15000
+
+priv fn probe_kept(p: ServiceProbe) -> StoredProbe {
+    let end: Option<str> = .Some(p.endpoint.clone())
+    StoredProbe {
+        kind: p.kind,
+        address: if p.kind == ServiceProbeKind.Tcp { end.clone() } else { .None },
+        socket: if p.kind == ServiceProbeKind.OpenRpcSocket { end.clone() } else { .None },
+        url: if p.kind == ServiceProbeKind.Http || p.kind == ServiceProbeKind.OpenRpcHttp { end } else { .None },
+        expect_status: if p.kind == ServiceProbeKind.Http { .Some(p.expect_status ?? 0) } else { .None },
+        interval_ms: p.interval_ms,
+        timeout_ms: p.timeout_ms,
+        consecutive_failures_to_red: p.consecutive_failures_to_red,
+        start_period_ms: p.start_period_ms ?? START_PERIOD_MS,
+    }
+}
+
+priv fn probe_shown(p: StoredProbe) -> ServiceProbe {
+    ServiceProbe {
+        kind: p.kind,
+        endpoint: either(either(p.address, p.socket), p.url) ?? "",
+        interval_ms: p.interval_ms,
+        timeout_ms: p.timeout_ms,
+        consecutive_failures_to_red: p.consecutive_failures_to_red,
+        start_period_ms: .Some(p.start_period_ms),
+        expect_status: .Some(p.expect_status ?? 0),
+    }
+}
+
+/// The text of a service. Of more than one probe or source only the first is kept.
+pub fn service_text(s: Service) -> str {
+    std.json.encode(StoredConfig { r#service: StoredService {
+        name: s.name.clone(),
+        description: s.description.clone(),
+        status: s.status,
+        restart: s.restart,
+        class: s.class,
+        critical: s.critical,
+        processes: [spec_kept(p) for p in s.processes],
+        dependencies: StoredOrder { after: s.after.clone() ?? [], r#requires: s.dependency_names.clone(), wants: s.wants.clone() ?? [], conflicts: s.conflicts.clone() ?? [] },
+        probe: if s.probes.is_empty() { .None } else { .Some(probe_kept(s.probes[0])) },
+        source: if s.sources is .Some(l) && !l.is_empty() { .Some(StoredSource { kind: l[0].kind, repo: l[0].repo.clone(), tag: l[0].tag.clone(), asset: l[0].asset.clone(), git_ref: l[0].git_ref.clone(), subpath: l[0].subpath.clone(), url: l[0].url.clone(), path: l[0].path.clone(), digest: l[0].digest.clone(), dest: l[0].dest.clone() }) } else { .None },
+        sleep: if s.sleep is .Some(z) { .Some(StoredSleep { never_sleep: z.never_sleep, idle_sleep_secs: z.idle_sleep_secs }) } else { .None },
+        sockets: s.sockets.clone(),
+        require_ready: s.require_ready,
+        handover: s.handover ?? false,
+        tags: if s.tags.is_empty() { .None } else { .Some(s.tags.clone()) },
+        secrets: s.secrets.clone() ?? [],
+    } })
+}
+
+pub fn service_of_text(text: str) -> Option<Service> {
+    let c = std.json.decode<StoredConfig>(text) catch { _ => return .None }
+    let s = c.r#service
+    .Some(Service {
+        sid: if s.name == "" { .None } else { .Some(s.name.clone()) },
+        name: s.name.clone(),
+        description: s.description.clone(),
+        status: s.status,
+        restart: s.restart,
+        class: s.class,
+        critical: s.critical,
+        processes: [spec_shown(p) for p in s.processes],
+        dependency_names: s.dependencies.r#requires.clone(),
+        after: .Some(s.dependencies.after.clone()),
+        wants: .Some(s.dependencies.wants.clone()),
+        conflicts: .Some(s.dependencies.conflicts.clone()),
+        probes: if s.probe is .Some(p) { [probe_shown(p)] } else { [] },
+        sources: if s.source is .Some(o) { .Some([ServiceSource { kind: o.kind, repo: o.repo.clone(), tag: o.tag.clone(), asset: o.asset.clone(), git_ref: o.git_ref.clone(), subpath: o.subpath.clone(), url: o.url.clone(), path: o.path.clone(), digest: o.digest.clone(), dest: o.dest.clone() }]) } else { .None },
+        sockets: s.sockets.clone(),
+        require_ready: s.require_ready,
+        handover: .Some(s.handover),
+        tags: s.tags.clone() ?? [],
+        secrets: .Some(s.secrets.clone()),
+        sleep: if s.sleep is .Some(z) { .Some(ServiceSleep { never_sleep: z.never_sleep, idle_sleep_secs: z.idle_sleep_secs }) } else { .None },
+    })
+}
+
+/// The first when it is given, else the second.
+priv fn either<T: std.Clone>(a: Option<T>, b: Option<T>) -> Option<T> { if a is .Some(_) { a.clone() } else { b.clone() } }
+
+/// What a caller sends, on what is kept: a field that is left out keeps its value, an empty list clears it. So a client
+/// that does not know a field cannot erase it.
+pub fn merged(s: Service, kept: Option<Service>) -> Service {
+    let .Some(old) = kept else { return s.clone() }
+    let probes = s.probes.clone()
+    if !probes.is_empty() && !old.probes.is_empty() {
+        let was = old.probes[0]
+        let p = probes[0].clone()
+        probes = [ServiceProbe { start_period_ms: either(p.start_period_ms, was.start_period_ms), expect_status: if was.kind == ServiceProbeKind.Http { either(p.expect_status, was.expect_status) } else { p.expect_status }, ..p }]
+    }
+    Service {
+        after: either(s.after, old.after),
+        wants: either(s.wants, old.wants),
+        conflicts: either(s.conflicts, old.conflicts),
+        sources: either(s.sources, old.sources),
+        secrets: either(s.secrets, old.secrets),
+        sleep: either(s.sleep, old.sleep),
+        probes,
+        ..s.clone()
+    }
+}
+
+pub fn service_row(name: str) -> Option<Service> needs { sql.Db } fails { rpcbin.Fault } {
+    let text = sql"SELECT spec_json FROM services WHERE name = $name".scalar_opt<str>() catch { e => fail store.broken(e) }
+    if text is .Some(t) { service_of_text(t) } else { .None }
+}
+
+pub fn all_services() -> Vec<Service> needs { sql.Db } fails { rpcbin.Fault } {
+    let found: Vec<Service> = []
+    for r in sql"SELECT spec_json FROM services ORDER BY name".query_as<SpecText>() catch { e => fail store.broken(e) } {
+        if service_of_text(r.spec_json) is .Some(s) { found.push(s.clone()) }
+    }
+    found
+}
+
+pub fn put_service(s: Service) needs { sql.Db, std.sys.Clock } fails { rpcbin.Fault } {
+    let now = now_ms()
+    let text = service_text(s)
+    let _ = sql"INSERT INTO services (name, spec_json, created_at, updated_at) VALUES (${s.name}, $text, $now, $now) ON CONFLICT (name) DO UPDATE SET spec_json = excluded.spec_json, updated_at = excluded.updated_at".exec() catch { e => fail store.broken(e) }
+}
+
+pub fn drop_service(name: str) -> bool needs { sql.Db } fails { rpcbin.Fault } {
+    let _ = sql"DELETE FROM cascade_stopped WHERE root = $name OR dependent = $name".exec() catch { e => fail store.broken(e) }
+    let n = sql"DELETE FROM services WHERE name = $name".exec() catch { e => fail store.broken(e) }
+    n > 0
+}
+
+@derive(sql.Row) priv struct Dependent { priv dependent: str }
+
+/// Remembers what a stop of `root` took down, after what is there: a second stop finds nothing running, and must not
+/// forget what the first one stopped.
+pub fn note_taken_down(root: str, dependents: Vec<str>) needs { sql.Db } fails { rpcbin.Fault } {
+    let next = sql"SELECT COALESCE(MAX(seq), -1) + 1 FROM cascade_stopped WHERE root = $root".scalar<i64>() catch { e => fail store.broken(e) }
+    for d in dependents {
+        let _ = sql"INSERT OR IGNORE INTO cascade_stopped (root, dependent, seq) VALUES ($root, $d, $next)".exec() catch { e => fail store.broken(e) }
+        next += 1
+    }
+}
+
+/// What was taken down, in that order. It is forgotten as it is read: a start brings each back once.
+pub fn take_taken_down(root: str) -> Vec<str> needs { sql.Db } fails { rpcbin.Fault } {
+    let rows = sql"SELECT dependent FROM cascade_stopped WHERE root = $root ORDER BY seq".query_as<Dependent>() catch { e => fail store.broken(e) }
+    let _ = sql"DELETE FROM cascade_stopped WHERE root = $root".exec() catch { e => fail store.broken(e) }
+    [r.dependent.clone() for r in rows]
+}

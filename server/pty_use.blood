@@ -1,0 +1,352 @@
+/// Looking at a session, typing in it, and ending it.
+namespace proc.pty
+
+pub const BATCH_MOST: u64 = 16384
+pub const READ_MOST: u64 = 262144
+pub const WAIT_MOST_MS: u32 = 20000
+/// So long a call waits for a program that does not read what is typed.
+priv const TYPE_MS: i64 = 5000
+priv const RIGHTS_MS: i64 = 5000
+
+/// Who asks: this box, or somebody by the key of his router.
+pub fn asker() -> proc.jobs.Asker needs { rpcbin.Caller } {
+    let who = rpcbin.Caller.who()
+    if who.box { return proc.jobs.Asker { who: proc.jobs.LOCAL, admin: true } }
+    proc.jobs.Asker { who: "peer:${who.router_key ?? who.user_key ?? "unknown"}", admin: who.admin }
+}
+
+/// The rules of this box. When hero_router does not answer, the last ones hold; without any, only this box may.
+pub fn rights() -> proc.jobs.Rights needs { proc.jobs.Ttys, proc.jobs.Router, std.sys.Net, std.sys.Clock, std.sys.Stdio } {
+    let now = proc.jobs.now_ms()
+    let last: Option<(i64, proc.jobs.Rights)> = .None
+    proc.jobs.Ttys.hall() { mut h => last = h.rights.clone() }
+    if last is .Some(l) && now - l.0 < RIGHTS_MS { return l.1.clone() }
+    let fresh = try {
+        let rules = proc.jobs.secret(proc.jobs.RIGHTS_SECRET)?
+        let policy = proc.jobs.secret(proc.jobs.POLICY_SECRET)?
+        proc.jobs.rights_of(rules ?? "", policy ?? "")
+    } catch { e => { if last is .Some(l) { return l.1.clone() }; proc.jobs.say("the rules for terminals cannot be read, so only this box may open one: ${e.text}"); return proc.jobs.only_us() } }
+    proc.jobs.Ttys.hall() { mut h => h.rights = .Some((now, fresh.clone())) }
+    fresh
+}
+
+/// The job of a session that is there.
+fn live(sid: str) -> i64 needs { sql.Db, proc.jobs.Ttys } fails { tty.Trouble } {
+    let id = proc.jobs.job_id(sid) catch { _ => fail tty.Trouble.NotFound { text: "pty session '$sid' not found" } }
+    let there = proc.jobs.Ttys.tty(id) { mut _t => () }
+    if there { return id }
+    let row = proc.jobs.job_row(id) catch { e => fail tty.Trouble.Internal { text: e.text.clone() } }
+    if row is .Some(j) && proc.jobs.spec_of(j.spec_json).tty {
+        if !proc.jobs.is_final(proc.jobs.status_of(j.phase)) { fail tty.Trouble.Busy { text: "pty session '$sid' is still starting" } }
+        fail tty.Trouble.NotFound { text: "pty session '$sid' is gone (${j.phase}): its process ended or the supervisor restarted" }
+    }
+    fail tty.Trouble.NotFound { text: "pty session '$sid' not found" }
+}
+
+/// The same, when who asks has this right for it.
+pub fn allowed(sid: str, right: str) -> i64 needs { sql.Db, proc.jobs.Ttys, proc.jobs.Router, rpcbin.Caller, std.sys.Net, std.sys.Clock, std.sys.Stdio } fails { tty.Trouble } {
+    let r = rights()
+    let id = live(sid)?
+    let name = ""
+    let owner = ""
+    let _ = proc.jobs.Ttys.tty(id) { mut t => name = t.launch.name.clone(); owner = t.launch.owner.clone() }
+    r.need_for(asker(), right, name, owner)?
+    id
+}
+
+pub fn shown(id: i64) -> PtyInfo needs { proc.jobs.Ttys, std.sys.Clock } fails { tty.Trouble } {
+    let now = proc.jobs.now_ms().to_u64()
+    let out: Option<PtyInfo> = .None
+    let _ = proc.jobs.Ttys.tty(id) { mut t => out = .Some(shown_of(mut t, now)) }
+    if out is .Some(i) { i.clone() } else { fail tty.Trouble.NotFound { text: "pty session '${proc.jobs.sid_of(id)}' not found" } }
+}
+
+fn right_start(number: u64, given: str) fails { tty.Trouble } {
+    if given == "" { return }
+    if tty.number("incarnation", given)? != number { fail tty.Trouble.WrongIncarnation { current: number } }
+}
+
+fn new_seat() -> str needs { std.sys.Random } fails { tty.Trouble } { let raw: Vec<u8> = std.sys.Random.bytes(12) catch { _ => fail tty.Trouble.Invalid { text: "no random numbers" } }; std.enc.hex_str(raw) }
+
+pub fn attach(req: PtyAttach) -> PtyAttachResult
+    needs { sql.Db, proc.jobs.Ttys, proc.jobs.Audience, rpcbin.Live, proc.jobs.Router, rpcbin.Caller, std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { tty.Trouble }
+{
+    let id = allowed(req.sid, "view")?
+    let a = asker()
+    let writes = try allowed(req.sid, "write")
+    let may_type = writes is .Ok(_)
+    let again = (req.resume_attachment_id ?? "").clone()
+    let epoch: Option<u64> = if req.resume_epoch is .Some(e) && e != "" { .Some(tty.number("resume_epoch", e)?) } else { .None }
+    let op = if (req.op_id ?? "") == "" { "" } else { "attach:${req.sid}:${req.op_id ?? ""}" }
+    let now = proc.jobs.now_ms()
+    let fresh = new_seat()?
+    if op != "" { proc.jobs.Ttys.hall() { mut h => if h.gave(a.who, op, now) is .Some(seat) { again = seat.clone(); epoch = .None } } }
+    let number: u64 = 0
+    let _ = proc.jobs.Ttys.tty(id) { mut t => number = t.number }
+    right_start(number, req.incarnation ?? "")?
+    let got: Result<PtyAttachResult, tty.Trouble> = .Err(tty.Trouble.NotFound { text: "pty session '${req.sid}' not found" })
+    let changed = false
+    let _ = proc.jobs.Ttys.tty(id) { mut t =>
+        let types = req.role == PtyRole.Writer && may_type && t.gone is .None
+        got = match try t.seats.attach(a.who, types, again, epoch, fresh, now.to_u64()) { .Ok(g) => { changed = g.changed; .Ok(granted(mut t, g, now.to_u64())) }, .Err(e) => .Err(e) }
+    }
+    let out = got?
+    if op != "" { proc.jobs.Ttys.hall() { mut h => h.note(a.who, op, out.attachment_id, now) } }
+    if changed { proc.jobs.tell_lease(id, now) }
+    out
+}
+
+pub fn take_over(req: PtyTakeover) -> PtyAttachResult
+    needs { sql.Db, proc.jobs.Ttys, proc.jobs.Audience, rpcbin.Live, proc.jobs.Router, rpcbin.Caller, std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { tty.Trouble }
+{
+    let id = allowed(req.sid, "takeover")?
+    let a = asker()
+    let now = proc.jobs.now_ms()
+    let fresh = new_seat()?
+    let got: Result<PtyAttachResult, tty.Trouble> = .Err(tty.Trouble.Invalid { text: "the session has exited" })
+    let _ = proc.jobs.Ttys.tty(id) { mut t => if t.gone is .None { got = match try t.seats.take_over(a.who, req.attachment_id ?? "", fresh, now.to_u64()) { .Ok(g) => .Ok(granted(mut t, g, now.to_u64())), .Err(e) => .Err(e) } } }
+    let out = got?
+    proc.jobs.tell_lease(id, now)
+    out
+}
+
+pub fn detach(req: PtyDetach) needs { sql.Db, proc.jobs.Ttys, proc.jobs.Audience, rpcbin.Live, proc.jobs.Router, rpcbin.Caller, std.sys.Net, std.sys.Clock, std.sys.Stdio } fails { tty.Trouble } {
+    let id = allowed(req.sid, "view")?
+    let a = asker()
+    let got: Result<bool, tty.Trouble> = .Ok(false)
+    let _ = proc.jobs.Ttys.tty(id) { mut t => got = try t.seats.detach(a.who, req.attachment_id) }
+    if got? { proc.jobs.tell_lease(id, proc.jobs.now_ms()) }
+}
+
+/// The bytes of a batch.
+fn typed_of(b: PtyBatch) -> (u64, Vec<u8>) fails { tty.Trouble } {
+    let seq = tty.number("seq", b.seq)?
+    if b.data_b64.len() * 3 / 4 > BATCH_MOST + 2 { fail tty.Trouble.Limit { text: "an input batch carries at most $BATCH_MOST bytes" } }
+    let bytes = std.enc.base64_decode_vec(std.bytes.of_str(b.data_b64), .Standard) catch { _ => fail tty.Trouble.Invalid { text: "data_b64: this is not base64" } }
+    if bytes.len() > BATCH_MOST { fail tty.Trouble.Limit { text: "an input batch carries at most $BATCH_MOST bytes" } }
+    (seq, bytes)
+}
+
+/// Puts the batches in order behind what waits. What is there already is not typed again.
+fn take_batches(mut t: proc.jobs.Tty, seat: str, epoch: u64, batches: Vec<(u64, Vec<u8>)>, now: i64) -> PtyWriteResult fails { tty.Trouble } {
+    let again: u32 = 0
+    let queued: u32 = 0
+    t.seats.check(seat, epoch, now.to_u64()) catch { e => { t.counted.stale += 1; fail e } }
+    for (seq, bytes) in batches {
+        let turn = t.seats.turn(seq, bytes) catch { e => { if e is .InputConflict { .. } { t.counted.conflicts += 1 } else { t.counted.gaps += 1 }; fail e } }
+        match turn {
+            .Again => { again += 1; t.counted.again += 1 },
+            .Wait => queued += 1,
+            .Waits => (),
+            .Type => {
+                let next: Option<(u64, Vec<u8>)> = .Some((seq, bytes.clone()))
+                while next is .Some(n) {
+                    let one = n.clone()
+                    if !t.push(one.1, now) { fail tty.Trouble.Busy { text: "the PTY is not accepting input; retry" } }
+                    t.seats.typed(one.0, one.1)
+                    t.counted.typed += one.1.len()
+                    t.counted.batches += 1
+                    next = t.seats.next()
+                }
+            },
+        }
+    }
+    t.seats.touch(seat, now.to_u64())
+    PtyWriteResult { applied_seq: "${t.seats.applied()}", duplicates: again, queued }
+}
+
+/// Waits until all that was typed is with the program, but not for ever.
+pub fn type_out(id: i64) -> bool needs { proc.jobs.Ttys, std.sys.Clock, std.tasks.Tasks } {
+    let until = proc.jobs.now_ms() + TYPE_MS
+    while true {
+        if !proc.jobs.Ttys.flush(id) { return false }
+        let left: u64 = 0
+        let _ = proc.jobs.Ttys.tty(id) { mut t => left = t.waiting.len() }
+        // The keeper goes on with what is left.
+        if left == 0 || proc.jobs.now_ms() >= until { return true }
+        std.tasks.sleep(std.time.millis(2)) catch { _ => return true }
+    }
+    true
+}
+
+pub fn write(req: PtyWrite) -> PtyWriteResult
+    needs { sql.Db, proc.jobs.Ttys, proc.jobs.Router, rpcbin.Caller, std.sys.Net, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } fails { tty.Trouble }
+{
+    let id = allowed(req.sid, "write")?
+    let over = false
+    let number: u64 = 0
+    let _ = proc.jobs.Ttys.tty(id) { mut t => over = t.gone is .Some(_); number = t.number }
+    if over { fail tty.Trouble.NotFound { text: "the session has exited" } }
+    let epoch = tty.number("writer_epoch", req.writer_epoch)?
+    if tty.number("incarnation", req.incarnation)? != number {
+        let _ = proc.jobs.Ttys.tty(id) { mut t => t.counted.stale += 1 }
+        fail tty.Trouble.WrongIncarnation { current: number }
+    }
+    let batches: Vec<(u64, Vec<u8>)> = []
+    for b in req.batches { batches.push(typed_of(b)?) }
+    batches.sort_by_key { b => b.0 }
+    let now = proc.jobs.now_ms()
+    let got: Result<PtyWriteResult, tty.Trouble> = .Err(tty.Trouble.NotFound { text: "the session has exited" })
+    let _ = proc.jobs.Ttys.tty(id) { mut t => got = try take_batches(mut t, req.attachment_id, epoch, batches, now) }
+    // Also when a later batch is refused, the ones before it are typed.
+    let alive = type_out(id)
+    let out = got?
+    if !alive { fail tty.Trouble.Internal { text: "pty write failed: the session has exited" } }
+    out
+}
+
+pub fn resize(req: PtyResize) -> PtyResizeResult
+    needs { sql.Db, proc.jobs.Ttys, proc.jobs.Audience, rpcbin.Live, proc.jobs.Router, rpcbin.Caller, std.sys.Net, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } fails { tty.Trouble }
+{
+    let id = allowed(req.sid, "write")?
+    let epoch = tty.number("writer_epoch", req.writer_epoch)?
+    let after = tty.number("after_seq", req.after_seq)?
+    let until = proc.jobs.now_ms() + 2000
+    while true {
+        let now = proc.jobs.now_ms()
+        let got: Result<bool, tty.Trouble> = .Ok(true)
+        let _ = proc.jobs.Ttys.tty(id) { mut t => got = match try t.seats.check(req.attachment_id, epoch, now.to_u64()) { .Ok(_) => .Ok(t.seats.applied() >= after || t.gone is .Some(_)), .Err(e) => .Err(e) } }
+        // What was typed before it belongs to the old size.
+        if got? || now >= until { break }
+        std.tasks.sleep(std.time.millis(10)) catch { _ => break }
+    }
+    let .Some(r) = proc.jobs.resize_live(id, req.cols, req.rows) else { fail tty.Trouble.Internal { text: "resize failed: the session has exited" } }
+    let now = proc.jobs.now_ms().to_u64()
+    let _ = proc.jobs.Ttys.tty(id) { mut t => t.seats.touch(req.attachment_id, now) }
+    PtyResizeResult { cols: r.cols, rows: r.rows, geometry_gen: "${r.number}", at_offset: "${r.at}" }
+}
+
+fn chunk_of(t: proc.jobs.Tty, from: u64, most: u64) -> PtyChunk fails { tty.Trouble } {
+    let p = t.ring.read(from, most)?
+    PtyChunk {
+        r#from: "${p.from}", data_b64: std.enc.base64_str(p.data, .Standard), next: "${p.next}", ring_start: "${t.ring.start()}", ring_end: "${t.ring.end()}", eof: t.gone is .Some(_) && p.next >= t.ring.end(),
+        gap: if p.gap is .Some(g) { .Some(PtyGap { lost_from: "${g.0}", lost_to: "${g.1}" }) } else { .None }, resizes: resizes_between(t, p.from, .Some(p.next)),
+    }
+}
+
+pub fn read(req: PtyRead) -> PtyChunk
+    needs { sql.Db, proc.jobs.Ttys, proc.jobs.Router, rpcbin.Caller, std.sys.Net, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } fails { tty.Trouble }
+{
+    let id = allowed(req.sid, "view")?
+    let number: u64 = 0
+    let _ = proc.jobs.Ttys.tty(id) { mut t => number = t.number }
+    right_start(number, req.incarnation ?? "")?
+    let from = tty.number("from", req.r#from)?
+    let most = std.num.max(std.num.min(req.max_bytes ?? READ_MOST, READ_MOST), 1)
+    let until = proc.jobs.now_ms() + std.num.min(req.wait_ms ?? 0, WAIT_MOST_MS).to_i64()
+    let pause: i64 = 2
+    while true {
+        let got: Result<PtyChunk, tty.Trouble> = .Err(tty.Trouble.NotFound { text: "pty session '${req.sid}' not found" })
+        let over = true
+        let _ = proc.jobs.Ttys.tty(id) { mut t => got = try chunk_of(t, from, most); over = t.gone is .Some(_) }
+        let c = got?
+        if c.data_b64 != "" || c.gap is .Some(_) || over || proc.jobs.now_ms() >= until { return c }
+        std.tasks.sleep(std.time.millis(pause)) catch { _ => return c }
+        pause = std.num.min(pause + 1, 15)
+    }
+    fail tty.Trouble.NotFound { text: "pty session '${req.sid}' not found" }
+}
+
+pub fn ack(req: PtyAck) needs { sql.Db, proc.jobs.Ttys, proc.jobs.Router, rpcbin.Caller, std.sys.Net, std.sys.Clock, std.sys.Stdio } fails { tty.Trouble } {
+    let id = allowed(req.sid, "view")?
+    let offset = tty.number("offset", req.offset)?
+    let a = asker()
+    let now = proc.jobs.now_ms().to_u64()
+    let got: Result<(), tty.Trouble> = .Ok(())
+    let _ = proc.jobs.Ttys.tty(id) { mut t => got = try t.seats.ack(a.who, req.attachment_id, offset, now) }
+    got?
+}
+
+fn signal_of(name: str) -> i32 fails { tty.Trouble } {
+    let up = name.trim().upper()
+    match if up.starts_with("SIG") { up[3..up.len()].clone() } else { up } { "INT" => 2, "TERM" => 15, "HUP" => 1, "KILL" => 9, _ => fail tty.Trouble.Invalid { text: "signal '$name' is not one of INT, TERM, HUP, KILL" } }
+}
+
+/// To what runs in front in the terminal. False: it is over already.
+pub fn signal(req: PtySignal) -> bool needs { sql.Db, proc.jobs.Ttys, proc.jobs.Router, rpcbin.Caller, std.sys.Net, std.sys.Clock, std.sys.Stdio, std.sys.ProcSys } fails { tty.Trouble } {
+    let id = allowed(req.sid, "signal")?
+    let number = signal_of(req.signal)?
+    let a = asker()
+    let now = proc.jobs.now_ms().to_u64()
+    let mine = false
+    let over = false
+    let pid: i32 = 0
+    let _ = proc.jobs.Ttys.tty(id) { mut t =>
+        mine = t.launch.owner == a.who
+        if t.seats.lease(now) is .Some(l) && l.who == a.who && l.seat == (req.attachment_id ?? "") { mine = true }
+        over = t.gone is .Some(_)
+        pid = t.pid
+    }
+    if !mine { fail tty.Trouble.Unauthorized { text: "only the writer or the owner may signal" } }
+    if over { return false }
+    let front = proc.jobs.Ttys.front(id)
+    let there = if front is .Some(group) { process.signal(group, number, true) } else { process.signal(pid, number, false) }
+    if !there { fail tty.Trouble.Internal { text: "kill failed: No such process (os error 3)" } }
+    true
+}
+
+fn is_over(id: i64) -> bool needs { proc.jobs.Ttys } { let over = true; let _ = proc.jobs.Ttys.tty(id) { mut t => over = t.gone is .Some(_) }; over }
+
+fn wait_over(id: i64, ms: i64) needs { proc.jobs.Ttys, std.sys.Clock, std.tasks.Tasks } {
+    let until = proc.jobs.now_ms() + ms
+    while !is_over(id) && proc.jobs.now_ms() < until { std.tasks.sleep(std.time.millis(10)) catch { _ => return } }
+}
+
+pub fn close(req: PtyClose) -> PtyInfo
+    needs { sql.Db, proc.jobs.Ttys, proc.jobs.Keeper, proc.jobs.Router, rpcbin.Caller, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.ProcSys, std.tasks.Tasks } fails { tty.Trouble }
+{
+    let id = allowed(req.sid, "close")?
+    if is_over(id) { return shown(id)? }
+    let number = signal_of(req.signal ?? "TERM")?
+    let pid: i32 = 0
+    let _ = proc.jobs.Ttys.tty(id) { mut t => pid = t.pid }
+    let _ = process.signal(pid, number, true)
+    proc.jobs.Keeper.wake()
+    wait_over(id, std.num.min(req.timeout_ms ?? 3000, 60000).to_i64())
+    if !is_over(id) {
+        try { if proc.jobs.job_row(id)? is .Some(j) { proc.jobs.stop_job(j, true)? } } catch { rpcbin.Fault { text, .. } => proc.jobs.say("job $id: $text") }
+        wait_over(id, 3000)
+    }
+    shown(id)?
+}
+
+pub fn list(f: PtyListFilter) -> Vec<PtyInfo> needs { proc.jobs.Ttys, proc.jobs.Router, rpcbin.Caller, std.sys.Net, std.sys.Clock, std.sys.Stdio } fails { tty.Trouble } {
+    let r = rights()
+    let a = asker()
+    r.need(a, "list")?
+    let now = proc.jobs.now_ms().to_u64()
+    let out: Vec<PtyInfo> = []
+    for id in ids() {
+        let _ = proc.jobs.Ttys.tty(id) { mut t =>
+            let l = t.launch
+            if r.allows(a, "view", l.name, l.owner) && (f.owner ?? l.owner) == l.owner && (f.name ?? l.name) == l.name && (if f.tag is .Some(x) { l.tags.contains(x) } else { true }) { out.push(shown_of(mut t, now)) }
+        }
+    }
+    out
+}
+
+/// All that are there, the oldest first.
+fn ids() -> Vec<i64> needs { proc.jobs.Ttys } {
+    let all: Vec<i64> = []
+    proc.jobs.Ttys.hall() { mut h => all = h.all.keys() }
+    all.sort()
+    all
+}
+
+pub fn stats() -> PtyStats needs { proc.jobs.Ttys, proc.jobs.Router, rpcbin.Caller, std.sys.Net, std.sys.Clock, std.sys.Stdio } fails { tty.Trouble } {
+    let r = rights()
+    let a = asker()
+    r.need(a, "list")?
+    let s = PtyStats {}
+    for id in ids() {
+        let _ = proc.jobs.Ttys.tty(id) { mut t =>
+            if r.allows(a, "view", t.launch.name, t.launch.owner) {
+                if t.gone is .Some(_) { s.sessions_exited += 1 } else { s.sessions_running += 1 }
+                s.attachments += t.seats.count().to_u32()
+                let c = t.counted
+                s.sessions.push(PtySessionStats { sid: proc.jobs.sid_of(id), bytes_out: t.ring.end(), bytes_in: c.typed, batches_applied: c.batches, duplicates: c.again, conflicts: c.conflicts, gaps: c.gaps, stale_rejects: c.stale, static_answers: c.answers })
+            }
+        }
+    }
+    s
+}

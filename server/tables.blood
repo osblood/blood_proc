@@ -1,0 +1,139 @@
+/// The tables of hero_proc, exactly: the same names, columns, defaults and indexes as `db/*/model.rs` makes. So this
+/// program can open the file of the Rust one, and give it back. One index more, `idx_jobs_names`: how often a job of a name
+/// ran is asked with each job that is shown, and is read from the index alone. The Rust one keeps it up to date and does not mind.
+namespace proc.jobs
+
+priv const TABLES: str = "
+CREATE TABLE IF NOT EXISTS jobs (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    action          TEXT NOT NULL DEFAULT '',
+    description     TEXT,
+    spec_json       TEXT NOT NULL DEFAULT '{}',
+    script          TEXT NOT NULL DEFAULT '',
+    phase           TEXT NOT NULL DEFAULT 'pending',
+    attempt         INTEGER NOT NULL DEFAULT 0,
+    created_at      INTEGER NOT NULL DEFAULT 0,
+    started_at      INTEGER NOT NULL DEFAULT 0,
+    finished_at     INTEGER NOT NULL DEFAULT 0,
+    exit_code       INTEGER NOT NULL DEFAULT 0,
+    error           TEXT NOT NULL DEFAULT '',
+    tags_json       TEXT NOT NULL DEFAULT '[]',
+    pid             INTEGER,
+    pid_start       INTEGER,
+    service_id      TEXT,
+    action_id       TEXT,
+    is_process      INTEGER NOT NULL DEFAULT 0,
+    run_id          INTEGER DEFAULT NULL,
+    cpu_percent     REAL,
+    memory_bytes    INTEGER,
+    uptime_secs     INTEGER,
+    stats_samples   INTEGER,
+    archived        INTEGER NOT NULL DEFAULT 0,
+    step            TEXT NOT NULL DEFAULT '',
+    steps_done      INTEGER NOT NULL DEFAULT 0,
+    steps_total     INTEGER NOT NULL DEFAULT 0,
+    cpu_time_ms     INTEGER,
+    max_rss_kb      INTEGER,
+    remote_sid      TEXT,
+    generation      INTEGER,
+    submitter       TEXT,
+    run_at          INTEGER NOT NULL DEFAULT 0,
+    log_floor       INTEGER NOT NULL DEFAULT 0,
+    log_floor_attempt INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_jobs_phase         ON jobs(phase);
+CREATE INDEX IF NOT EXISTS idx_jobs_created       ON jobs(created_at);
+CREATE INDEX IF NOT EXISTS idx_jobs_action        ON jobs(action);
+CREATE INDEX IF NOT EXISTS idx_jobs_service_id    ON jobs(service_id);
+CREATE INDEX IF NOT EXISTS idx_jobs_action_id     ON jobs(action_id);
+CREATE INDEX IF NOT EXISTS idx_jobs_service_phase ON jobs(service_id, phase);
+CREATE INDEX IF NOT EXISTS idx_jobs_run_id        ON jobs(run_id);
+CREATE INDEX IF NOT EXISTS idx_jobs_archived      ON jobs(archived);
+CREATE INDEX IF NOT EXISTS idx_jobs_archived_created ON jobs(archived, created_at);
+CREATE INDEX IF NOT EXISTS idx_jobs_phase_pid_run_svc ON jobs(phase, pid, run_id, service_id);
+CREATE INDEX IF NOT EXISTS idx_jobs_service_generation ON jobs(service_id, generation);
+CREATE INDEX IF NOT EXISTS idx_jobs_names          ON jobs(action, action_id, service_id);
+CREATE TABLE IF NOT EXISTS runs (
+    id                  INTEGER PRIMARY KEY AUTOINCREMENT,
+    name                TEXT NOT NULL DEFAULT '',
+    service_id          TEXT DEFAULT NULL,
+    created_at          INTEGER NOT NULL DEFAULT 0,
+    started_at          INTEGER NOT NULL DEFAULT 0,
+    finished_at         INTEGER NOT NULL DEFAULT 0,
+    status              TEXT NOT NULL DEFAULT 'pending',
+    deps_json           TEXT NOT NULL DEFAULT '[]',
+    archived            INTEGER NOT NULL DEFAULT 0,
+    tags_json           TEXT NOT NULL DEFAULT '[]',
+    job_sequence_json   TEXT NOT NULL DEFAULT '[]',
+    max_concurrency     INTEGER,
+    cleanup_on_success  INTEGER NOT NULL DEFAULT 0,
+    archive_on_finish   INTEGER NOT NULL DEFAULT 0,
+    submitter           TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_runs_status     ON runs(status);
+CREATE INDEX IF NOT EXISTS idx_runs_service_id ON runs(service_id);
+CREATE INDEX IF NOT EXISTS idx_runs_archived   ON runs(archived);
+CREATE INDEX IF NOT EXISTS idx_runs_created    ON runs(created_at);
+CREATE INDEX IF NOT EXISTS idx_runs_archived_created ON runs(archived, created_at);
+CREATE TABLE IF NOT EXISTS services (
+    name          TEXT    NOT NULL,
+    spec_json     TEXT    NOT NULL,
+    created_at    INTEGER NOT NULL DEFAULT 0,
+    updated_at    INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (name)
+);
+CREATE TABLE IF NOT EXISTS cascade_stopped (
+    root       TEXT    NOT NULL,
+    dependent  TEXT    NOT NULL,
+    seq        INTEGER NOT NULL,
+    PRIMARY KEY (root, dependent)
+);
+CREATE TABLE IF NOT EXISTS schedules (
+    name       TEXT    NOT NULL PRIMARY KEY,
+    spec_json  TEXT    NOT NULL DEFAULT '{}',
+    created_at INTEGER NOT NULL DEFAULT 0,
+    updated_at INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS ssh_keys (
+    name        TEXT    NOT NULL PRIMARY KEY,
+    key_type    TEXT    NOT NULL,
+    public_key  TEXT    NOT NULL,
+    private_key TEXT    NOT NULL,
+    fingerprint TEXT    NOT NULL,
+    comment     TEXT    NOT NULL DEFAULT '',
+    is_default  INTEGER NOT NULL DEFAULT 0,
+    created_at  INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS ssh_known_hosts (
+    host        TEXT    NOT NULL PRIMARY KEY,
+    key_type    TEXT    NOT NULL,
+    fingerprint TEXT    NOT NULL,
+    public_key  TEXT    NOT NULL,
+    first_seen  INTEGER NOT NULL DEFAULT 0
+);
+"
+
+pub fn open_tables() needs { sql.Db } fails { rpcbin.Fault } { mend_tables()?; sql.exec_script(TABLES) catch { e => fail store.broken(e) } }
+
+/// Now, in milliseconds since 1970: the unit of every time in these tables but `log_floor`.
+pub fn now_ms() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1000000 }
+
+/// A stored moment on the wire: seconds, and none for 0.
+pub fn time_of(ms: i64) -> Option<rpcbin.Time> { if ms <= 0 { .None } else { .Some(rpcbin.Time { secs: ms / 1000 }) } }
+
+pub fn ms_of(t: Option<rpcbin.Time>) -> i64 { if t is .Some(x) && x.secs > 0 { x.secs * 1000 } else { 0 } }
+
+/// The status in a row. Older words of hero_proc are read as what they are now, and one nobody knows as failed.
+pub fn status_of(word: str) -> Status {
+    if word == "error" || word == "halted" { return .Failed }
+    if word == "ok" { return .Succeeded }
+    std.json.decode<Status>("\"$word\"") catch { _ => .Failed }
+}
+
+/// No status leaves these three.
+pub fn is_final(s: Status) -> bool { s == Status.Succeeded || s == Status.Failed || s == Status.Cancelled }
+
+pub fn texts_of(json: str) -> Vec<str> { std.json.decode<Vec<str>>(json) catch { _ => [] } }
+pub fn numbers_of(json: str) -> Vec<i64> { std.json.decode<Vec<i64>>(json) catch { _ => [] } }
+
+pub fn sid_of(id: i64) -> str { rpcbin.sid_of(id.to_u64()) }

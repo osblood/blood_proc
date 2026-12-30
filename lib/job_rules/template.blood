@@ -1,0 +1,46 @@
+/// `{{name}}` and `{{a.b}}` in a script and in its environment, from the inputs of a job.
+namespace job_rules
+
+priv fn is_path(s: str) -> bool {
+    if s.is_empty() { return false }
+    for b in std.bytes.of_str(s) {
+        // What is not ASCII is let through: Rust takes letters of every script.
+        if !((b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_' || b == '.' || b >= 128) { return false }
+    }
+    true
+}
+
+/// A text as it is, all else as JSON.
+pub fn value_text(v: std.json.Value) -> str { if v.as_str() is .Some(s) { s } else { v.encode() } }
+
+priv fn looked_up(inputs: std.json.Value, path: str) -> Option<str> {
+    let at = inputs.clone()
+    for part in std.text.split(path, ".") {
+        if part.is_empty() || !at.is_object() { return .None }
+        at = at.get(part) catch { NotFound {} => return .None }
+    }
+    .Some(value_text(at))
+}
+
+/// What is not known stays as it stands.
+pub fn filled(text: str, inputs: std.json.Value) -> str {
+    let out = ""
+    let from: u64 = 0
+    while from < text.len() {
+        let open = text.find_from("{{", from) catch { NotFound {} => break }
+        let close = text.find_from("}}", open + 2) catch { NotFound {} => break }
+        let path = text[open + 2..close].trim().clone()
+        let value: Option<str> = if is_path(path) { looked_up(inputs, path) } else { .None }
+        if value is .Some(v) {
+            out.push(text[from..open])
+            out.push(v)
+            from = close + 2
+        } else {
+            // Only one bracket on: in `{{{a}}` the second one can begin a name.
+            out.push(text[from..open + 1])
+            from = open + 1
+        }
+    }
+    if from < text.len() { out.push(text[from..text.len()]) }
+    out
+}

@@ -1,0 +1,62 @@
+# The pieces several panes of the Processes app share: the phase label, the
+# elapsed time and the jobs grid.
+
+use hero_proc.jobs
+
+# Where a job, run or service is in its life, as a coloured label.
+component PhasePill(phase: string)
+    Pill phase tone=(phase == "running" || phase == "succeeded" ? "success" : phase == "failed" ? "danger" : phase == "retrying" || phase == "blocked" || phase == "waiting_deps" ? "warning" : phase == "starting" || phase == "stopping" || phase == "pending" ? "info" : "neutral")
+
+# How long something ran: until it finished, or until now while it runs.
+component Elapsed(started: int, finished: int = 0)
+    let now = int(ui.now)
+    El tag="span"
+        if started <= 0
+            El "–" tag="span" class="mut"
+        else
+            Duration ((finished > 0 ? finished : now) - started)
+
+# Jobs as a grid. A row opens the job. With `multi`, rows tick and the
+# ticked jobs stop, restart or are deleted together, after a confirmation;
+# the table marks a job that refused, with hero_proc's error.
+component JobGrid(rows: [hero_proc/jobs/Job], selected: string = "", multi: bool = false)
+    event pick(sid: string)
+    state sel: [string] = []
+    # The table marks each job that refused, with the error on the mark.
+    state last_error: string = ""
+    action stop_one(sid: string) = call hero_proc.jobs.job_stop(sid=sid)
+        remote
+        on err: set last_error = err.message
+    action restart_one(sid: string) = call hero_proc.jobs.job_restart(sid=sid)
+        remote
+        on err: set last_error = err.message
+    action delete_one(sid: string) = call hero_proc.jobs.job_delete(sid=sid)
+        remote
+        on ok: set sel = sel.filter(k, k != sid)
+        on err: set last_error = err.message
+    Table rows as j key=j.?sid.orValue("0000") selected=selected placeholder="Find a job" multi=multi selection<=>sel
+        on select: emit pick(sid=key)
+        Col "ID" width="70px"
+            Text j.?sid.orValue("0000") mono=true
+        Col "Name"
+            El j.?name.orValue("") tag="b"
+        Col "Owner" width="90px" filter=true by=string(j.?owner.orValue("standalone"))
+            Text string(j.?owner.orValue("standalone")) tone=mut
+        Col "Phase" width="110px" filter=true by=string(j.status)
+            PhasePill string(j.status)
+        Col "Try" width="50px" by=j.?attempt.orValue(0)
+            Text string(j.?attempt.orValue(0)) tone=mut
+        Col "Exit" width="50px" by=j.?exit_code.orValue(0)
+            Text string(j.?exit_code.orValue(0)) tone=mut
+        Col "Started" width="100px" by=j.?started_at.orValue(0)
+            Time j.?started_at.orValue(0)
+        Col "Took" width="80px" by=j.?started_at.orValue(0)
+            Elapsed j.?started_at.orValue(0) finished=j.?finished_at.orValue(0)
+        BulkAction "Stop" icon="x" confirm={title="Stop {n} jobs?", effect="Each running job is stopped.", verb="Stop"}
+            on run: stop_one(sid=key)
+        BulkAction "Restart" icon="refresh" confirm={title="Restart {n} jobs?", effect="Each runs again as a new attempt.", tone="primary", verb="Restart"}
+            on run: restart_one(sid=key)
+        BulkAction "Delete" tone=danger confirm={title="Delete {n} jobs?", effect="Their records and their output are removed for good.", verb="Delete", type="{n}"}
+            on run: delete_one(sid=key)
+        empty
+            EmptyState "No jobs"

@@ -1,0 +1,151 @@
+/// What we saw of each service since its processes began: is it ready, and is it well?
+namespace proc.jobs
+
+/// So many looks in a row a socket must be gone before the service is sick.
+priv const GONE_LOOKS: u32 = 3
+/// A service that says nothing about when it is ready is so after it ran this long.
+pub const SETTLE_MS: i64 = 1000
+
+pub struct Health {
+    /// Each start has its own number: what is said about an older one is not heard.
+    pub generation: u64 = 0,
+    /// Why the last start was refused.
+    pub refused: Option<str> = .None,
+    /// When the processes began that all below is about.
+    pub since: i64 = 0,
+    pub ready_file: bool = false,
+    pub probe_ok: bool = false,
+    pub sockets_ok: bool = false,
+    /// The sockets that were there once. Only of those we can say that they are gone.
+    pub seen: Vec<str> = [],
+    pub probe_fails: u32 = 0,
+    pub probe_error: str = "",
+    pub gone_looks: u32 = 0,
+    /// "" when it is well.
+    pub sick: str = "",
+    /// The process that got a signal for it: one gets no second.
+    pub signalled: i64 = 0,
+    pub told: bool = false,
+}
+
+/// What one look found.
+pub struct Look {
+    pub since: i64,
+    /// Whether what is wrong counts: not while it still starts.
+    pub counts: bool = false,
+    pub ready_file: bool = false,
+    pub sockets_ok: bool = false,
+    pub present: Vec<str> = [],
+    /// Not asked, or what it said: "" is well.
+    pub probe: Option<str> = .None,
+    /// A socket that was there and is not any more, and where we looked.
+    pub gone: Option<(str, str)> = .None,
+}
+
+@derive(Copy) pub enum Readiness { Down, Starting, Ready }
+
+pub fn Health.start_anew(mut h: Health) { h.generation += 1; h.refused = .None }
+
+/// Other processes: nothing of before is true for them.
+pub fn Health.enter(mut h: Health, since: i64) { if h.since != since { h = Health { generation: h.generation + 1, since } } }
+
+/// What the service itself declares decides which proof counts.
+priv fn Health.has_proof(h: Health, s: Service) -> bool {
+    if s.require_ready { h.ready_file } else if !s.probes.is_empty() { h.probe_ok } else { !s.sockets.is_empty() && h.sockets_ok }
+}
+
+pub fn autostarts(s: Service) -> bool { s.status == ServiceWantedStatus.Start }
+
+pub fn Health.readiness(h: Health, s: Service, ran: Option<i64>) -> Readiness {
+    if !autostarts(s) { return .Down }
+    let .Some(ms) = ran else { return .Down }
+    let bare = !s.require_ready && s.probes.is_empty() && s.sockets.is_empty()
+    if (if bare { ms >= SETTLE_MS } else { h.has_proof(s) }) { .Ready } else { .Starting }
+}
+
+/// Proof stays until the service is sick or starts anew.
+pub fn Health.prove(mut h: Health, l: Look) {
+    h.enter(l.since)
+    h.ready_file = h.ready_file || l.ready_file
+    h.sockets_ok = h.sockets_ok || l.sockets_ok
+    h.probe_ok = h.probe_ok || l.probe == .Some("")
+}
+
+/// Takes a whole look in.
+pub fn Health.take(mut h: Health, s: Service, l: Look) {
+    h.prove(l)
+    for x in l.present { if !h.seen.contains(x) { h.seen.push(x.clone()) } }
+    if !l.counts {
+        h.probe_fails = 0; h.probe_error = ""; h.gone_looks = 0; h.sick = ""; h.signalled = 0
+        return
+    }
+    if l.probe is .Some(said) { h.probe_error = said.clone(); h.probe_fails = if said == "" { 0 } else { h.probe_fails + 1 } }
+    h.gone_looks = if l.gone is .Some(_) { h.gone_looks + 1 } else { 0 }
+    h.sick = h.trouble(s, l)
+    if h.sick == "" { h.signalled = 0 } else { h.ready_file = false; h.probe_ok = false; h.sockets_ok = false }
+}
+
+priv fn Health.trouble(h: Health, s: Service, l: Look) -> str {
+    if !s.probes.is_empty() && h.probe_fails >= std.num.max(s.probes[0].consecutive_failures_to_red, 1) {
+        return "health probe failed ${h.probe_fails}x in a row (process is running but not answering): ${h.probe_error}"
+    }
+    if h.gone_looks >= GONE_LOOKS && l.gone is .Some((declared, path)) { return "declared socket '$declared' is missing while the service is running (stat'd $path)" }
+    ""
+}
+
+/// Which program a process runs: its commit, if it says so.
+pub struct Build { pub sha: str = "", pub state: BuildIdentityState }
+
+pub struct HealthBook { priv all: Map<str, Health>, priv held: Map<str, bool>, priv builds: Map<i64, Build>, priv used: Map<i64, Used>, priv worked: u64, priv ticks: u64, priv cpu: f64 }
+
+pub fn HealthBook.new() -> HealthBook { HealthBook { all: Map.new(), held: Map.new(), builds: Map.new(), used: Map.new(), worked: 0, ticks: 0, cpu: 0.0 } }
+
+pub shareable service Healths {
+    fn of(name: str) -> Health
+    fn take(s: Service, l: Look)
+    /// Proof that a caller found between two looks.
+    fn proved(name: str, l: Look)
+    fn start_anew(name: str)
+    /// Only when no other start came since `generation`.
+    fn refuse(name: str, why: str, generation: u64)
+    fn signalled(name: str, pid: i64)
+    fn calm(name: str)
+    fn told(name: str)
+    /// Its processes are gone: only why it did not start is kept.
+    fn rest(name: str)
+    fn forget(name: str)
+    /// One start or stop of a service at a time. False: somebody else is at it.
+    fn hold(name: str) -> bool
+    fn let_go(name: str)
+    fn build_of(pid: i64) -> Build
+    /// The programs of all processes that run now.
+    fn set_builds(all: Map<i64, Build>)
+    fn used(pid: i64) -> Option<Used>
+    fn set_used(all: Map<i64, Used>)
+    /// Of all processors together, between the last two looks.
+    fn box_cpu() -> f64
+    fn box_worked(worked: u64, ticks: u64)
+}
+
+priv fn HealthBook.of(b: HealthBook, name: str) -> Health { b.all.lookup(name) ?? Health {} }
+
+pub layer Healths.On(book: std.sync.Mutex<HealthBook>): Healths {
+    fn of(name: str) -> Health { book.with { mut b => b.of(name) } }
+    fn take(s: Service, l: Look) { book.with { mut b => let h = b.of(s.name); h.take(s, l); let _ = b.all.insert(s.name.clone(), h) } }
+    fn proved(name: str, l: Look) { book.with { mut b => let h = b.of(name); h.prove(l); let _ = b.all.insert(name.clone(), h) } }
+    fn start_anew(name: str) { book.with { mut b => let h = b.of(name); h.start_anew(); let _ = b.all.insert(name.clone(), h) } }
+    fn refuse(name: str, why: str, generation: u64) { book.with { mut b => let h = b.of(name); if h.generation == generation { h.refused = .Some(why.clone()); let _ = b.all.insert(name.clone(), h) } } }
+    fn signalled(name: str, pid: i64) { book.with { mut b => let h = b.of(name); h.signalled = pid; let _ = b.all.insert(name.clone(), h) } }
+    fn calm(name: str) { book.with { mut b => let h = b.of(name); h.gone_looks = 0; h.sick = ""; let _ = b.all.insert(name.clone(), h) } }
+    fn told(name: str) { book.with { mut b => let h = b.of(name); h.told = true; let _ = b.all.insert(name.clone(), h) } }
+    fn rest(name: str) { book.with { mut b => let h = b.of(name); if h.since != 0 { let _ = b.all.insert(name.clone(), Health { generation: h.generation, refused: h.refused.clone() }) } } }
+    fn forget(name: str) { book.with { mut b => let _ = b.all.remove(name) } }
+    fn hold(name: str) -> bool { book.with { mut b => if b.held.contains(name) { false } else { let _ = b.held.insert(name.clone(), true); true } } }
+    fn let_go(name: str) { book.with { mut b => let _ = b.held.remove(name) } }
+    fn build_of(pid: i64) -> Build { book.with { mut b => b.builds.lookup(pid) ?? Build { state: .Unknown } } }
+    fn set_builds(all: Map<i64, Build>) { book.with { mut b => b.builds = all.clone() } }
+    fn used(pid: i64) -> Option<Used> { book.with { mut b => b.used.lookup(pid) } }
+    fn set_used(all: Map<i64, Used>) { book.with { mut b => b.used = all.clone() } }
+    fn box_cpu() -> f64 { book.with { mut b => b.cpu } }
+    fn box_worked(worked: u64, ticks: u64) { book.with { mut b => b.cpu = process.percent(b.worked, worked, if ticks > b.ticks { ticks - b.ticks } else { 0 }); b.worked = worked; b.ticks = ticks } }
+}

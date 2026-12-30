@@ -1,0 +1,27 @@
+/// Giving running processes to the program that takes our place under the same pid. hero_proc writes and reads the same
+/// text, so either can follow the other.
+namespace process
+
+pub const HANDOVER: str = "HERO_PROC_HANDOVER"
+
+/// A process and our ends of its output. `child`: it is ours, so its exit code can be asked.
+@derive(std.Json)
+pub struct Handed {
+    pub pid: i32, pub pid_start: Option<u64> = .None, pub out: i32, pub err: i32, pub child: bool = true,
+    /// What came in of a line that is not whole yet.
+    @std.Json(omit_empty: true) pub out_rest: str = "",
+    @std.Json(omit_empty: true) pub err_rest: str = "",
+}
+
+priv const SET: i32 = 2
+
+/// Whether a descriptor stays open in the program that comes after an exec.
+pub fn stays_open(fd: i32, on: bool) -> bool needs { std.os.Libc } { (std.os.Libc.fcntl(fd, SET, if on { 0 } else { 1 }) catch { _ => -1 }) >= 0 }
+
+/// What we were given, without what is not open any more.
+pub fn handed_in(text: str) -> Vec<Handed> needs { std.os.Libc } {
+    let all = std.json.decode<Vec<Handed>>(text) catch { _ => return [] }
+    let out: Vec<Handed> = []
+    for h in all { if h.out != h.err && stays_open(h.out, false) && stays_open(h.err, false) { out.push(h.clone()) } }
+    out
+}

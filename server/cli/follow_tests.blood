@@ -1,0 +1,28 @@
+namespace proc.cli
+
+priv fn after(kept: Vec<str>, live: Vec<str>) -> Vec<str> {
+    let o = Overlap.of(kept)
+    let out: Vec<str> = []
+    for l in live { for (_, x) in o.take(false, l) { out.push(x.clone()) } }
+    for (_, x) in o.finish() { out.push(x.clone()) }
+    out
+}
+
+test "what a stream repeats is shown once" {
+    assert after(["a", "b", "c"], ["b", "c", "d"]) == ["d"]
+    assert after(["a", "b"], ["c", "d"]) == ["c", "d"]
+    assert after([], ["a"]) == ["a"]
+    assert after(["x", "x"], ["x", "y"]) == ["y"]
+    // It looks like the end of what is kept, and is not.
+    assert after(["a", "b", "c"], ["b", "x"]) == ["b", "x"]
+    assert after(["a", "b"], ["a", "b"]).is_empty()
+}
+
+test "what was not shown yet" {
+    assert unseen([], ["a", "b"]) == 0
+    assert unseen(["a", "b"], ["a", "b", "c"]) == 2
+    assert unseen(["ok", "a", "ok"], ["ok", "a", "ok", "ok"]) == 3
+    // The stream is ahead of what is kept.
+    assert unseen(["a", "b", "c", "d"], ["a", "b", "c"]) == 3
+    assert unseen(["a"], ["x", "y"]) == 0
+}

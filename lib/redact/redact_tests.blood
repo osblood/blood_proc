@@ -1,0 +1,33 @@
+namespace redact
+
+priv fn safe(text: str) -> str { redact_text(text, [], []) }
+
+test "names of secrets" {
+    for n in ["TOKEN", "FORGE_TOKEN", "myApiKey", "db.password", "AWS_SECRET_ACCESS_KEY", "DB_PWD", "GITHUBTOKEN"] { assert is_secret_name(n) }
+    for n in ["TOKEN_FILE", "KEY", "PWD", "PATH", "KEYBOARD", "monkey", "session_id", ""] { assert !is_secret_name(n) }
+}
+
+test "values that are known" {
+    let env: Vec<(str, str)> = [("MY_TOKEN", "abcdef123"), ("PLAIN", "visible-value"), ("HERO_INPUT_A", "input-1"), ("U", "http://a:b@host/x")]
+    assert redact_text("x abcdef123 visible-value input-1 http://a:b@host/x", env, ["stored-one"]) == "x $MARKER visible-value $MARKER $MARKER"
+    assert redact_text("stored-one and stored-one-longer", [], ["stored-one", "stored-one-longer"]) == "$MARKER and $MARKER"
+    assert redact_text("a cat", [], ["cat"]) == "a cat"
+}
+
+test "by its place" {
+    assert safe("Authorization: Basic abc def\nnext") == "Authorization: $MARKER\nnext"
+    assert safe("sent bearer abc.def, ok") == "sent bearer $MARKER, ok"
+    assert safe("git clone https://me:pw@host/x") == "git clone https://$MARKER@host/x" && safe("https://me@host/x") == "https://me@host/x"
+    assert safe("GET /a?key=123&b=2") == "GET /a?key=$MARKER&b=2"
+    assert safe("PASSWORD=hunter2 next") == "PASSWORD=$MARKER next"
+    assert safe("{\"api_key\": \"é\\\"x\", \"n\": 1}") == "{\"api_key\": \"$MARKER\", \"n\": 1}"
+    assert safe("{\\\"token\\\":\\\"abc\\\",1}") == "{\\\"token\\\":\\\"$MARKER\\\",1}"
+    assert safe("curl -u me:pw --token abc --name x") == "curl -u me:$MARKER --token $MARKER --name x"
+}
+
+test "by its form" {
+    assert safe("got ghp_0123456789abcdefXYZ.") == "got $MARKER." && safe("ghp_short") == "ghp_short"
+    assert safe("(eyJhbGciOi.eyJzdWIi.c2ln)") == "($MARKER)" && safe("eyJhbGciOi.x") == "eyJhbGciOi.x"
+    assert safe("a\n-----BEGIN RSA PRIVATE KEY-----\nMIIE\n-----END RSA PRIVATE KEY-----\nb") == "a\n-----BEGIN RSA PRIVATE KEY-----$MARKER-----END RSA PRIVATE KEY-----\nb"
+    assert safe("plain é text, a: b, x=1") == "plain é text, a: b, x=1"
+}

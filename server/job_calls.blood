@@ -1,0 +1,181 @@
+/// The calls for one job.
+namespace proc.jobs
+
+/// So many jobs may be unfinished at once. A caller in a loop must not fill the box.
+priv const MOST_UNFINISHED: u64 = 2000
+priv const UNFINISHED: Vec<str> = ["pending", "waiting_deps", "blocked", "starting", "running", "retrying", "stopping"]
+
+priv fn gone(what: str, sid: str) -> rpcbin.Fault { rpcbin.Fault { status: 1, code: -32002, text: "$what $sid not found" } }
+
+pub fn the_job(sid: str) -> JobRow needs { sql.Db } fails { rpcbin.Fault } { if job_row(job_id(sid)?)? is .Some(j) { j.clone() } else { fail gone("job", sid) } }
+
+pub fn check_headroom(more: u64) needs { sql.Db } fails { rpcbin.Fault } {
+    let n: u64 = 0
+    // One question for each word: so the index answers it, and this is asked with every job.
+    for phase in UNFINISHED { n += (sql"SELECT COUNT(*) FROM jobs WHERE phase = $phase AND archived = 0".scalar<i64>() catch { e => fail store.broken(e) }).to_u64() }
+    if n + more > MOST_UNFINISHED { fail rpcbin.Fault { status: 1, code: -32000, text: "unfinished job limit reached: $n jobs are pending, running or retrying and the limit is $MOST_UNFINISHED; stop or delete jobs before creating more" } }
+}
+
+/// Who asked, when it was not this box itself.
+pub fn submitter() -> Option<str> needs { rpcbin.Caller } {
+    let who = rpcbin.Caller.who()
+    if who.box { .None } else { either(who.user_key, who.router_key) }
+}
+
+/// The inputs of a job: an object, or nothing.
+pub fn inputs_of(raw: str) -> std.json.Value fails { rpcbin.Fault } {
+    if raw.trim() == "" { return .Null }
+    let v = std.json.decode<std.json.Value>(raw) catch { e => fail store.refused("inputs is not valid JSON: ${e.format()}") }
+    if v.is_object() { return v }
+    let kind = match v { .Null => "null", .Bool { .. } => "a boolean", .Str { .. } => "a string", .List { .. } => "an array", _ => "a number" }
+    fail store.refused("inputs must be a JSON object, got $kind")
+}
+
+/// Puts the inputs in the script and the environment, and each of them in `HERO_INPUT_<NAME>`.
+pub fn with_inputs(s: ExecSpec, inputs: std.json.Value) -> ExecSpec {
+    let names: Vec<str> = match inputs { .Object { keys, .. } => [keys[i].clone() for i in 0..keys.len()], _ => [] }
+    if names.is_empty() { return s.clone() }
+    let env: Map<str, str> = Map.new()
+    for (k, v) in s.env.entries() { let _ = env.insert(k.clone(), job_rules.filled(v, inputs)) }
+    for name in names { let v = inputs.get(name) catch { NotFound {} => continue }; let _ = env.insert("HERO_INPUT_${name.upper()}", job_rules.value_text(v)) }
+    let defaults: Option<Map<str, str>> = .None
+    if s.env_defaults is .Some(d) {
+        let filled: Map<str, str> = Map.new()
+        for (k, v) in d.entries() { let _ = filled.insert(k.clone(), job_rules.filled(v, inputs)) }
+        defaults = .Some(filled)
+    }
+    ExecSpec { script: job_rules.filled(s.script, inputs), env, env_defaults: defaults, ..s.clone() }
+}
+
+/// The row for a spec. Every job that is no service has a flow: that of who asked, or a new one.
+pub fn row_for(s: ExecSpec, run: Option<i64>) -> JobRow needs { Keeper, rpcbin.Caller, std.sys.Clock } {
+    let tags = s.tags.clone()
+    let flow = rpcbin.Caller.who().flow
+    if flow != "" && !tags.contains("flow:$flow") { tags.push("flow:$flow") }
+    let has = false
+    for t in tags { if t.starts_with("flow:") { has = true } }
+    if !has && !s.is_process { tags.push("flow:${Keeper.flow_number()}") }
+    let spec = ExecSpec { tags, ..s.clone() }
+    JobRow {
+        action: s.name.clone(), action_id: .Some(s.name.clone()), description: if s.description == "" { .None } else { .Some(s.description.clone()) },
+        spec_json: spec_text(spec), script: s.script.clone(), is_process: s.is_process, tags_json: std.json.encode(spec.tags), created_at: now_ms(), run_id: run,
+    }
+}
+
+pub fn create_job(req: JobCreate) -> str needs { sql.Db, Keeper, rpcbin.Caller, std.sys.Clock } fails { rpcbin.Fault } {
+    if req.spec.name.trim() == "" { fail store.refused("job name is empty") }
+    check_spec(req.spec, "job")?
+    check_headroom(1)?
+    let spec = with_inputs(req.spec, inputs_of(req.inputs)?)
+    if spec.retry_policy is .None && req.retry > 1 {
+        spec.retry_policy = .Some(RetryPolicy { max_attempts: req.retry, delay_ms: 1000, backoff: true, max_delay_ms: .Some(300000), stability_period_ms: 0, start_timeout_ms: 0 })
+    }
+    sid_of(add_job(JobRow { run_at: ms_of(req.run_at), submitter: submitter(), ..row_for(spec, .None) })?)
+}
+
+pub fn stats_of(j: JobRow) -> JobStats needs { Healths } {
+    let (cpu, memory, secs) = (j.cpu_percent ?? 0.0, (j.memory_bytes ?? 0).to_u64(), (j.uptime_secs ?? 0).to_u64())
+    // While it runs: the last look.
+    if is_active(j) && j.pid is .Some(pid) && Healths.used(pid) is .Some(u) { cpu = u.cpu; memory = u.memory; secs = u.secs }
+    JobStats { sid: .Some(sid_of(j.id)), job_sid: sid_of(j.id), cpu_percent: cpu.to_f32(), memory_bytes: memory, uptime_secs: secs, stats_samples: (j.stats_samples ?? 0).to_u64() }
+}
+
+pub fn info_of(j: JobRow) -> JobInfo needs { Healths, sql.Db } fails { rpcbin.Fault } {
+    let spec = spec_of(j.spec_json)
+    JobInfo { job: job_shown(j, spec, times_run(j)?), stat: stats_of(j), spec }
+}
+
+pub fn shown(j: JobRow) -> Job needs { sql.Db } fails { rpcbin.Fault } { job_shown(j, spec_of(j.spec_json), times_run(j)?) }
+
+/// Waits until the job is over, or the time is.
+pub fn wait_for_job(req: JobWaitArgs) -> Job needs { sql.Db, std.sys.Clock, std.tasks.Tasks } fails { rpcbin.Fault } {
+    let id = job_id(req.sid)?
+    let until = now_ms() + if req.timeout_ms == 0 { 60000 } else { std.num.min(req.timeout_ms, 300000).to_i64() }
+    let pause: i64 = 2
+    loop {
+        let .Some(j) = job_row(id)? else { fail gone("job", req.sid) }
+        let left = until - now_ms()
+        if is_final(status_of(j.phase)) || left <= 0 { return shown(j)? }
+        std.tasks.sleep(std.time.millis(std.num.min(pause, left))) catch { _ => return shown(j)? }
+        // Most jobs are short: at first often, and later less.
+        pause = std.num.min(pause * 2, 50)
+    }
+}
+
+/// The last lines of a job, the oldest first, without those of before a restart.
+pub fn lines_of(j: JobRow, most: u64) -> Vec<log_files.Line> needs { Places, std.sys.Fs } {
+    let kept = log_files.find(logs_folder(), log_files.Query { prefix: log_files.job_src(j.action, j.id), limit: if most == 0 { 100 } else { most }, from: j.log_floor, attempt_from: if j.log_floor > 0 { j.log_floor_attempt.to_u64() } else { 0 } })
+    // The newest second came first, and within a second they stand as they were written.
+    kept.sort_by_key(|l| l.at)
+    kept
+}
+
+pub fn logs_of_job(req: JobLogsArgs) -> Vec<JobLogLine> needs { sql.Db, Places, std.sys.Fs } fails { rpcbin.Fault } {
+    let most = std.num.max(req.lines ?? 100, 0).to_u64()
+    [JobLogLine { timestamp_ms: l.at.to_u64() * 1000, stream: if l.tags.contains("stream:stderr") { JobLogStream.Stderr } else { JobLogStream.Stdout }, line: l.text.clone() } for l in lines_of(the_job(req.sid)?, most)]
+}
+
+/// A process of a service is stopped and started with its service, or the two would not agree.
+pub fn not_of_service(j: JobRow, what: str) fails { rpcbin.Fault } {
+    if service_of(j) is .Some(s) { fail store.refused("job ${sid_of(j.id)} is a process of service $s; $what it with service_stop / service_restart (${CLI} service stop|restart $s)") }
+}
+
+/// The name of our command line, in texts.
+pub const CLI: str = "hproc"
+
+/// The longest a stop waits, whatever a spec says.
+priv const LONGEST_STOP_MS: u64 = 300000
+/// What the helper of a job on another machine gets on top, to bring the stop there.
+priv const FAR_STOP_MS: i64 = 10000
+
+/// The signal, and how long until SIGKILL. `gently`: as the spec says; else SIGTERM and 2 seconds. The signal and the time of a
+/// far job are for the program there: our helper passes them on, and must not be killed before it did.
+pub fn how_to_stop(s: ExecSpec, gently: bool) -> (i32, i64) {
+    let wait: i64 = if gently { std.num.min(s.stop_timeout_ms, LONGEST_STOP_MS).to_i64() } else { 2000 }
+    if is_far(s) { (process.SIGTERM, wait + FAR_STOP_MS) } else if gently { (process.signal_number(s.stop_signal) ?? process.SIGTERM, wait) } else { (process.SIGTERM, wait) }
+}
+
+/// One stop that goes on.
+priv struct Halt { priv job: JobRow, priv pid: i32, priv stop: process.Stop }
+
+/// Stops jobs all at once, and waits until their processes are gone. First the rows: so their end is no failure.
+/// `gently`: with the signal and the time that their specs give; else SIGTERM and 2 seconds.
+pub fn stop_jobs(jobs: Vec<JobRow>, gently: bool) needs { sql.Db, Keeper, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.ProcSys } fails { rpcbin.Fault } {
+    for j in jobs { let _ = note_cancelled(j.id, .None, now_ms())? }
+    let halts: Vec<Halt> = []
+    for j in jobs {
+        let .Some(p) = j.pid else { continue }
+        let pid = p.to_i32()
+        let since: Option<u64> = if j.pid_start is .Some(s) { .Some(s.to_u64()) } else { .None }
+        if !process.is_live(pid, since) { continue }
+        let (signal, wait) = how_to_stop(spec_of(j.spec_json), gently)
+        Keeper.stopping(pid, true)
+        halts.push(Halt { job: j.clone(), pid, stop: process.begin_stop(pid, signal, wait, false, now_ms()) })
+    }
+    let pause: i64 = 2
+    while !halts.is_empty() {
+        let left: Vec<Halt> = []
+        for h in mut halts {
+            if !h.stop.is_over(now_ms()) { left.push(h.clone()); continue }
+            if h.stop.failed() { say("job ${h.job.id} (${h.job.action}): not all of its processes stopped") }
+            Keeper.stopping(h.pid, false)
+        }
+        halts = left
+        if !halts.is_empty() { std.sys.Clock.sleep(std.time.millis(pause)); pause = std.num.min(pause * 2, 50) }
+    }
+}
+
+pub fn stop_job(j: JobRow, gently: bool) needs { sql.Db, Keeper, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.ProcSys } fails { rpcbin.Fault } { stop_jobs([j.clone()], gently)? }
+
+/// Runs a job once more, in the same row. Its log from before is not shown any more.
+pub fn run_again(j: JobRow) needs { sql.Db, Keeper, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.ProcSys } fails { rpcbin.Fault } {
+    if !is_final(status_of(j.phase)) { stop_job(j, false)? }
+    let floor = now_ms() / 1000
+    let _ = sql"UPDATE jobs SET phase = 'pending', started_at = 0, finished_at = 0, exit_code = 0, error = '', pid = NULL, pid_start = NULL, attempt = attempt + 1, log_floor = $floor, log_floor_attempt = attempt + 1 WHERE id = ${j.id}".exec() catch { e => fail store.broken(e) }
+}
+
+pub fn restart_job(j: JobRow) needs { sql.Db, Keeper, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.ProcSys } fails { rpcbin.Fault } {
+    run_again(j)?
+    let .Some(id) = j.run_id else { return }
+    if run_row(id)? is .Some(r) && is_final(status_of(r.status)) { let _ = put_run(RunRow { status: "starting", finished_at: 0, ..r.clone() })? }
+}

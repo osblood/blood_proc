@@ -1,0 +1,68 @@
+/// The times that a person writes: `+30m`, `2h`, `2026-12-31`, `2026-12-31 08:00`, RFC 3339, or seconds since 1970.
+namespace proc.cli
+
+priv fn all_digits(s: str) -> bool { for i in 0..s.len() { if s.byte(i) < '0' || s.byte(i) > '9' { return false } }; s != "" }
+priv fn is_letter(b: u8) -> bool { (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') }
+
+/// `10m` in seconds.
+priv fn span(s: str) -> Option<i64> {
+    if s.len() < 2 { return .None }
+    let digits = s[0..s.len() - 1].clone()
+    if !all_digits(digits) { return .None }
+    let n = std.text.parse_i64(digits) catch { _ => return .None }
+    let one: i64 = match s[s.len() - 1..s.len()] { "s" => 1, "m" => 60, "h" => 3600, "d" => 86400, "w" => 604800, _ => return .None }
+    if n > 1000000000000 { return .None }
+    .Some(n * one)
+}
+
+/// Two digits that are at most `most`.
+priv fn two(s: str, at: u64, most: i64) -> Option<i64> {
+    if at + 2 > s.len() || !all_digits(s[at..at + 2]) { return .None }
+    let n = std.text.parse_i64(s[at..at + 2]) ?? 0
+    if n > most { .None } else { .Some(n) }
+}
+
+/// `08:00` or `08:00:30`, in seconds.
+priv fn clock(s: str) -> Option<i64> {
+    if (s.len() != 5 && s.len() != 8) || s.byte(2) != ':' || (s.len() == 8 && s.byte(5) != ':') { return .None }
+    let .Some(h) = two(s, 0, 23) else { return .None }
+    let .Some(m) = two(s, 3, 59) else { return .None }
+    let sec: i64 = 0
+    if s.len() == 8 { let .Some(x) = two(s, 6, 59) else { return .None }; sec = x }
+    .Some(h * 3600 + m * 60 + sec)
+}
+
+/// A date, with a time or without one. UTC, unless it says otherwise.
+priv fn moment(s: str) -> Option<i64> {
+    if all_digits(s) { return .Some(std.text.parse_i64(s) catch { _ => return .None }) }
+    if (try std.time.parse_rfc3339(s)) is .Ok(t) { return .Some(t.ns / 1000000000) }
+    if s.len() < 10 { return .None }
+    let day = std.time.days_from_civil(std.time.parse_date(s[0..10]) catch { _ => return .None }) * 86400
+    if s.len() == 10 { return .Some(day) }
+    if s.byte(10) != ' ' && s.byte(10) != 'T' { return .None }
+    let text = s[11..s.len()].clone()
+    let .Some(c) = clock(text) else { return .None }
+    .Some(day + c)
+}
+
+/// `--since`: a time, or how long ago.
+fn since(raw: str, now: i64) -> i64 fails { Trouble } {
+    let s = std.text.trim(raw)
+    if span(s) is .Some(n) { return now - n }
+    if moment(s) is .Some(t) { t } else { fail bad("--since $raw: expected unix seconds, an age like 30s/10m/2h/3d/1w, YYYY-MM-DD, or RFC 3339") }
+}
+
+/// `--at`: a time, or `+` and how long from now. Without the `+` it would be a time that is past.
+fn at_time(raw: str, now: i64) -> i64 fails { Trouble } {
+    let s = std.text.trim(raw)
+    let t: Option<i64> = if s.starts_with("+") { if span(s[1..s.len()]) is .Some(n) { .Some(now + n) } else { .None } }
+        else if s == "" || (is_letter(s.byte(s.len() - 1)) && !s.contains("-")) { .None }
+        else { moment(s) }
+    if t is .Some(x) { x } else { fail bad("--at $raw: expected +30s/+10m/+2h/+3d/+1w, unix seconds, YYYY-MM-DD HH:MM, or RFC 3339") }
+}
+
+/// `2026-12-31 08:00:00`, in UTC.
+fn time_text(secs: i64) -> str {
+    let whole = std.time.format_rfc3339(std.time.Timestamp { ns: secs * 1000000000 })
+    "${whole[0..10]} ${whole[11..19]}"
+}

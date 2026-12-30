@@ -1,0 +1,59 @@
+/// `log ...`.
+namespace proc.cli
+
+priv const DAY: i64 = 86400
+/// The newest time that the contract can carry.
+priv const LAST_SECOND: i64 = 4294967295
+
+fn log_command(g: words.Got) needs { proc.logs.LogsApi, Term, std.sys.Clock } fails { Trouble } {
+    let now = proc.jobs.now_ms() / 1000
+    match last_word(g) {
+        "query" => {
+            let src = g.one("SRC")
+            let all = found(proc.logs.LogFilter { src: .Some(src.clone()), limit: if g.number("limit") is .Some(n) { .Some(n.to_u32()) } else { .None } }, "query")?
+            show_lines(all, "No log entries found for '$src'")
+        },
+        "find" => {
+            let from: Option<rpcbin.Time> = .None
+            if g.maybe("since") is .Some(raw) {
+                let t = since(raw, now)?
+                if t < 0 || t > LAST_SECOND { fail bad("--since $raw: out of range") }
+                from = .Some(rpcbin.Time { secs: t })
+            }
+            let least: Option<proc.logs.LogLevel> = if g.maybe("level") is .Some(l) { .Some(level_named(l)?) } else { .None }
+            show_lines(found(proc.logs.LogFilter { r#service: g.maybe("service"), epoch_from: from, level_min: least }, "filter")?, "No logs found matching criteria")
+        },
+        "prune" => {
+            let filter = proc.logs.LogFilter { epoch_to: .Some(rpcbin.Time { secs: std.num.max(now - (g.number("older-than-days") ?? 30).to_i64() * DAY, 0) }) }
+            if g.has("dry-run") {
+                let n = proc.logs.LogsApi.log_count(filter) catch { f => fail because("Failed to count logs", f) }
+                Term.say("DRY RUN - Would delete:\n  $n log entries")
+            } else {
+                let n = proc.logs.LogsApi.log_delete(filter) catch { f => fail because("Failed to prune logs", f) }
+                Term.say("Deleted:\n  $n log entries")
+            }
+        },
+        _ => say_json(found(proc.logs.LogFilter { r#service: g.maybe("service") }, "export")?),
+    }
+}
+
+priv fn found(filter: proc.logs.LogFilter, what: str) -> Vec<proc.logs.LogEntry> needs { proc.logs.LogsApi } fails { Trouble } { proc.logs.LogsApi.log_find(filter) catch { f => fail because("Failed to $what logs", f) } }
+
+priv fn show_lines(all: Vec<proc.logs.LogEntry>, none: str) needs { Term } {
+    if Term.json() { say_json(all); return }
+    if all.is_empty() { Term.say(none) }
+    for e in all { Term.say(e.content) }
+}
+
+/// A name, or the number on the scale of 0 to 5.
+fn level_named(typed: str) -> proc.logs.LogLevel fails { Trouble } {
+    match std.text.lower(typed) {
+        "debug" => .Debug, "trace" => .Debug, "0" => .Debug,
+        "info" => .Info, "1" => .Info,
+        "notice" => .Notice, "2" => .Notice,
+        "warn" => .Warning, "warning" => .Warning, "3" => .Warning,
+        "critical" => .Critical, "fatal" => .Critical, "4" => .Critical,
+        "error" => .Error, "err" => .Error, "5" => .Error,
+        _ => fail bad("--level $typed: expected debug, info, notice, warn, critical, error or 0-5"),
+    }
+}

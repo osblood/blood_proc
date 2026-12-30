@@ -1,0 +1,80 @@
+/// Takes old things away: jobs, runs and lines of the log.
+namespace proc.jobs
+
+priv const MINUTE_MS: i64 = 60000
+priv const HOUR_MS: i64 = 3600000
+priv const DAY_MS: i64 = 86400000
+/// How long is kept: what is archived, all that ended, and the log.
+priv const ARCHIVED_DAYS: i64 = 7
+priv const ENDED_DAYS: i64 = 2
+priv const LOG_DAYS: i64 = 7
+/// A run that went well is of no use soon; one that failed may be looked at for a day.
+priv const GOOD_RUN_MS: i64 = HOUR_MS
+priv const OTHER_RUN_MS: i64 = DAY_MS
+/// More rows than this and the oldest go, whatever their age.
+priv const MOST_JOBS: i64 = 2000
+/// The file is made smaller when so much of it is free.
+priv const FREE_BYTES: i64 = 67108864
+
+pub fn keep_tidy() needs { sql.Db, Places, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } {
+    let minutes: i64 = 0
+    loop {
+        std.tasks.sleep(std.time.millis(MINUTE_MS)) catch { _ => return }
+        minutes += 1
+        try {
+            cap_jobs()?
+            if minutes % 15 == 1 { drop_old_runs()? }
+            if minutes % (24 * 60) == 5 { drop_all(old_jobs(ENDED_DAYS * DAY_MS, now_ms())?)? }
+            if minutes % 60 == 0 {
+                drop_archived()?
+                let _ = log_files.drop_files(logs_folder(), "", false, .Some(now_ms() / 1000 - LOG_DAYS * 86400))
+                shrink()?
+            }
+        } catch { rpcbin.Fault { text, .. } => say("upkeep: $text") }
+    }
+}
+
+priv fn drop_all(jobs: Vec<JobRow>) needs { sql.Db, Places, std.sys.Fs, std.sys.Stdio } fails { rpcbin.Fault } {
+    for j in jobs { let _ = drop_job(j)? }
+    if !jobs.is_empty() { say("upkeep: ${jobs.len()} old jobs are gone") }
+}
+
+/// The oldest that ended, without those that say how often a process of a service was tried.
+pub fn cap_jobs() needs { sql.Db, Places, std.sys.Fs, std.sys.Stdio } fails { rpcbin.Fault } {
+    let n = sql"SELECT COUNT(*) FROM jobs WHERE archived = 0".scalar<i64>() catch { e => fail store.broken(e) }
+    if n <= MOST_JOBS { return }
+    let over = n - MOST_JOBS
+    drop_all(sql"SELECT ${sql.unsafe_raw(JOB_COLUMNS)} FROM jobs WHERE archived = 0 AND ${sql.unsafe_raw(FINAL)} AND id NOT IN (${sql.unsafe_raw(BUDGET_ROWS)}) ORDER BY COALESCE(NULLIF(finished_at, 0), created_at) LIMIT $over".query_as<JobRow>() catch { e => fail store.broken(e) })?
+}
+
+priv fn drop_archived() needs { sql.Db, Places, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { rpcbin.Fault } {
+    let upto = now_ms() - ARCHIVED_DAYS * DAY_MS
+    drop_all(sql"SELECT ${sql.unsafe_raw(JOB_COLUMNS)} FROM jobs WHERE archived = 1 AND ${sql.unsafe_raw(FINAL)} AND COALESCE(NULLIF(finished_at, 0), created_at) < $upto".query_as<JobRow>() catch { e => fail store.broken(e) })?
+    let _ = sql"DELETE FROM runs WHERE archived = 1 AND finished_at > 0 AND finished_at < $upto".exec() catch { e => fail store.broken(e) }
+}
+
+/// Whether a run may go: all its jobs ended, long enough ago.
+pub fn is_old_run(r: RunRow, jobs: Vec<JobRow>, now: i64) -> bool {
+    let over = if jobs.is_empty() { is_final(status_of(r.status)) } else { true }
+    let good = if jobs.is_empty() { r.status == "succeeded" } else { true }
+    let last: i64 = 0
+    for j in jobs { over = over && is_final(status_of(j.phase)); good = good && j.phase == "succeeded"; last = std.num.max(last, j.finished_at) }
+    if last == 0 { last = std.num.max(r.finished_at, r.created_at) }
+    over && now - last >= if good { GOOD_RUN_MS } else { OTHER_RUN_MS }
+}
+
+priv fn drop_old_runs() needs { sql.Db, Places, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { rpcbin.Fault } {
+    for r in all_runs()? {
+        let jobs = jobs_of_run(r.id)?
+        if !is_old_run(r, jobs, now_ms()) { continue }
+        for j in jobs { let _ = drop_job(j)? }
+        let _ = drop_run(r.id)?
+    }
+}
+
+/// Gives the disk back what deleted rows leave.
+priv fn shrink() needs { sql.Db } fails { rpcbin.Fault } {
+    let pages = sql"PRAGMA freelist_count".scalar<i64>() catch { e => fail store.broken(e) }
+    let size = sql"PRAGMA page_size".scalar<i64>() catch { e => fail store.broken(e) }
+    if pages * size >= FREE_BYTES { let _ = sql"VACUUM".exec() catch { e => fail store.broken(e) } }
+}

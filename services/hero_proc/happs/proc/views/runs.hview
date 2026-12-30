@@ -1,0 +1,198 @@
+# Runs: groups of jobs started together, newest first (PROC-RUN-S01). Each
+# row says how its jobs went, as a bar and in words, and when the run ran:
+# from its first job's start to its last job's end (PROC-RUN-R06), the same
+# source the run's own screen uses. Runs are searched, filtered and paged on
+# the server (run_page_full with its filter, UI-R04), the chips count with
+# run_page at limit 0; the jobs of the page come from one job_query of every
+# run job, not one call per run.
+view runs "Runs"
+
+import "widgets/frame"
+import "widgets/proc"
+import "widgets/runs"
+
+use hero_proc.jobs
+
+# In the address (UI-R02): the phase chip and the search.
+state phase: string = "" route
+state find: string = "" route
+state page: int = 0 route
+state per: int = 50 route
+
+let finished = ["succeeded", "failed", "cancelled", "inactive"]
+let in_flight = ["pending", "waiting_deps", "blocked", "starting", "running", "retrying", "stopping"]
+let every_phase = in_flight + finished
+let word = find.trim()
+# The server's filter: the name, and the phase chip (running = in flight).
+let wanted = phase == "" ? every_phase : phase == "running" ? in_flight : [phase]
+
+query runs = hero_proc.jobs.run_page_full(req={filter={name={op="contains", value=word}, status={op="one_of", value=wanted}}, limit=per, offset=page * per, order="sid_desc"})
+    remote
+    refresh every 5s
+query n_all = hero_proc.jobs.run_page(req={filter={name={op="contains", value=word}}, limit=0})
+    remote
+    refresh every 5s
+query n_running_q = hero_proc.jobs.run_page(req={filter={name={op="contains", value=word}, status={op="one_of", value=in_flight}}, limit=0})
+    remote
+    refresh every 5s
+query n_failed_q = hero_proc.jobs.run_page(req={filter={name={op="contains", value=word}, status={op="eq", value="failed"}}, limit=0})
+    remote
+    refresh every 5s
+query n_ok_q = hero_proc.jobs.run_page(req={filter={name={op="contains", value=word}, status={op="eq", value="succeeded"}}, limit=0})
+    remote
+    refresh every 5s
+query n_done_q = hero_proc.jobs.run_page(req={filter={status={op="one_of", value=finished}}, limit=0})
+    remote
+    refresh every 5s
+query run_jobs = hero_proc.jobs.job_query(filter={owner="run", include_archived=false, archived_only=false, tags=[], offset=0, limit=2000})
+    remote
+    refresh every 5s
+
+let all_runs = runs.?value.?items.orValue([])
+let jobs_all = run_jobs.?value.orValue([])
+# Each run with its jobs' phases, first start and last end.
+let rows = all_runs.map(r, {sid=r.?sid.orValue("0000"), name=r.?name.orValue(""), status=string(r.status), tags=r.?tags.orValue([]), jobs=jobs_all.filter(j, j.?run_sid.orValue("") == r.?sid.orValue("0000")), created=int(r.?created_at.orValue("0"))}).map(x, {sid=x.sid, name=x.name, status=x.status, tags=x.tags, created=x.created, phases=x.jobs.map(j, string(j.status)), failed=x.jobs.filter(j, string(j.status) == "failed").map(j, j.?sid.orValue("0000")), ok=x.jobs.filter(j, string(j.status) == "succeeded").map(j, j.?sid.orValue("0000")), first=x.jobs.filter(j, j.?started_at.orValue(0) > 0).map(j, j.?started_at.orValue(0)).sort().first().orValue(0), last=x.jobs.map(j, j.?finished_at.orValue(0)).sort().last().orValue(0), done=x.status in finished})
+let total = runs.?value.?total.orValue(0)
+let n_running = n_running_q.?value.?total.orValue(0)
+let n_failed = n_failed_q.?value.?total.orValue(0)
+let n_ok = n_ok_q.?value.?total.orValue(0)
+let n_done = n_done_q.?value.?total.orValue(0)
+
+action clean = call hero_proc.jobs.run_clean()
+    remote
+    confirm {title="Delete " + string(n_done) + " finished runs?", effect="Every run that succeeded, failed or was cancelled is deleted, with its jobs and their log lines. Runs in flight stay. This cannot be undone.", object=[["Runs", string(n_done) + " finished"]], verb="Delete", type=string(n_done)}
+    on ok
+        toast ok (string(result) + " finished runs deleted")
+        reload runs
+    on err: toast error err.message
+
+action rerun(sid: string, name: string) = call hero_proc.jobs.run_start(sid=sid)
+    remote
+    on ok
+        toast ok ("Run " + name + " started again") action "Open the run": go run(sid=sid)
+        reload runs
+    on err: toast error ("Could not start " + name + ": " + err.message)
+
+action stop(sid: string, name: string) = call hero_proc.jobs.run_stop(sid=sid)
+    remote
+    confirm {title="Stop the run " + name + "?", effect="Its pending jobs are cancelled and its running jobs are stopped.", object=[["Run", name + " (" + sid + ")"]], verb="Stop"}
+    on ok
+        toast ok ("Run " + name + " stopped")
+        reload runs
+    on err: toast error ("Could not stop " + name + ": " + err.message)
+
+action kill(sid: string, name: string) = call hero_proc.jobs.run_kill(sid=sid)
+    remote
+    confirm {title="Kill the run " + name + "?", effect="Every job of it gets SIGKILL at once, with no clean stop.", object=[["Run", name + " (" + sid + ")"]], verb="Kill"}
+    on ok
+        toast ok ("Run " + name + " killed")
+        reload runs
+    on err: toast error ("Could not kill " + name + ": " + err.message)
+
+action remove(sid: string, name: string) = call hero_proc.jobs.run_delete(sid=sid)
+    remote
+    confirm {title="Delete the run " + name + "?", effect="The run, its jobs and their log lines are deleted. This cannot be undone.", object=[["Run", name + " (" + sid + ")"]], verb="Delete", type=name}
+    on ok
+        toast ok ("Run " + name + " deleted")
+        reload runs
+        reload run_jobs
+    on err: toast error ("Could not delete " + name + ": " + err.message)
+
+# One call: hero_proc restarts only the failed jobs and names them.
+action retry_failed(sid: string, name: string, jobs: [string]) = call hero_proc.jobs.run_retry_failed(sid=sid)
+    remote
+    confirm {title="Retry the failed jobs of " + name + "?", effect="Only the " + string(jobs.size()) + " failed jobs run again; the jobs that succeeded are left alone.", object=[["Run", name + " (" + sid + ")"]], verb="Retry", tone="primary"}
+    on ok
+        toast ok (string(size(result)) + " failed jobs of " + name + " run again") action "Open the run": go run(sid=sid)
+        reload run_jobs
+    on err: toast error ("Could not retry the failed jobs of " + name + ": " + err.message)
+
+# One call: every succeeded job of the run, with its log lines.
+action clean_up(sid: string, name: string, jobs: [string]) = call hero_proc.jobs.job_delete_matching(filter={run_sid=sid, phase="succeeded", include_archived=true, archived_only=false, tags=[], offset=0, limit=0})
+    remote
+    confirm {title="Clean up " + name + "?", effect="Its " + string(jobs.size()) + " succeeded jobs and their log lines are deleted; failed jobs stay.", object=[["Run", name + " (" + sid + ")"]], verb="Delete"}
+    on ok
+        toast ok ("Succeeded jobs of " + name + " deleted: " + string(result))
+        reload run_jobs
+    on err: toast error ("Could not clean up " + name + ": " + err.message)
+
+ProcFrame "runs" crumbs=[{label="Processes", to="main"}, {label="Runs", to=""}]
+    PageHead "Runs" sub=(n_all.?value.hasValue() && word == "" ? string(n_all.?value.?total.orValue(0)) + (n_all.?value.?total.orValue(0) == 1 ? " run · " : " runs · ") + string(n_running) + " running · " + string(n_failed) + " failed" : runs.?value.hasValue() ? string(total) + (total == 1 ? " run matches" : " runs match") : "Loading the runs…")
+        Button "Clean finished…" disabled=(clean.running || n_done == 0)
+            on click: clean()
+        Button "New run" tone=primary icon="plus"
+            on click: go run_new
+    Row gap=2 align=center wrap=true
+        TextInput value<=>find placeholder="Search name"
+            on input: set page = 0
+        Chip ("All " + string(n_all.?value.?total.orValue(0))) on=(phase == "")
+            on click
+                set phase = ""
+                set page = 0
+        Chip ("Running " + string(n_running)) on=(phase == "running")
+            on click
+                set phase = "running"
+                set page = 0
+        Chip ("Failed " + string(n_failed)) on=(phase == "failed")
+            on click
+                set phase = "failed"
+                set page = 0
+        Chip ("Succeeded " + string(n_ok)) on=(phase == "succeeded")
+            on click
+                set phase = "succeeded"
+                set page = 0
+    LoadError of=runs title="Could not load the runs" method="hero_proc.jobs.run_page_full" retry=true
+        on retry: reload runs
+    LoadError of=run_jobs title="Could not load the jobs of the runs" method="hero_proc.jobs.job_query" retry=true
+        on retry: reload run_jobs
+    if runs.loading && !runs.?value.hasValue()
+        Skeleton rows=6
+    elif rows.size() == 0 && word == "" && phase == "" && page == 0
+        Card
+            Column gap=2
+                Text "No runs yet. A run starts several jobs with an order between them."
+                Button "New run"
+                    on click: go run_new
+    else
+        Table rows as r key=r.sid server=true total=total page_size=per page<=>page loading=runs.loading search=false href=("run?sid=" + r.sid)
+            Col "Name"
+                Column gap=0
+                    El r.name tag="b"
+                    TagList r.tags max=3
+            Col "Phase" width="120px" by=r.status
+                PhasePill r.status
+            Col "Jobs" width="260px" by=r.phases.size()
+                RunJobsBar r.phases
+            Col "Started" width="120px" by=r.first
+                Time r.first never="not started"
+            Col "Duration" width="90px" by=(r.last - r.first)
+                Elapsed r.first finished=(r.done ? r.last : 0)
+            Col "" width="56px" sort=false
+                MenuButton "•••" size=sm title=("Actions for run " + r.name)
+                    menu
+                        MenuItem "Open"
+                            on click: go run(sid=r.sid)
+                        if r.done
+                            MenuItem "Run again"
+                                on click: rerun(sid=r.sid, name=r.name)
+                            MenuItem "Retry failed jobs" disabled=(r.failed.size() == 0)
+                                on click: retry_failed(sid=r.sid, name=r.name, jobs=r.failed)
+                        else
+                            MenuItem "Stop…"
+                                on click: stop(sid=r.sid, name=r.name)
+                        MenuSeparator
+                        MenuItem "Clean up succeeded…" disabled=(r.ok.size() == 0)
+                            on click: clean_up(sid=r.sid, name=r.name, jobs=r.ok)
+                        if !r.done
+                            MenuItem "Kill…" tone=danger
+                                on click: kill(sid=r.sid, name=r.name)
+                        MenuItem "Delete…" tone=danger
+                            on click: remove(sid=r.sid, name=r.name)
+            empty
+                Column gap=2 align=center
+                    Text "No run matches"
+                    Button "Clear"
+                        on click
+                            set find = ""
+                            set phase = ""
+                            set page = 0

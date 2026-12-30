@@ -1,0 +1,113 @@
+# New Job (PROC-JOB-S03): one job from a spec (`job_create`). Where it runs
+# (this machine, an SSH host, another node: each shows only its own
+# fields), what it runs, when it starts (a date and a time, never epoch
+# seconds). The script is required, an SSH host needs a host, a start in the
+# past is refused, all before anything is sent. Run and Cancel sit in the
+# page head, in sight before anything is scrolled; the problems show under
+# it. The page scrolls as one: a box scrolling inside it let clicks on what
+# lay below it land on fields scrolled out of sight. After Run the job
+# opens, following its output.
+view job_new "New job"
+
+import "widgets/frame"
+import "widgets/jobs"
+import "widgets/exec"
+
+use hero_proc.jobs
+
+# A job to start from: "Run again as a new job" opens this with its sid.
+state from: string = "" route
+state f: {} = exec_form(blank_exec("job", false), 1)
+state inputs: string = ""
+state begin: string = "now"
+state day: string = ""
+state hour: string = ""
+# Problems are shown once Run was pressed.
+state tried: bool = False
+state copied: bool = False
+
+query source = hero_proc.jobs.job_info(sid=from)
+    remote
+    when from != ""
+
+# The start time as Unix seconds, in UTC like every time on screen.
+let run_at = begin == "at" && day != "" ? int(timestamp(day + "T" + (hour == "" ? "00:00" : hour) + ":00Z")) : 0
+let start_err = begin == "at" && day == "" ? "Pick the day it starts" : begin == "at" && run_at <= int(ui.now) ? "The start time is in the past" : ""
+let errors = exec_errors(f)
+let problems = error_list(errors) + [start_err, bad_pairs(inputs) ? "Inputs: each line is NAME=value" : ""].filter(x, x != "")
+let not_started = (size(problems) == 1 ? "Not started, one thing to fix: " : "Not started, " + string(size(problems)) + " things to fix: ") + problems.join(", ")
+# On a phone the form is longer than the screen: Run job and Cancel close
+# it, after the last field, where the person finishes (UX 17 Dec re-test,
+# item 3); on a desktop they sit in the page head.
+let on_phone = ui.form == "phone"
+
+# After a job started the form is empty again: Back from the job's page
+# does not offer the same job to run twice (UX 17 Dec re-test, item 2). The
+# job's page is told it was made here (`made`): its Back goes to the Jobs
+# list, not to this form again (re-test 2, item 2).
+action clear = local
+    do
+        set f = exec_form(blank_exec("job", false), 1)
+        set inputs = ""
+        set begin = "now"
+        set day = ""
+        set hour = ""
+        set tried = False
+
+# All of the job that ran, but for what it waited on: those were jobs of
+# its own run.
+action copy_spec = local
+    do
+        set f = exec_form(source.?value.?spec.orValue({}).merge({depends_on=[]}), 1)
+        set copied = True
+
+action submit = call hero_proc.jobs.job_create(req={spec=exec_spec(f), run_at=(run_at > 0 ? run_at : null), retry=1, inputs=(size(pair_lines(inputs)) == 0 ? "" : json.encode(pairs_of(inputs)))})
+    remote
+    on ok
+        toast ok ("Job " + f.name.trim() + " started") action "Open the job": go job(sid=result)
+        clear()
+        go job(sid=result, made=result)
+    on err: toast error ("job_create: " + err.message)
+
+action run = local
+    do
+        set tried = True
+        if size(problems) == 0: submit()
+
+component RunButtons(busy: bool)
+    event run()
+    Row gap=2
+        Button "Cancel"
+            on click: go back
+        Button (busy ? "Starting…" : "Run job") tone=primary disabled=busy
+            on click: emit run()
+
+ProcFrame "job_new" crumbs=[{label="Processes", to="main"}, {label="Jobs", to="jobs"}, {label="New job", to=""}]
+    PageHead "New job" sub="One job, that runs once it is made; nothing else is stored"
+        if !on_phone
+            RunButtons submit.running
+                on run: run()
+    if !on_phone && tried && size(problems) > 0
+        Alert not_started tone=danger
+    if from != "" && source.?value.hasValue() && !copied
+        Banner ("Start from the spec of job " + from + "?") action="Copy its spec"
+            on action: copy_spec()
+    LoadError of=source title=("Could not read job " + from) method="hero_proc.jobs.job_info"
+    Card
+        ExecFields kind="job" errors=errors tried=tried job<=>f
+    Row gap=5 align=start wrap=true
+        Column grow=1 width="300px"
+            Field "Start" hint=(begin == "at" ? "Waits as pending until then (UTC), also across a restart" : "") error=(tried ? start_err : "")
+                Row gap=2 align=center wrap=true
+                    Segmented ["now", "at"] labels=["Now", "At a time"] value<=>begin
+                    if begin == "at"
+                        DateInput value<=>day placeholder="YYYY-MM-DD" width="150px"
+                        TimeInput value<=>hour step=15 width="110px"
+        Column grow=1 width="300px"
+            Field "Inputs" hint=("NAME=value, one per line. The script writes them as {" + "{NAME}" + "}, or reads HERO_INPUT_NAME")
+                TextArea value<=>inputs rows=2 mono=true placeholder="target=release"
+    if on_phone
+        if tried && size(problems) > 0
+            Alert not_started tone=danger
+        RunButtons submit.running
+            on run: run()

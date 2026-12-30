@@ -1,0 +1,22 @@
+# hero_proc.jobs — shared stats, logs & process info
+
+# live CPU/memory of one process
+ResourceStats = {
+  pid:          u32
+  memory_bytes: u64 # RSS bytes
+  cpu_percent:  f32 # 0.0..100.0
+}
+
+# input of service_logs and run_logs
+LogsTailInput = {
+  sid:    str # service name or run sid/name (legacy `name` accepted)
+  lines?: i32 # ?=0 = server default
+}
+
+# one OS process
+ProcessInfo = {
+  pid:          u32
+  name:         str
+  cmdline:      str
+  memory_bytes: u64 # RSS bytes
+}

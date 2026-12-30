@@ -1,0 +1,209 @@
+/// The table `jobs`.
+namespace proc.jobs
+
+/// A row of `jobs`. `action` is the name of the job and `action_id` the name in its spec: the columns are older than
+/// the words.
+@derive(sql.Row)
+pub struct JobRow {
+    pub id: i64 = 0,
+    pub action: str = "",
+    pub description: Option<str> = .None,
+    pub spec_json: str = "{}",
+    pub script: str = "",
+    pub phase: str = "pending",
+    pub attempt: i64 = 0,
+    pub created_at: i64 = 0,
+    pub started_at: i64 = 0,
+    pub finished_at: i64 = 0,
+    pub exit_code: i64 = 0,
+    pub error: str = "",
+    pub tags_json: str = "[]",
+    pub pid: Option<i64> = .None,
+    pub pid_start: Option<i64> = .None,
+    pub service_id: Option<str> = .None,
+    pub action_id: Option<str> = .None,
+    pub is_process: bool = false,
+    pub run_id: Option<i64> = .None,
+    pub cpu_percent: Option<f64> = .None,
+    pub memory_bytes: Option<i64> = .None,
+    pub uptime_secs: Option<i64> = .None,
+    pub stats_samples: Option<i64> = .None,
+    pub archived: bool = false,
+    pub step: str = "",
+    pub steps_done: i64 = 0,
+    pub steps_total: i64 = 0,
+    pub cpu_time_ms: Option<i64> = .None,
+    pub max_rss_kb: Option<i64> = .None,
+    pub remote_sid: Option<str> = .None,
+    pub generation: Option<i64> = .None,
+    pub submitter: Option<str> = .None,
+    pub run_at: i64 = 0,
+    pub log_floor: i64 = 0,
+    pub log_floor_attempt: i64 = 0,
+}
+
+pub const JOB_COLUMNS: str = "id, action, description, spec_json, script, phase, attempt, created_at, started_at, finished_at, exit_code, error, tags_json, pid, pid_start, service_id, action_id, is_process, run_id, cpu_percent, memory_bytes, uptime_secs, stats_samples, archived, step, steps_done, steps_total, cpu_time_ms, max_rss_kb, remote_sid, generation, submitter, run_at, log_floor, log_floor_attempt"
+
+/// An empty text in a column means none: older rows have both.
+pub fn service_of(j: JobRow) -> Option<str> { if j.service_id is .Some(s) && s != "" { .Some(s.clone()) } else { .None } }
+pub fn name_of(j: JobRow) -> str { if j.action_id is .Some(n) && n != "" { n.clone() } else { j.action.clone() } }
+
+/// A job is of a service, or of a run, or of nobody.
+pub fn owner_of(j: JobRow) -> JobOwner { if j.service_id is .Some(_) { .Service } else if j.run_id is .Some(_) { .Run } else { .Standalone } }
+
+pub fn job_row(id: i64) -> Option<JobRow> needs { sql.Db } fails { rpcbin.Fault } {
+    sql"SELECT ${sql.unsafe_raw(JOB_COLUMNS)} FROM jobs WHERE id = $id".query_opt<JobRow>() catch { e => fail store.broken(e) }
+}
+
+/// The number in a sid of a caller.
+pub fn job_id(sid: str) -> i64 fails { rpcbin.Fault } {
+    if rpcbin.number_of(sid) is .Some(n) { n.to_i64() } else { fail store.refused("invalid sid: \"$sid\"") }
+}
+
+@derive(sql.Row, Copy) priv struct NewId { priv id: i64 }
+
+/// What a caller gives of a job; the rest is ours, and starts empty.
+pub fn add_job(j: JobRow) -> i64 needs { sql.Db } fails { rpcbin.Fault } {
+    one_owner(j)?
+    let row = sql"INSERT INTO jobs (action, description, spec_json, script, phase, attempt, created_at, started_at, finished_at, exit_code, error, tags_json, service_id, action_id, is_process, run_id, archived, step, steps_done, steps_total, generation, submitter, run_at)
+        VALUES (${j.action}, ${j.description}, ${j.spec_json}, ${j.script}, ${j.phase}, ${j.attempt}, ${j.created_at}, ${j.started_at}, ${j.finished_at}, ${j.exit_code}, ${j.error}, ${j.tags_json}, ${j.service_id}, ${j.action_id}, ${j.is_process}, ${j.run_id}, ${j.archived}, ${j.step}, ${j.steps_done}, ${j.steps_total}, ${j.generation}, ${j.submitter}, ${j.run_at}) RETURNING id".returning_one<NewId>() catch { e => fail store.broken(e) }
+    row.id
+}
+
+priv fn one_owner(j: JobRow) fails { rpcbin.Fault } {
+    if j.service_id is .Some(_) && j.run_id is .Some(_) { fail store.refused("a job belongs to a service or to a run, not to both") }
+}
+
+/// Which jobs. Every field that is given must fit.
+pub struct Wanted {
+    pub phase: Option<Status> = .None,
+    pub owner: Option<JobOwner> = .None,
+    pub not_service: bool = false,
+    pub service: Option<str> = .None,
+    pub name: Option<str> = .None,
+    pub name_part: Option<str> = .None,
+    pub run: Option<i64> = .None,
+    pub tags: Vec<str> = [],
+    pub from: i64 = 0,
+    pub upto: i64 = 0,
+    pub archived: Shown = .Current,
+    pub limit: i64 = -1,
+    pub offset: i64 = 0,
+}
+
+@derive(Copy, Eq) pub enum Shown { Current, Archived, All }
+
+/// A tag stands in the JSON list with its quotes around it: `%`, `_` and `\` in it are meant as they are.
+priv fn tag_pattern(tag: str) -> str {
+    let quoted = std.json.encode(tag)
+    let safe = std.text.replace(std.text.replace(std.text.replace(quoted, "\\", "\\\\"), "%", "\\%"), "_", "\\_")
+    "%$safe%"
+}
+
+priv fn where_of(w: Wanted) -> sql.Query {
+    let all: Vec<sql.Query> = []
+    if w.phase is .Some(p) { let word = store.word(p); all.push(sql"phase = $word") }
+    if w.from > 0 { all.push(sql"created_at >= ${w.from}") }
+    if w.upto > 0 { all.push(sql"created_at <= ${w.upto}") }
+    if w.service is .Some(s) { all.push(sql"service_id = $s") }
+    if w.name is .Some(n) { all.push(sql"action_id = $n") }
+    if w.name_part is .Some(n) && n.trim() != "" {
+        let low = n.trim().lower()
+        all.push(sql"(instr(lower(COALESCE(action_id, '')), $low) > 0 OR instr(lower(action), $low) > 0)")
+    }
+    if w.run is .Some(r) { all.push(sql"run_id = $r") }
+    if w.owner is .Some(o) {
+        all.push(match o {
+            .Service => sql"service_id IS NOT NULL",
+            .Run => sql"service_id IS NULL AND run_id IS NOT NULL",
+            .Standalone => sql"service_id IS NULL AND run_id IS NULL",
+        })
+    }
+    if w.not_service { all.push(sql"service_id IS NULL") }
+    for t in w.tags { let like = tag_pattern(t); all.push(sql"tags_json LIKE $like ESCAPE '\\'") }
+    match w.archived { .Current => all.push(sql"archived = 0"), .Archived => all.push(sql"archived = 1"), .All => () }
+    sql.where_all(all)
+}
+
+/// The newest first.
+pub fn jobs_wanted(w: Wanted) -> Vec<JobRow> needs { sql.Db } fails { rpcbin.Fault } {
+    sql"SELECT ${sql.unsafe_raw(JOB_COLUMNS)} FROM jobs ${where_of(w)} ORDER BY created_at DESC, id DESC LIMIT ${w.limit} OFFSET ${w.offset}".query_as<JobRow>() catch { e => fail store.broken(e) }
+}
+
+pub fn count_wanted(w: Wanted) -> u64 needs { sql.Db } fails { rpcbin.Fault } {
+    let n = sql"SELECT COUNT(*) FROM jobs ${where_of(w)}".scalar<i64>() catch { e => fail store.broken(e) }
+    n.to_u64()
+}
+
+/// How often a job of this name ran, for this service or for none.
+pub fn times_run(j: JobRow) -> u64 needs { sql.Db } fails { rpcbin.Fault } {
+    let name = name_of(j)
+    if name == "" { return 0 }
+    let of = service_of(j)
+    // Two questions that each have an index: one for the rows with an action_id, one for those without.
+    let n = sql"SELECT (SELECT COUNT(*) FROM jobs WHERE action = $name AND COALESCE(action_id, '') = '' AND NULLIF(service_id, '') IS $of)
+        + (SELECT COUNT(*) FROM jobs WHERE action_id = $name AND NULLIF(service_id, '') IS $of)".scalar<i64>() catch { e => fail store.broken(e) }
+    n.to_u64()
+}
+
+@derive(sql.Row) priv struct Times { priv of: str, priv name: str, priv n: i64 }
+
+pub fn count_key(of: Option<str>, name: str) -> str { "${of ?? ""}\n$name" }
+
+/// How often each name ran, for a list of jobs: one look at the table for all.
+pub fn times_all_ran() -> Map<str, u64> needs { sql.Db } fails { rpcbin.Fault } {
+    let out: Map<str, u64> = Map.new()
+    for r in sql"SELECT COALESCE(service_id, '') AS of, COALESCE(NULLIF(action_id, ''), action) AS name, COUNT(*) AS n FROM jobs GROUP BY 1, 2".query_as<Times>() catch { e => fail store.broken(e) } {
+        let _ = out.insert(count_key(.Some(r.of.clone()), r.name), r.n.to_u64())
+    }
+    out
+}
+
+/// The job on the wire.
+pub fn job_shown(j: JobRow, spec: ExecSpec, times: u64) -> Job {
+    let status = status_of(j.phase)
+    Job {
+        sid: .Some(sid_of(j.id)),
+        created_at: if j.created_at > 0 { .Some("${j.created_at / 1000}") } else { .None },
+        name: name_of(j),
+        description: j.description.clone() ?? "",
+        target: target_label(spec.target),
+        remote_sid: j.remote_sid.clone(),
+        status,
+        attempt: j.attempt.to_u32(),
+        started_at: time_of(j.started_at),
+        finished_at: time_of(j.finished_at),
+        exit_code: if j.finished_at > 0 || is_final(status) { .Some(j.exit_code.to_i32()) } else { .None },
+        error: j.error.clone(),
+        tags: texts_of(j.tags_json),
+        pid: if j.pid is .Some(p) && p > 0 { .Some(p.to_u32()) } else { .None },
+        service_sid: service_of(j),
+        run_sid: if j.run_id is .Some(r) { .Some(sid_of(r)) } else { .None },
+        owner: .Some(owner_of(j)),
+        generation: if j.generation is .Some(g) { .Some(g.to_u32()) } else { .None },
+        submitter: j.submitter.clone(),
+        run_at: time_of(j.run_at),
+        is_process: j.is_process,
+        tty: spec.tty,
+        archived: j.archived,
+        step: j.step.clone(),
+        steps_done: j.steps_done.to_u32(),
+        steps_total: j.steps_total.to_u32(),
+        cpu_time_ms: j.cpu_time_ms,
+        max_rss_kb: if j.max_rss_kb is .Some(k) { .Some(k.to_u64()) } else { .None },
+        run_count: times,
+    }
+}
+
+/// Where a job runs, for people: `local`, `ssh:<user>@<host>:<port>` or `router:<node>`. An IPv6 address has brackets.
+pub fn target_label(t: Option<ExecTarget>) -> str {
+    let .Some(x) = t else { return "local" }
+    match x.kind {
+        .Local => "local",
+        .Router => "router:${x.node.clone() ?? ""}",
+        .Ssh => {
+            let user = if x.user is .Some(u) && u != "" { u.clone() } else { "root" }
+            "ssh:$user@${ssh.host_id(x.host.clone() ?? "", x.port ?? 22)}"
+        },
+    }
+}

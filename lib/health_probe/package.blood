@@ -1,0 +1,2 @@
+/// Asks a service whether it answers.
+Package { name: "health_probe" }

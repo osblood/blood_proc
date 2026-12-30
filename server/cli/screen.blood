@@ -1,0 +1,37 @@
+/// The terminal of the person: each key as it is typed, and the size of the window.
+namespace proc.cli
+
+linear struct Keyboard { priv fd: std.os.Fd, priv before: std.sys.TtyMode }
+
+fn Keyboard.open() -> Keyboard needs { std.sys.Fs, std.sys.Tty } fails { Trouble } {
+    let fd = std.sys.Fs.open("/dev/tty", std.sys.OpenHow.ReadWrite) catch { _ => fail bad("this command needs a terminal") }
+    errdefer std.sys.Fs.close(move fd) ?? ()
+    let before = std.sys.Tty.raw_mode(fd) catch { e => fail bad("raw mode: ${e.kind}") }
+    Keyboard { fd, before }
+}
+
+/// The terminal is as it was.
+fn Keyboard.close(move k: Keyboard) needs { std.sys.Fs, std.sys.Tty } {
+    let Keyboard { fd, before } = move k
+    std.sys.Tty.restore(fd, before) ?? ()
+    std.sys.Fs.close(move fd) ?? ()
+}
+
+/// Columns and rows.
+fn Keyboard.size(k: Keyboard) -> (u16, u16) needs { std.sys.Tty } {
+    let w = std.sys.Tty.winsize(k.fd) catch { _ => return (80, 24) }
+    if w.cols == 0 || w.rows == 0 { (80, 24) } else { (w.cols, w.rows) }
+}
+
+/// What was typed, after at most `wait_ms`. None: the terminal is gone.
+fn Keyboard.typed(k: Keyboard, wait_ms: i32) -> Option<Vec<u8>> needs { std.os.Libc } {
+    let raw = std.os.Fd.borrow(k.fd).raw_fd()
+    let one = std.os.poll_batch(raw, std.os.POLLIN)
+    let n = std.os.Libc.poll(mut one, std.ffi.CNfds.from_u64(1), wait_ms) catch { _ => 0 }
+    if n == 0 { return .Some([]) }
+    let part = std.bytes.Bytes.zeroed(4096)
+    let got = std.os.Fd.read(k.fd, mut part.slice_mut(0, 4096)) catch { _ => 0 }
+    if got == 0 { .None } else { .Some(part.view_range(0, got).to_vec()) }
+}
+
+fn show_bytes(bytes: Vec<u8>) needs { std.sys.Stdio } { std.sys.Stdio.write_out(bytes) ?? () }

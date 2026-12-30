@@ -1,0 +1,41 @@
+namespace proc.jobs
+
+// A row of a live hero_proc, with the fields in its order.
+priv const ROW: str = r#"{"service":{"name":"hero_x","description":"SAL","status":"start","restart":"always","class":"user","critical":false,"processes":[{"name":"hero_x","script":"/x --server","interpreter":"exec","timeout_ms":0,"stop_signal":"SIGTERM","stop_timeout_ms":10000,"log_level_max":0,"tty":false,"is_process":true,"singleton":true}],"dependencies":{"after":["a"],"requires":["b"],"wants":[],"conflicts":[]},"probe":{"kind":"http","url":"http://h/x","expect_status":204,"interval_ms":5000,"timeout_ms":1000,"consecutive_failures_to_red":3,"start_period_ms":60000},"source":{"kind":"forge_release","repo":"o/r","tag":"t","asset":"","git_ref":"","subpath":"","url":"","path":"","digest":"","dest":""},"sleep":{"never_sleep":true},"sockets":["local/hero_x/rpc.sock"],"require_ready":false,"handover":true,"secrets":["KEY"]}}"#
+
+test "a service as hero_proc wrote it comes back as the same text" {
+    let .Some(s) = service_of_text(ROW) else { assert false; return }
+    assert service_text(s) == ROW
+}
+
+test "a caller who leaves a field out does not erase it, an empty list does" {
+    let .Some(old) = service_of_text(ROW) else { assert false; return }
+    let sent = Service { after: .None, secrets: .Some([]), sources: .None, sleep: .None, probes: [ServiceProbe { kind: .Http, endpoint: "http://h/y" }], ..old.clone() }
+    let now = merged(sent, .Some(old))
+    assert now.after == .Some(["a"]) && now.secrets == .Some([]) && now.sources is .Some(_) && now.sleep is .Some(_)
+    assert now.probes[0].endpoint == "http://h/y" && now.probes[0].start_period_ms == .Some(60000) && now.probes[0].expect_status == .Some(204)
+}
+
+test "services, schedules, runs and what a stop took down are kept" {
+    provide { std.sys.Host, sql.sqlite.Memory } {
+        open_tables()?
+        let .Some(s) = service_of_text(ROW) else { assert false; return }
+        put_service(s)?
+        put_service(Service { description: "new", ..s.clone() })?
+        assert all_services()?.len() == 1 && service_row("hero_x")? is .Some(x) && x.description == "new"
+        note_taken_down("hero_x", ["b", "a"])?
+        note_taken_down("hero_x", ["a", "c"])?
+        assert take_taken_down("hero_x")? == ["b", "a", "c"] && take_taken_down("hero_x")?.is_empty()
+        assert drop_service("hero_x")? && !drop_service("hero_x")?
+
+        put_schedule(Schedule { name: "nightly", job: ExecSpec { name: "other", script: "true", interpreter: .Bash }, policy: SchedulePolicy { cron: "0 3 * * *" }, enabled: true })?
+        assert schedule_row("nightly")? is .Some(n) && n.job.name == "nightly" && n.policy.nr_of_instances == .Some(1) && n.policy.start_time is .None
+        assert drop_schedule("nightly")? && all_schedules()?.is_empty()
+
+        let id = put_run(run_taken(Run { name: "deploy", status: .Pending, job_sequence: ["0005"], max_concurrency: 2 })?)?
+        let run = run_shown(run_row(id)? ?? RunRow {})
+        assert run.name == "deploy" && run.job_sequence == ["0005"] && run.max_concurrency == 2 && run.started_at is .None
+        assert (try run_taken(Run { status: .Pending, max_concurrency: 101 })) is .Err(_)
+        assert (try run_taken(Run { status: .Pending, service_sid: .Some("web") })) is .Err(_)
+    }
+}

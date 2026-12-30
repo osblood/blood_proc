@@ -1,0 +1,233 @@
+O:
+format  = "hero.intent/1"
+level   = "domain"
+module  = "hero_proc"
+domain  = "ssh"
+summary = "SSH keys, TOFU known hosts, remote exec/run, SFTP copy, and tunnels."
+source_hash = "sha256:c178787f63ff662c85cf477ea25aff20fbbf3be802ba461869edba57c723aa98"
+
+purposes = [
+  "Generate a new SSH key pair and store it",
+  "Need to install my SSH public key on the backup server via password",
+  "Open an SSH tunnel to the database server",
+  "Transfer a configuration file to the production host using SSH",
+  "How can I list all my stored SSH keys?",
+  "Run a shell command on the remote server and see the results via SSH",
+  "Execute a long script on the remote host asynchronously over SSH",
+  "Make my personal key the default for SSH connections",
+  "SSH connection to the production server keeps failing",
+  "My SSH tunnel to the staging database has stopped working",
+  "SSH into the new server fails because its host key is unknown",
+  "Upload the deployment package to the remote server via SSH",
+  "Configure key-based SSH login to the backup server without a password",
+  "Store my existing OpenSSH private key in the SSH key manager",
+  "View all trusted SSH host keys recorded from previous connections",
+  "Forget the SSH host key for the old database server that changed",
+  "Check SSH connectivity to the new node",
+  "Delete the SSH key named 'my-key' that I no longer use",
+  "Ensure the default SSH key exists before deploying",
+  "Close the SSH tunnel to the staging server",
+]
+
+[[method]]
+name    = "ssh_key_list"
+summary = "Stored SSH keys (public part only)"
+purposes = [
+  "Show me all stored SSH keys",
+  "Display the fingerprints of all my SSH keys",
+  "What SSH keys do I have stored?",
+  "Show me the algorithm of every SSH credential I have stored",
+  "I need the full information for all my stored SSH identities",
+]
+
+[[method]]
+name    = "ssh_key_get"
+summary = "One stored SSH key by name"
+purposes = [
+  "I need the public key text of the SSH credential 'default'",
+  "Show me the SHA256 fingerprint of the stored SSH key 'my-key'",
+  "I tried to access the SSH credential 'old-key' but it is not found",
+  "Show me the public key string of the SSH credential 'deploy-key'",
+  "Return the full details of the SSH credential named 'backup-server'",
+]
+
+[[method]]
+name    = "ssh_key_generate"
+summary = "Ed25519"
+purposes = [
+  "Create a new ed25519 SSH key named 'personal'",
+  "Can I create a new SSH key with a comment?",
+  "I need to create a new SSH credential from scratch",
+  "Create a fresh ed25519 identity for the staging server",
+  "Generate a new SSH credential named 'github-deploy' and set it as default",
+]
+
+[[method]]
+name    = "ssh_key_import"
+summary = "Store an existing OpenSSH private key under a name"
+purposes = [
+  "Import my existing OpenSSH private key under the name 'work'",
+  "What's the way to store an existing private key?",
+  "My existing private key is missing from the stored keys",
+  "Store an existing OpenSSH private key in the SSH key store with a label",
+  "Import the private SSH identity from a file and name it 'backup'",
+]
+
+[[method]]
+name    = "ssh_key_ensure"
+summary = "Get or create (ed25519)"
+purposes = [
+  "Verify the default SSH key is present",
+  "Is there already a default SSH key configured?",
+  "The default SSH key is missing, need to create it",
+  "I want to guarantee that a default SSH credential exists",
+  "Make sure the SSH credential 'ci-key' is stored and ready",
+]
+
+[[method]]
+name    = "ssh_key_set_default"
+summary = "Make a key the default used when ssh_key is omitted"
+purposes = [
+  "Set my key 'personal' as the default for SSH connections",
+  "What's the command to set the default SSH key?",
+  "The wrong SSH key is being used as default",
+  "Change the default SSH key to a different stored key",
+  "Make the SSH identity 'deploy-key' the primary one",
+]
+
+[[method]]
+name    = "ssh_key_delete"
+summary = "Delete a stored SSH key"
+purposes = [
+  "Erase the SSH key named 'old-key'",
+  "Can I remove an SSH key I no longer use?",
+  "There are unused SSH keys cluttering the list",
+  "Remove an SSH credential that is no longer needed",
+  "Delete the SSH identity 'test-key' from the store",
+]
+
+[[method]]
+name    = "ssh_key_authorize"
+summary = "Password login once"
+purposes = [
+  "Authorize my SSH key on the server using the root password",
+  "What's the procedure to install my SSH key on a remote host?",
+  "Passwordless login to the server doesn't work, key not authorized",
+  "Add my SSH credential to the production server's authorized keys",
+  "Use the root password to install my SSH identity on the remote host",
+]
+[[method.not_for]]
+text = "run a command on the host after the key is installed"
+see  = "hero_proc.ssh.ssh_run"
+
+[[method]]
+name    = "ssh_known_host_list"
+summary = "Host keys trusted so far"
+purposes = [
+  "List all trusted known hosts",
+  "Show me all SSH hosts I have previously connected to",
+  "Which SSH hosts are in my known hosts list?",
+  "Show me the fingerprints of all trusted servers",
+  "I want to view every machine I've connected to via SSH",
+]
+
+[[method]]
+name    = "ssh_known_host_delete"
+summary = "Host, host:port, :port, or id"
+purposes = [
+  "Remove the known host entry for 'old-server.com'",
+  "Which command forgets a host key that changed?",
+  "SSH warns about a changed host key, need to delete the old one",
+  "Delete the trusted server entry for a decommissioned machine",
+  "Remove the known server record for db.example.com on port 2222",
+]
+
+[[method]]
+name    = "ssh_test"
+summary = "Connect to host and run `true` to prove SSH login works"
+purposes = [
+  "Test SSH connectivity to the new server",
+  "Prove that SSH login to app.example.com works by running a test command",
+  "Why did the SSH connectivity test to the production server fail?",
+  "I need to verify that SSH access works before deploying",
+  "Verify SSH connectivity to root@10.0.0.5 on port 22 with the default key",
+]
+
+[[method]]
+name    = "ssh_run"
+summary = "Run one argv remotely as a job, wait ≤wait_ms"
+purposes = [
+  "Execute 'uptime' on the remote server",
+  "Which command runs a command on a remote host and waits?",
+  "The remote command timed out after 30 seconds",
+  "Run a quick command on the production host and wait for the output",
+  "Run 'df -h' on the database host and wait for the output",
+]
+[[method.not_for]]
+text = "run a multi-line bash script on a remote host"
+see  = "hero_proc.ssh.ssh_exec"
+
+[[method]]
+name    = "ssh_run_result"
+summary = "Long-poll an ssh_run job"
+purposes = [
+  "Poll the result of the SSH run job with sid 'abc123'",
+  "Check if the SSH run job with sid 'xyz789' has completed",
+  "Why is the SSH run job still running after 60 seconds?",
+  "Retrieve the result of the SSH run job",
+  "I need the exit code and output from the SSH job with sid 'xyz789'",
+]
+
+[[method]]
+name    = "ssh_exec"
+summary = "ASYNC→job_logs"
+purposes = [
+  "Execute a bash script on the remote server",
+  "What is the method to run a script asynchronously?",
+  "The script execution on the remote host returned an error",
+  "I wish to run a long script on the server without waiting",
+  "Run the script 'deploy.sh' on staging.example.com via SSH",
+]
+
+[[method]]
+name    = "ssh_copy"
+summary = "ASYNC→job_get"
+purposes = [
+  "Transfer a file to the remote server via SFTP",
+  "What's the process to transfer a file?",
+  "The file transfer to the server failed midway",
+  "Upload a whole directory to the production host using SFTP",
+]
+
+[[method]]
+name    = "ssh_tunnel_open"
+summary = "Returns job sid"
+purposes = [
+  "Establish an SSH tunnel from local port 8080 to remote database",
+  "Set up an SSH tunnel to forward a local port to a remote service",
+  "My tunnel to the database server is not connecting",
+  "I want to securely forward a port to the internal service",
+  "Set up a local port forward to mysql.example.com:3306 via SSH",
+]
+
+[[method]]
+name    = "ssh_tunnel_list"
+summary = "Pending/running/retrying"
+purposes = [
+  "List all active SSH tunnels",
+  "What tunnels are currently open?",
+  "Why is my port forward not listed among active tunnels?",
+  "Show me the status of all current SSH forward connections",
+  "I need the details of the forward connection named 'tunnel-to-db'",
+]
+
+[[method]]
+name    = "ssh_tunnel_close"
+summary = "Sid or tunnel name"
+purposes = [
+  "Terminate the SSH tunnel with sid 'tun-123'",
+  "Tell me how to stop a running SSH tunnel",
+  "My SSH tunnel to the staging server is still open",
+  "Close the forward connection to the database server",
+  "Terminate the port forward named 'dev-tunnel'",
+]

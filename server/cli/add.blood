@@ -1,0 +1,65 @@
+/// `service add` and `service add-job`: what a service is, from the command line.
+namespace proc.cli
+
+priv const STABLE_MS: u64 = 30000
+
+/// A service that is there is updated: its processes are not touched, and what is not said stays as it is.
+priv fn add_service(g: words.Got) needs { proc.jobs.JobsRows, Term } fails { Trouble } {
+    let name = g.one("NAME")
+    // First whether it is there: one that only cannot be read now would lose all that is stored of it.
+    let there = proc.jobs.JobsRows.service_exists(name) catch { f => fail because("", f) }
+    let kept = if there { proc.jobs.JobsRows.service_get(name) catch { f => fail because("", f) } } else { proc.jobs.Service { status: .Start, restart: .OnFailure, class: .User } }
+    let _ = proc.jobs.JobsRows.service_set(proc.jobs.Service {
+        name: name.clone(),
+        description: g.one("description"),
+        status: .Start,
+        restart: .OnFailure,
+        class: if g.one("class") == "system" { .System } else { .User },
+        processes: kept.processes.clone(),
+        dependency_names: g.all("requires"),
+        after: names_in(g, "after"),
+        wants: names_in(g, "wants"),
+        conflicts: names_in(g, "conflicts"),
+    }) catch { f => fail because("", f) }
+    Term.say("Service '$name' created")
+}
+
+/// None: it was not said, so what is stored stays.
+priv fn names_in(g: words.Got, key: str) -> Option<Vec<str>> { let all = g.all(key); if all.is_empty() { .None } else { .Some(all) } }
+
+/// Puts a process in the record of its service: in the place of the one with its name, or at the end.
+fn add_process(service_name: str, named: str, g: words.Got, tool: str) needs { proc.jobs.JobsRows, Term } fails { Trouble } {
+    let name = std.text.trim(named)
+    if name == "" { fail bad("process name cannot be empty") }
+    let spec = process_of(name, g)?
+    let s = proc.jobs.JobsRows.service_get(service_name) catch { _ => fail bad("Service '$service_name' not found. Create it first with: $tool service add $service_name") }
+    let names = [p.name.clone() for p in s.processes]
+    for d in spec.depends_on { if !names.contains(d.job) { fail bad("--depends-on: service '$service_name' has no process '${d.job}' (add it first)") } }
+    let all = [p.clone() for p in s.processes if p.name != name]
+    let at = names.len()
+    for i in 0..names.len() { if names[i] == name { at = i } }
+    all.insert(std.num.min(at, all.len()), spec) ?? ()
+    s.processes = all
+    let _ = proc.jobs.JobsRows.service_set(s) catch { f => fail because("", f) }
+    Term.say("Process '$name' added to service '$service_name'")
+}
+
+/// A process of a service runs on: it has no end by itself, and is tried again when it stops, unless you say otherwise.
+fn process_of(name: str, g: words.Got) -> proc.jobs.ExecSpec fails { Trouble } {
+    let after = [std.text.trim(x) for x in g.all("depends-on") if std.text.trim(x) != ""]
+    if after.contains(name) { fail bad("job '$name' cannot depend on itself") }
+    let s = script_of(name, g)?
+    s.is_process = true
+    s.description = g.one("description")
+    s.depends_on = [proc.jobs.JobDep { job: x.clone(), dep_type: .Requires } for x in after]
+    if g.one("restart") != "never" {
+        s.retry_policy = .Some(proc.jobs.RetryPolicy { max_attempts: (g.number("max-restarts") ?? 10).to_u32(), delay_ms: g.number("restart-delay") ?? 1000, backoff: true, max_delay_ms: .Some(300000), stability_period_ms: STABLE_MS, start_timeout_ms: STABLE_MS })
+    }
+    s
+}
+
+/// What `--exec`, `--dir`, `--env` and `--timeout-ms` say.
+fn script_of(name: str, g: words.Got) -> proc.jobs.ExecSpec fails { Trouble } {
+    if g.one("exec") == "" { fail bad("--exec cannot be empty") }
+    proc.jobs.ExecSpec { name: name.clone(), script: g.one("exec"), interpreter: .Bash, dir: g.one("dir"), env: env_of(g.all("env"))?, timeout_ms: g.number("timeout-ms") ?? 0, stop_signal: "SIGTERM", stop_timeout_ms: 10000, log_level_max: 5 }
+}

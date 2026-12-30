@@ -1,0 +1,62 @@
+namespace tty
+
+priv fn b(s: str) -> Vec<u8> { std.bytes.of_str(s) }
+
+test "the ring keeps the last bytes, by their offset" {
+    let r = Ring.new(8)
+    for _ in 0..5 { r.push(b("abcd")) }
+    assert r.start() == 12 && r.end() == 20
+    let p = r.read(0, 100)?
+    assert p.gap == .Some((0u64, 12u64)) && p.from == 12 && p.next == 20 && std.text.from_utf8_lossy(p.data) == "abcdabcd"
+    let q = r.read(13, 2)?
+    assert q.gap is .None && std.text.from_utf8_lossy(q.data) == "bc" && q.next == 15
+    assert (try r.read(21, 1)) is .Err(_)
+}
+
+test "one writer at a time" {
+    let s = Seats.new(100, 1000)
+    let a = s.attach("local", true, "", .None, "a", 0)?
+    assert a.writes && a.epoch == .Some(1u64) && a.changed
+    let v = s.attach("local", true, "", .None, "b", 10)?
+    assert !v.writes && !v.free
+    let t = s.take_over("local", "b", "c", 20)?
+    assert t.epoch == .Some(2u64) && t.seat == "b"
+    assert (try s.check("a", 1, 20)) is .Err(e) && e.text() == "not the writer: the lease is at epoch 2; attach again" && e.data() == "{\"kind\":\"stale_writer\",\"current_epoch\":\"2\"}"
+    assert (try s.attach("peer:x", false, "b", .None, "d", 20)) is .Err(e2) && e2.kind() == "unauthorized"
+    assert s.has_writer(1119) && s.hold(500) is .Grace && !s.has_writer(1120)
+    assert s.list(5000).is_empty()
+}
+
+test "input in order, once" {
+    let s = Seats.new(100, 1000)
+    let _ = s.attach("local", true, "", .None, "a", 0)?
+    assert s.turn(2, b("two"))? is .Wait && s.turn(2, b("two"))? is .Waits
+    assert (try s.turn(2, b("other"))) is .Err(c) && c.kind() == "input_conflict"
+    assert s.turn(1, b("one"))? is .Type
+    s.typed(1, b("one"))
+    assert s.next() is .Some(n) && n.0 == 2
+    s.typed(2, b("two"))
+    assert s.next() is .None && s.applied() == 2 && s.turn(1, b("one"))? is .Again
+    assert (try s.turn(1, b("x"))) is .Err(d) && d.data() == "{\"kind\":\"input_conflict\",\"seq\":\"1\"}"
+}
+
+test "questions and echoes" {
+    let q = Questions.new()
+    assert q.answers(b("x\u{1b}[")).is_empty() && q.answers(b("c\u{1b}[5n\u{1b}[>c\u{1b}[6n")) == ["\u{1b}[?62;22c", "\u{1b}[0n", "\u{1b}[>0;10;0c"]
+    let e = Echoes.new()
+    assert std.text.from_utf8_lossy(e.without(b("a\u{1b}[12;5Rb\u{1b}[?62;22cc\u{1b}[31md\u{1b}[2"))) == "abc\u{1b}[31md"
+    assert std.text.from_utf8_lossy(e.without(b("J!"))) == "\u{1b}[2J!"
+}
+
+test "plain text, keys and patterns" {
+    assert plain(b("\u{1b}[1mhi\u{1b}[0m\r\n10%\r20%\r\nab\u{8}c\u{1b}]0;title\u{7}é\n")) == "hi\n20%\nacé\n"
+    assert last_lines("a\nb\nc\n", 2) == "b\nc" && last_lines("a", 5) == "a"
+    assert key("C-c") == [3] && key("M-x") == [0x1b, 'x'] && key("Enter") == [13] && key("héy") == b("héy")
+    assert fits("peer:*", "peer:ab") && fits("a*c*e", "abcde") && !fits("a*c*e", "abde") && fits("x", "x") && !fits("ab*ba", "aba")
+    assert number("from", " 12 ")? == 12 && (try number("from", "-1")) is .Err(_) && (try number("from", "99999999999999999999")) is .Err(_)
+}
+
+test "a letter in two parts" {
+    let l = Letters.new()
+    assert l.take([0x61, 0xc3]) == "a" && l.take([0xa9, 0xe2, 0x82]) == "é" && l.take([0xac]) == "€" && l.take([0xff, 0x62]) == "\u{fffd}b"
+}

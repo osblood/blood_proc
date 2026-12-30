@@ -1,0 +1,120 @@
+# hero_proc.system — daemon control, stats & introspection
+
+# result of prepare_restart
+PrepareRestartResult = {
+  state_path: str  # SQLite state file
+  ready:      bool # WAL checkpoint complete; false=retry
+}
+
+# result of upgrade: the daemon re-executed itself
+UpgradeResult = {
+  exe:     str # binary re-execed
+  version: str # --version output
+  pid:     u32 # preserved across re-exec
+  kept:    u32 # running processes handed over
+}
+
+# identity of the running hero_proc daemon
+SystemInfo = {
+  version:    str   # semantic version of the daemon
+  commit:     str   # ""=unknown
+  pid:        u32
+  started_at: otime
+  exe:        str # path of the running binary
+}
+
+# counts of what wipe_all destroyed
+WipeAllResult = {
+  ok:            bool # false if the wipe aborted part-way
+  pids_killed:   u64
+  rows_deleted:  u64
+  sockets_swept: u64
+  logs_deleted:  u64
+}
+
+# includes archived rows; active=unarchived (job_query default)
+SystemJobStats = {
+  total:     u64 # active + archived
+  active:    u64
+  archived:  u64
+  pending:   u64
+  waiting:   u64
+  running:   u64
+  succeeded: u64
+  failed:    u64
+  cancelled: u64
+  retrying:  u64
+}
+
+# one mounted filesystem's space
+DiskUsage = {
+  mount:       str # mount point, e.g. "/"
+  total_bytes: u64 # bytes
+  used_bytes:  u64 # bytes
+}
+
+# host and supervisor resource snapshot
+SystemStats = {
+  memory_total_bytes:   u64            # bytes
+  memory_used_bytes:    u64            # bytes
+  cpu_percent:          f32            # 0.0..100.0
+  process_count:        u64            # OS process count on the host
+  network_rx_bytes:     u64            # bytes since daemon start
+  network_tx_bytes:     u64            # bytes since daemon start
+  server_memory_bytes:  u64            # hero_proc RSS bytes
+  service_count:        u64            # number of defined services
+  job_stats:            SystemJobStats
+  managed_cpu_percent:  f32            # CPU of all supervised processes combined
+  managed_memory_bytes: u64            # bytes
+  disks?:               [DiskUsage]    # every mounted filesystem with space; ?=not reported (older hero_proc)
+  load_avg_1?:          f32            # host load average, 1 minute; ?=not reported
+  load_avg_5?:          f32            # host load average, 5 minutes; ?=not reported
+  load_avg_15?:         f32            # host load average, 15 minutes; ?=not reported
+  host_uptime_s?:       u64            # seconds since the machine booted; ?=not reported
+}
+
+# live 5s-cached pid-stats rollup
+PerformanceRun = {
+  name?:        str
+  service_sid?: str @ref(jobs:Service) # set for live service; ?=run
+  status:       jobs:Status
+  started_at:   otime
+  finished_at?: otime                  # ?=running
+  pid?:         u32
+  memory_bytes: u64                    # bytes
+  cpu_percent:  f32                    # 0.0..100.0/core
+}
+
+# live resource rollup of host plus managed runs (cached about 5s)
+Performance = {
+  memory_total_bytes:   u64              # bytes
+  memory_used_bytes:    u64              # bytes
+  cpu_percent:          f32              # 0.0..100.0
+  managed_cpu_percent:  f32
+  managed_memory_bytes: u64              # bytes
+  network_rx_bytes:     u64              # bytes
+  network_tx_bytes:     u64              # bytes
+  runs:                 [PerformanceRun] # active runs + live services
+}
+
+service SystemService {
+  version:     "0.6.0"
+  description: "Daemon-wide control and introspection for hero_proc."
+
+  ping()                   -> bool                 # liveness check; always true when the daemon answers
+  info()                   -> SystemInfo           # daemon version, commit, pid, start time and binary path
+  shutdown(force?: bool)   -> bool                 # stop all services then exit the daemon; force=true skips grace
+  reboot()                 -> bool                 # Unix only: graceful stop + re-exec; restarts autostart
+  stats()                  -> SystemStats          # host memory, CPU, network, service and job counters; use performance for per-run figures
+  performance()            -> Performance          # host totals plus per-run/service CPU and memory
+  upgrade()                -> UpgradeResult        # Unix only: re-exec in place keeping running processes
+  prepare_restart()        -> PrepareRestartResult # checkpoint SQLite WAL; stops nothing
+  wipe_all()               -> WipeAllResult        # DESTRUCTIVE: kill every job process, truncate state tables, delete core logs and orphan sockets; returns counts
+  state()                  -> str                  # human-readable dump of supervisor state
+  process_tree(name?: str) -> str                  # running job tree of one service; ?=all services
+  job_counts()             -> SystemJobStats       # number of jobs per status (total, active, archived, running, failed...)
+  system_job_stats()       -> SystemJobStats       # DEPRECATED→job_counts
+
+  # SSE GET /api/system/events; events: wipe.log/err/done, install.step/bytes/done
+  wipe_all_stream() @sse(emits = ["wipe.log", "wipe.err", "wipe.done", "install.step", "install.bytes", "install.done"], done = "wipe.done")
+}

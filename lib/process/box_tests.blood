@@ -1,0 +1,17 @@
+namespace process
+
+test "the tables of the kernel" {
+    assert mounts_in("/dev/sda1 / ext4 rw 0 0\nproc /proc proc rw 0 0\ntmpfs /run tmpfs rw 0 0\n/dev/sda1 / ext4 rw 0 0\n/dev/sdb /my\\040disk xfs rw 0 0") == ["/", "/my disk"]
+    let m = memory_in("MemTotal:  100 kB\nMemFree: 5 kB\nMemAvailable: 40 kB")
+    assert m.total == 102400 && m.used == 61440
+    assert traffic_in("Inter-| x\n face | y\n  lo: 10 1 0 0 0 0 0 0 20 2\neth0:5 1 0 0 0 0 0 0 7 2 0") == (15, 27)
+    assert work_in("cpu  10 0 5 80 5 0 0 0 3 0\ncpu0 1") == (15, 100)
+}
+
+test "the disks of this machine" {
+    provide { std.sys.Host, std.os.Libc, Volumes } {
+        let all = disks()
+        assert !all.is_empty()
+        for d in all { assert d.used <= d.total && d.total > 0 }
+    }
+}

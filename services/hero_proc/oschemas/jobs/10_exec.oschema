@@ -1,0 +1,129 @@
+# hero_proc.jobs — ExecSpec & execution target, retry, health, SSH types
+
+# interpreters run script via -c; exec=argv split whitespace; ai=herox prompt turn
+Interpreter = "bash" | "sh" | "python3" | "bun" | "node" | "nushell" | "exec" | "ai"
+
+# chat=no tools; agent=tool loop in dir
+AiMode = "chat" | "agent"
+
+# plan=read-only; yolo=auto-approve
+AiApproval = "plan" | "yolo"
+
+# extra settings when interpreter is "ai" (herox)
+AiOptions = {
+  persona?:  str        # herox --agent
+  aiconfig?: str        # herox --aiconfig; ?=hero_agent default
+  mode?:     AiMode     # ?=chat
+  approval?: AiApproval # agent only; ?=plan
+}
+
+# where a process runs: local, via ssh, or on a remote node through the router
+ExecTargetKind = "local" | "ssh" | "router"
+
+# only fields for selected kind apply
+ExecTarget = {
+  kind:     ExecTargetKind
+  node?:    str # router: node name in mycelium.remote_list
+  host?:    str # ssh host
+  port?:    u16 # ssh; ?=22
+  user?:    str # ssh; ?="root"
+  ssh_key?: str # ssh key name; ?=default key
+}
+
+# after=ordering; requires=must succeed
+DepType = "after" | "requires"
+
+# one dependency edge of a job inside a run
+JobDep = {
+  job:      str     # sibling job name in run, or job sid
+  dep_type: DepType
+}
+
+# automatic restart/retry behaviour for a failing process
+RetryPolicy = {
+  max_attempts:        u32  # min 1 (incl. first)
+  delay_ms:            u64  # ms, =1000
+  backoff:             bool # 2x/attempt
+  max_delay_ms?:       u64  # ms cap when backoff=true
+  stability_period_ms: u64  # ms healthy before stable, =30000
+  start_timeout_ms:    u64  # ms, =30000
+}
+
+# timing of a health check
+HealthCheckPolicy = {
+  interval_ms:     u64 # ms, =10000
+  timeout_ms:      u64 # ms, =5000
+  retries:         u32 # consecutive failures, =3
+  start_period_ms: u64 # ms grace, =0
+}
+
+# health probe of a running process; set one of tcp_port, http_url, openrpc_socket, openrpc_http_url
+HealthCheck = {
+  tcp_port:             u16                # 0=unused
+  http_url:             str                # ""=unused
+  expect_status:        u16                # 0=any <500
+  openrpc_socket:       str                # unix path; ""=unused
+  openrpc_http_url:     str                # ""=unused
+  health_check_policy?: HealthCheckPolicy  # ?=server defaults
+}
+
+# evicted before start
+KillOther = {
+  process_filters: [str] # * wildcard patterns
+  port:            [u16] # TCP ports
+  socket:          [str] # unix paths
+}
+
+# upload=local to remote, download=remote to local
+SshCopyDirection = "upload" | "download"
+
+# SFTP copy; replaces script on ssh target
+SshCopy = {
+  direction:   SshCopyDirection
+  local_path:  str
+  remote_path: str  # rel=from login dir
+  recursive:   bool
+}
+
+# local=ssh -L; remote=ssh -R
+SshTunnelDirection = "local" | "remote"
+
+# held port forward; replaces script on ssh target
+SshTunnel = {
+  direction:    SshTunnelDirection
+  bind_host:    str  # ""=127.0.0.1
+  bind_port:    u16
+  dest_host:    str  # ""=127.0.0.1
+  dest_port:    u16
+  bind_socket?: str  # local only: unix listen (bind_port=0)
+  dest_socket?: str  # local only: remote unix dest (dest_port=0)
+  health_path?: str  # HTTP GET path; 3 fails reconnect
+}
+
+# embedded in Job, Service.processes, Schedule.job
+ExecSpec = {
+  name:             str           # unique within run/service
+  script:           str           # body, argv (exec), or prompt (ai); unused by ssh_copy/ssh_tunnel
+  interpreter:      Interpreter
+  dir:              str           # ""=server default (ssh: login dir)
+  env:              {str: str}    # outranks stored secrets
+  args?:            {str: str}
+  env_defaults?:    {str: str}    # outranked by stored secrets
+  timeout_ms:       u64           # ms; 0=∞
+  depends_on:       [JobDep]      # within run
+  tags:             [str]
+  description:      str
+  stop_signal:      str           # ="SIGTERM"
+  stop_timeout_ms:  u64           # ms before SIGKILL, =10000
+  retry_policy?:    RetryPolicy   # ?=no retries
+  health_checks:    [HealthCheck] # local only
+  kill_other?:      KillOther     # local only
+  log_level_max:    u8            # 0 debug..5 error, =5
+  tty:              bool
+  is_process:       bool          # true=service process; false=one-shot
+  singleton:        bool          # local only: 1 active per name
+  target?:          ExecTarget    # ?=local
+  ssh_copy?:        SshCopy       # ssh target only
+  ssh_tunnel?:      SshTunnel     # ssh target only
+  ai?:              AiOptions     # interpreter="ai" only
+}

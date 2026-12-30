@@ -1,0 +1,25 @@
+O:
+format  = "hero.intent/1"
+level   = "module"
+module  = "hero_proc"
+summary = "Process supervisor daemon and CLI/TUI for managing services, jobs, runs, logs and SSH keys"
+source_hash = "sha256:dbbb2912cfde96223c1d5e097b561313d510781f6f2779fa93a7ac64180be651"
+
+purposes = [
+  "list all running services",
+  "stop the log aggregator service",
+  "run the nightly backup job on host-7",
+  "how do I see the logs of the indexer service",
+  "why is my scheduled job not running",
+  "the hero_proc daemon won't start",
+  "my background job exited with code 1",
+  "I need to run a one-off job on a remote machine",
+  "I want to start an interactive pty job on the remote host",
+  "where do I find the service logs",
+  "can I run a job on another machine",
+  "export the scheduled job list for audit",
+  "restart the hero_proc daemon",
+  "add an SSH key for the remote server",
+  "create a scheduled job for daily backup",
+  "show me the tree of terminal sessions",
+]

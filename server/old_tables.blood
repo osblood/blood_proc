@@ -1,0 +1,53 @@
+/// Files that an older hero_proc made: what the tables of today have more. Each step does nothing the second time.
+namespace proc.jobs
+
+/// Column, and what it is.
+priv const LATER_IN_JOBS: Vec<(str, str)> = [
+    ("service_id", "TEXT"), ("action_id", "TEXT"), ("is_process", "INTEGER NOT NULL DEFAULT 0"), ("cpu_percent", "REAL"), ("memory_bytes", "INTEGER"),
+    ("uptime_secs", "INTEGER"), ("stats_samples", "INTEGER"), ("pid_start", "INTEGER"), ("run_id", "INTEGER DEFAULT NULL"), ("archived", "INTEGER NOT NULL DEFAULT 0"),
+    ("step", "TEXT NOT NULL DEFAULT ''"), ("steps_done", "INTEGER NOT NULL DEFAULT 0"), ("steps_total", "INTEGER NOT NULL DEFAULT 0"), ("cpu_time_ms", "INTEGER"),
+    ("max_rss_kb", "INTEGER"), ("remote_sid", "TEXT"), ("generation", "INTEGER"), ("submitter", "TEXT"), ("run_at", "INTEGER NOT NULL DEFAULT 0"),
+    ("log_floor", "INTEGER NOT NULL DEFAULT 0"), ("log_floor_attempt", "INTEGER NOT NULL DEFAULT 0"),
+]
+priv const LATER_IN_RUNS: Vec<(str, str)> = [("cleanup_on_success", "INTEGER NOT NULL DEFAULT 0"), ("archive_on_finish", "INTEGER NOT NULL DEFAULT 0"), ("submitter", "TEXT")]
+
+/// A service had a run for each start once; now its jobs have a generation. The oldest run is generation 1.
+priv const RUNS_OF_SERVICES: str = "
+UPDATE jobs SET generation = (SELECT COUNT(*) FROM runs r WHERE r.service_id = jobs.service_id AND r.id <= jobs.run_id)
+WHERE service_id IS NOT NULL AND run_id IN (SELECT id FROM runs WHERE service_id IS NOT NULL) AND generation IS NULL;
+UPDATE jobs SET generation = COALESCE((SELECT MAX(j2.generation) FROM jobs j2 WHERE j2.service_id = jobs.service_id), 1) WHERE service_id IS NOT NULL AND generation IS NULL;
+UPDATE jobs SET run_id = NULL WHERE service_id IS NOT NULL AND run_id IS NOT NULL;
+DELETE FROM runs WHERE service_id IS NOT NULL;
+"
+
+@derive(sql.Row) priv struct Named { priv name: str }
+
+priv fn columns(of: str) -> Vec<str> needs { sql.Db } fails { sql.Error } { [r.name.clone() for r in sql.query_as<Named>("PRAGMA table_info($of)", [])?] }
+
+/// True: `is_process` came with it.
+priv fn add(table: str, there: Vec<str>, wanted: Vec<(str, str)>) -> bool needs { sql.Db } fails { sql.Error } {
+    let new = false
+    for (name, what) in wanted {
+        if there.contains(name) { continue }
+        sql.exec_script("ALTER TABLE $table ADD COLUMN $name $what;")?
+        if name == "is_process" { new = true }
+    }
+    new
+}
+
+/// Before the tables are made: brings the ones that are there up to date.
+/// Of before 2026 are only the files that also have a table `actions` or a context: hero_proc throws rows away to go on
+/// with those, and we do not.
+fn mend_tables() needs { sql.Db } fails { rpcbin.Fault } {
+    try {
+        let runs = columns("runs")?
+        if columns("actions")?.len() > 0 || runs.contains("context_name") || (runs.len() > 0 && !runs.contains("job_sequence_json")) {
+            fail store.refused("this file is of a much older hero_proc. Start the hero_proc in Rust of December 2026 once with it, that brings it up to date")
+        }
+        let _ = add("runs", runs, if runs.len() > 0 { LATER_IN_RUNS } else { [] })?
+        let jobs = columns("jobs")?
+        // What ran when the column came was there to stay.
+        if jobs.len() > 0 && add("jobs", jobs, LATER_IN_JOBS)? { sql.exec_script("UPDATE jobs SET is_process = 1 WHERE phase = 'running';")? }
+        if jobs.len() > 0 && runs.len() > 0 { sql.exec_script(RUNS_OF_SERVICES)? }
+    } catch { rpcbin.Fault { status, code, text, data } => fail rpcbin.Fault { status, code, text, data }, e => fail store.broken(e) }
+}

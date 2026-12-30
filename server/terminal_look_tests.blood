@@ -1,0 +1,8 @@
+namespace proc.terminal
+
+test "a screen as text, with and without colors" {
+    let t = vt.Terminal.with_config(vt.Config { size: vt.GridSize { rows: 4, cols: 10 }, scrollback: .Disabled })
+    t.feed_str("a\u{1b}[1;31mred\u{1b}[0m é\r\n\u{1b}[48;5;200mx\u{1b}[0m 世b\r\n")
+    assert screen_text(t, false) == "ared é\nx 世b"
+    assert screen_text(t, true) == "a\u{1b}[0;1;31mred\u{1b}[0m é\u{1b}[0m\n\u{1b}[0;48;5;200mx\u{1b}[0m 世b\u{1b}[0m"
+}

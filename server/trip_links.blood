@@ -1,0 +1,8 @@
+/// How each open tunnel is: the keeper hears it from the helper, and `ssh_tunnel_list` shows it.
+namespace proc.trip
+
+pub struct Link { pub attempt: i64 = 0, pub up_since: i64 = 0, pub last_error: str = "", pub failed: bool = false }
+
+pub fn link_begins(id: i64, attempt: i64) needs { proc.jobs.Keeper } { proc.jobs.Keeper.links() { mut all => let l = all.remove(id) ?? Link {}; l.attempt = attempt; l.up_since = 0; let _ = all.insert(id, l) } }
+pub fn link_up(id: i64, now: i64) needs { proc.jobs.Keeper } { proc.jobs.Keeper.links() { mut all => let l = all.remove(id) ?? Link {}; l.up_since = now; let _ = all.insert(id, l) } }
+pub fn link_ended(id: i64, why: str) needs { proc.jobs.Keeper } { proc.jobs.Keeper.links() { mut all => let l = all.remove(id) ?? Link {}; l.up_since = 0; l.failed = true; if why != "" { l.last_error = why.clone() }; let _ = all.insert(id, l) } }

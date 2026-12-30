@@ -1,0 +1,83 @@
+/// The unit for systemd: `--print-systemd-unit` and `--install-service`.
+namespace proc.unit
+
+/// `System`: started with the machine. `User`: of one person, and it needs `loginctl enable-linger` to start without a login.
+@derive(Copy) pub enum Scope { System, User }
+
+/// Longer than the 300 seconds in which the services are stopped one after the other: systemd would kill them half-way.
+priv const STOP_S: u64 = 315
+
+pub struct Unit { pub name: str, pub exe: str, pub home: str, pub user: str, pub scope: Scope }
+
+/// Nothing or `auto`: root gets one of the system.
+pub fn scope_of(word: str, root: bool) -> Option<Scope> {
+    match word { "system" => .Some(.System), "user" => .Some(.User), "" => .Some(if root { .System } else { .User }), "auto" => .Some(if root { .System } else { .User }), _ => .None }
+}
+
+pub fn Unit.path(u: Unit) -> str { if u.scope is .System { "/etc/systemd/system/${u.name}.service" } else { "${u.home}/.config/systemd/user/${u.name}.service" } }
+
+/// In a unit of a person `%h` is the home folder, so the text is the same for everybody.
+priv fn at_home(u: Unit, path: str) -> str { if u.scope is .User && path.starts_with("${u.home}/") { "%h${path[u.home.len()..path.len()]}" } else { path.clone() } }
+
+pub fn Unit.text(u: Unit) -> str {
+    let system = u.scope is .System
+    // The unit of a person may not go above the limit of its manager.
+    let files = if system { 1048576u64 } else { 65535 }
+    let account = if system && u.user != "root" { "User=${u.user}\nGroup=${u.user}\n" } else { "" }
+    "# ${u.name}.service: made by `${u.name} --print-systemd-unit`. `${u.name} --install-service` writes it, enables it and starts it.
+
+[Unit]
+Description=${u.name}: keeps services running and runs jobs
+Documentation=https://forge.ourworld.tf/blood_code/blood_proc
+Wants=network-online.target
+After=network-online.target
+# One that cannot start must be seen to fail, not try for ever.
+StartLimitIntervalSec=300
+StartLimitBurst=5
+
+[Service]
+Type=simple
+ExecStart=${at_home(u, u.exe)} --server
+WorkingDirectory=${at_home(u, "${u.home}/hero")}
+${account}Environment=HOME=${if system { u.home.clone() } else { "%h" }}
+# After a crash, not after `system shutdown`: that one wants it to stay down.
+Restart=on-failure
+RestartSec=5
+# Only the supervisor is told to stop, and it stops its services in order. What is left at the end of the time is killed.
+KillMode=mixed
+KillSignal=SIGTERM
+TimeoutStopSec=$STOP_S
+# One service that takes all memory may not take the others with it.
+OOMPolicy=continue
+LimitNOFILE=$files
+
+[Install]
+WantedBy=${if system { "multi-user.target" } else { "default.target" }}
+"
+}
+
+pub enum Error { Failed { text: str } }
+
+priv fn tool(name: str, args: Vec<str>) needs { std.sys.Process } fails { Error } {
+    let cmd = std.sys.command(name)
+    cmd.args = args.clone()
+    let all = "$name ${std.text.join(args, " ")}"
+    let said = std.sys.Process.run_status(cmd) catch { e => fail Error.Failed { text: "$all: ${e.kind}. The unit is written; without systemd use --start --screen" } }
+    if !(said.status is .Code { code: 0 }) { fail Error.Failed { text: "$all: ${said.stderr.trim()}" } }
+}
+
+/// Writes the unit, enables it and starts it. Whether it answers, the caller asks.
+pub fn install(u: Unit, root: bool) needs { std.sys.Process, std.sys.Fs, std.sys.Stdio } fails { Error } {
+    let path = u.path()
+    let system = u.scope is .System
+    if system && !root { fail Error.Failed { text: "$path can only be written by root: use sudo, or --install-service=user" } }
+    try { std.sys.Fs.make_dir_all(std.path.parent(path) ?? "/")?; std.sys.write_text(path, u.text())? } catch { e => fail Error.Failed { text: "$path: ${e.kind}" } }
+    std.sys.Stdio.eprintln("$path is written")
+    let own: Vec<str> = if system { [] } else { ["--user"] }
+    let reload = own.clone(); reload.push("daemon-reload")
+    tool("systemctl", reload)?
+    let enable = own.clone(); for w in ["enable", "--now", u.name.clone()] { enable.push(w.clone()) }
+    tool("systemctl", enable)?
+    // Without this it runs only while the person is logged in.
+    if !system { tool("loginctl", ["enable-linger", u.user.clone()]) catch { Error.Failed { text } => std.sys.Stdio.eprintln("It will not start before you log in: $text") } }
+}

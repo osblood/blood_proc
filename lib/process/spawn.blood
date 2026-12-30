@@ -1,0 +1,120 @@
+/// Starts a program so that it can outlive the image that started it: the pipes are plain descriptors, which a
+/// re-exec of the supervisor can hand on. `std.sys.spawn_io` keeps them to itself.
+namespace process
+
+/// What to run. `env` is all of its environment, as `KEY=VALUE`.
+pub struct Start { pub program: str, pub args: Vec<str>, pub dir: str = "", pub env: Vec<str> }
+
+/// A program that runs, and our ends of its output. Whoever has it closes both.
+@derive(Copy)
+pub struct Started { pub pid: i32, pub out: i32, pub err: i32 }
+
+pub enum Error { Failed { what: str, code: i32 } }
+
+// <spawn.h> and <fcntl.h> of Linux, the same in glibc and musl.
+priv const SET_GROUP: i16 = 2
+priv const SET_DEFAULTS: i16 = 4
+priv const SET_MASK: i16 = 8
+priv const CLOSE_ON_EXEC: i32 = 524288
+priv const NO_HANG: i32 = 1
+
+priv fn made(what: str, code: i32) fails { Error } { if code != 0 { fail Error.Failed { what: what.clone(), code } } }
+
+priv fn pipe() -> std.sys.PipePair needs { std.sys.ProcSys } fails { Error } {
+    let p = std.sys.PipePair { read: -1, write: -1 }
+    let _ = std.sys.ProcSys.pipe2(mut p, CLOSE_ON_EXEC) catch { std.os.Errno { code } => fail Error.Failed { what: "pipe", code } }
+    p
+}
+
+/// Nothing on stdin, a process group of its own, and no signal held back or ignored: a supervisor blocks SIGTERM
+/// for itself, and a child that inherits that cannot be stopped.
+pub fn start(s: Start) -> Started needs { std.sys.ProcSys, std.os.Libc } fails { Error } {
+    let steps = first_steps()?
+    defer { let _ = std.sys.ProcSys.actions_destroy(mut steps) }
+    go_to(mut steps, s.dir)?
+    start_reading(s, -1, mut steps)?
+}
+
+/// What happens in the child before its program starts.
+fn first_steps() -> std.sys.SpawnActions needs { std.sys.ProcSys } fails { Error } {
+    let steps = std.sys.SpawnActions { words: [0; 12] }
+    made("actions", std.sys.ProcSys.actions_init(mut steps))?
+    steps
+}
+
+/// The working folder. Apart from the rest: `std` finds this call at run time, by a binding that a layer of a service may not reach.
+fn go_to(mut steps: std.sys.SpawnActions, dir: str) needs { std.sys.ProcSys } fails { Error } {
+    if dir != "" { made("directory", std.sys.actions_dir(mut steps, dir))? }
+}
+
+/// The same with a pipe to its stdin, of which we get our end. It stays in our own folder: `dir` is not for this one.
+fn start_with_input(s: Start) -> (Started, i32) needs { std.sys.ProcSys, std.os.Libc } fails { Error } {
+    let steps = first_steps()?
+    defer { let _ = std.sys.ProcSys.actions_destroy(mut steps) }
+    let input = pipe()?
+    let begun = try start_reading(s, input.read, mut steps)
+    std.sys.close_raw(input.read)
+    match begun { .Ok(b) => (b, input.write), .Err(e) => { std.sys.close_raw(input.write); fail e } }
+}
+
+fn start_reading(s: Start, input: i32, mut steps: std.sys.SpawnActions) -> Started needs { std.sys.ProcSys, std.os.Libc } fails { Error } {
+    let out = pipe()?
+    let err = pipe() catch { e => { std.sys.close_raw(out.read); std.sys.close_raw(out.write); fail e } }
+    let begun = try launch(s, .Pipes { input, out: out.write, err: err.write }, mut steps)
+    std.sys.close_raw(out.write)
+    std.sys.close_raw(err.write)
+    match begun {
+        .Ok(pid) => Started { pid, out: out.read, err: err.read },
+        .Err(e) => { std.sys.close_raw(out.read); std.sys.close_raw(err.read); fail e },
+    }
+}
+
+/// Where stdin, stdout and stderr go. Without `input`, stdin is empty.
+enum Ends { Pipes { input: i32, out: i32, err: i32 }, Terminal { path: str } }
+
+fn launch(s: Start, ends: Ends, mut actions: std.sys.SpawnActions) -> i32 needs { std.sys.ProcSys } fails { Error } {
+    let attrs = std.sys.SpawnAttrs { words: [0; 48] }
+    made("attributes", std.sys.ProcSys.attrs_init(mut attrs))?
+    defer { let _ = std.sys.ProcSys.attrs_destroy(mut attrs) }
+    match ends {
+        .Pipes { input, out, err } => {
+            made("stdin", if input < 0 { std.sys.ProcSys.actions_open(mut actions, 0, "/dev/null", 0, 0) } else { std.sys.ProcSys.actions_dup(mut actions, input, 0) })?
+            made("stdout", std.sys.ProcSys.actions_dup(mut actions, out, 1))?
+            made("stderr", std.sys.ProcSys.actions_dup(mut actions, err, 2))?
+        },
+        .Terminal { path } => {
+            made("stdin", std.sys.ProcSys.actions_open(mut actions, 0, path, READ_WRITE, 0))?
+            made("stdout", std.sys.ProcSys.actions_dup(mut actions, 0, 1))?
+            made("stderr", std.sys.ProcSys.actions_dup(mut actions, 0, 2))?
+        },
+    }
+    let none = std.sys.SigSet { words: [0; 16] }
+    // All but SIGKILL and SIGSTOP, which nobody can set.
+    let all = std.sys.SigSet { words: [0; 16] }
+    all.words[0] = 0x7fff_ffff & ~((1 << 8) | (1 << 18))
+    made("mask", std.sys.ProcSys.attrs_sigmask(mut attrs, mut none))?
+    made("signals", std.sys.ProcSys.attrs_sigdefault(mut attrs, mut all))?
+    // The leader of a new session has a group of its own already.
+    let apart = if ends is .Terminal { .. } { NEW_SESSION } else { made("group", std.sys.ProcSys.attrs_pgroup(mut attrs, 0))?; SET_GROUP }
+    made("flags", std.sys.ProcSys.attrs_flags(mut attrs, apart | SET_DEFAULTS | SET_MASK))?
+    let argv: Vec<str> = [s.program.clone()]
+    for a in s.args { argv.push(a.clone()) }
+    let pid = std.sys.SpawnPid { value: 0 }
+    let code = std.sys.ProcSys.spawn_attrs(mut pid, s.program, .Some(actions), .Some(attrs), argv, s.env) catch { std.os.Errno { code } => fail Error.Failed { what: s.program.clone(), code } }
+    made(s.program, code)?
+    pid.value
+}
+
+/// How it ended, when it did. Asked once more after that, there is nobody left to ask about: `.Unknown`.
+pub fn ended(pid: i32) -> Option<std.sys.Exit> needs { std.sys.ProcSys } {
+    let status = std.sys.SpawnStatus { value: 0 }
+    let who = std.sys.ProcSys.wait(pid, mut status, NO_HANG) catch { std.os.Errno { .. } => return .Some(std.sys.Exit.Unknown) }
+    if who == 0 { .None } else { .Some(std.sys.wait_exit(status.value)) }
+}
+
+/// To a whole group, or to one process. False: there is nobody.
+pub fn signal(pid: i32, number: i32, group: bool) -> bool needs { std.sys.ProcSys } {
+    // 0 and 1 would be our own group, and everybody.
+    if pid <= 1 { return false }
+    std.sys.ProcSys.kill(if group { -pid } else { pid }, number) == 0
+}

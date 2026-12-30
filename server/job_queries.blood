@@ -1,0 +1,112 @@
+/// Many jobs: the list by a filter, what is done with all of them, and which waits for which.
+namespace proc.jobs
+
+priv const QUERY_MOST: u32 = 1000
+priv const INFO_MOST: u32 = 100
+
+/// A process of a service is only shown to who asks for its service, or for processes of services.
+pub fn wanted_of(f: JobFilter, most: u32) -> Wanted fails { rpcbin.Fault } {
+    let run: Option<i64> = if filled_in(f.run_sid) is .Some(r) { .Some(job_id(r)?) } else { .None }
+    let of = filled_in(f.service_sid)
+    let upto = ms_of(f.created_before)
+    let limit = f.limit ?? 0
+    Wanted {
+        phase: f.phase, owner: f.owner, not_service: of is .None && f.owner is .None, r#service: of, name: filled_in(f.name), name_part: filled_in(f.name_contains), run, tags: f.tags.clone(),
+        // The whole of that second.
+        from: ms_of(f.created_after), upto: if upto > 0 { upto + 999 } else { 0 },
+        archived: if f.archived_only { .Archived } else if f.include_archived { .All } else { .Current },
+        limit: (if limit == 0 { most } else { limit }).to_i64(), offset: f.offset.to_i64(),
+    }
+}
+
+pub fn query_jobs(f: JobFilter) -> Vec<Job> needs { sql.Db } fails { rpcbin.Fault } {
+    let count = times_all_ran()?
+    [job_shown(j, spec_of(j.spec_json), count.lookup(count_key(service_of(j), name_of(j))) ?? 0) for j in jobs_wanted(wanted_of(f, QUERY_MOST)?)?]
+}
+
+/// Of a list: how often each ran is counted once for all.
+pub fn infos_of(jobs: Vec<JobRow>) -> Vec<JobInfo> needs { Healths, sql.Db } fails { rpcbin.Fault } {
+    if jobs.is_empty() { return [] }
+    let count = times_all_ran()?
+    let out: Vec<JobInfo> = []
+    for j in jobs {
+        let spec = spec_of(j.spec_json)
+        out.push(JobInfo { job: job_shown(j, spec, count.lookup(count_key(service_of(j), name_of(j))) ?? 0), stat: stats_of(j), spec })
+    }
+    out
+}
+
+pub fn query_infos(f: JobFilter) -> Vec<JobInfo> needs { Healths, sql.Db } fails { rpcbin.Fault } { infos_of(jobs_wanted(wanted_of(f, INFO_MOST)?)?)? }
+
+/// The jobs that a call changes all at once. Without a real filter that would be every job.
+pub fn chosen_jobs(f: JobFilter) -> Vec<JobRow> needs { sql.Db } fails { rpcbin.Fault } {
+    let selects = f.phase is .Some(_) || f.owner is .Some(_) || filled_in(f.service_sid) is .Some(_) || filled_in(f.name) is .Some(_) || filled_in(f.run_sid) is .Some(_) || !f.tags.is_empty() || f.created_after is .Some(_) || f.created_before is .Some(_) || f.archived_only
+    if !selects { fail store.refused("a bulk job mutation needs a filter that selects something: set at least one of phase, owner, name, run_sid, tags, created_after_ms, created_before_ms or archived_only (limit and offset do not count — they page a result set, they do not select one)") }
+    if filled_in(f.service_sid) is .Some(_) || f.owner == Option.Some(JobOwner.Service) { fail store.refused("a bulk job mutation cannot select a service's processes; stop or restart the service with service_stop / service_restart") }
+    jobs_wanted(Wanted { limit: -1, offset: 0, ..wanted_of(f, INFO_MOST)? })?
+}
+
+pub fn stop_chosen(f: JobFilter) -> u32 needs { sql.Db, Keeper, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.ProcSys } fails { rpcbin.Fault } {
+    let live = [j.clone() for j in chosen_jobs(f)? if !is_final(status_of(j.phase))]
+    stop_jobs(live, true)?
+    live.len().to_u32()
+}
+
+/// Of a job that is over.
+pub const FINAL: str = "phase IN ('succeeded', 'failed', 'cancelled')"
+
+/// The newest end of each process of a service. It tells how often that process may still be tried again, so no cleaning
+/// takes it away.
+pub const BUDGET_ROWS: str = "SELECT id FROM (SELECT id, ROW_NUMBER() OVER (PARTITION BY service_id, action_id ORDER BY created_at DESC, id DESC) AS rn FROM jobs WHERE archived = 0 AND service_id IS NOT NULL AND action_id IS NOT NULL) WHERE rn = 1"
+
+/// The jobs that ended so long ago. Those of a run that is not over stay with it.
+pub fn old_jobs(older_than_ms: i64, now: i64) -> Vec<JobRow> needs { sql.Db } fails { rpcbin.Fault } {
+    let upto = now - older_than_ms
+    sql"SELECT ${sql.unsafe_raw(JOB_COLUMNS)} FROM jobs WHERE ${sql.unsafe_raw(FINAL)} AND COALESCE(NULLIF(finished_at, 0), created_at) < $upto AND id NOT IN (${sql.unsafe_raw(BUDGET_ROWS)})
+        AND (run_id IS NULL OR run_id NOT IN (SELECT run_id FROM jobs WHERE run_id IS NOT NULL AND NOT (${sql.unsafe_raw(FINAL)})))".query_as<JobRow>() catch { e => fail store.broken(e) }
+}
+
+pub fn finished_jobs() -> Vec<JobRow> needs { sql.Db } fails { rpcbin.Fault } {
+    sql"SELECT ${sql.unsafe_raw(JOB_COLUMNS)} FROM jobs WHERE ${sql.unsafe_raw(FINAL)} AND archived = 0".query_as<JobRow>() catch { e => fail store.broken(e) }
+}
+
+pub fn why_waiting(sid: str) -> WhyWaiting needs { sql.Db, std.sys.Clock } fails { rpcbin.Fault } {
+    let j = the_job(sid)?
+    let status = status_of(j.phase)
+    let waiting = status == .Pending || status == .WaitingDeps
+    let needs_ = [d.job.clone() for d in spec_of(j.spec_json).depends_on]
+    let late = j.run_at - now_ms()
+    let reason = if !waiting { "job is ${status_name(status)}" } else if late > 0 { "scheduled to start in ${(late + 999) / 1000}s (run_at)" } else if !needs_.is_empty() { "waiting on dependencies: ${std.text.join(needs_, ", ")}" } else { "waiting to be dispatched" }
+    WhyWaiting { job_sid: sid.clone(), waiting, reason }
+}
+
+/// `WaitingDeps` for `waiting_deps`: so hero_proc says it.
+priv fn status_name(s: Status) -> str { std.text.join(["${std.text.upper(w[0..1].clone())}${w[1..w.len()]}" for w in std.text.split(store.word(s), "_")], "") }
+
+priv fn node_of(j: JobRow, name: str) -> JobGraphNode { JobGraphNode { id: sid_of(j.id), name: .Some(name.clone()), phase: status_of(j.phase) } }
+
+priv fn edge(from: i64, to: str, d: JobDep) -> JobGraphEdge { JobGraphEdge { from_sid: sid_of(from), to_sid: to.clone(), dep_type: store.word(d.dep_type) } }
+
+pub fn graph_of_all() -> JobGraph needs { sql.Db } fails { rpcbin.Fault } {
+    let jobs = jobs_wanted(Wanted { limit: QUERY_MOST.to_i64() })?
+    let by_name: Map<str, str> = Map.new()
+    for j in jobs { let _ = by_name.insert(j.action.clone(), sid_of(j.id)); let _ = by_name.insert(name_of(j), sid_of(j.id)) }
+    let edges: Vec<JobGraphEdge> = []
+    for j in jobs { for d in spec_of(j.spec_json).depends_on { if by_name.lookup(d.job) is .Some(to) { edges.push(edge(j.id, to, d)) } } }
+    JobGraph { nodes: [node_of(j, j.action) for j in jobs], edges }
+}
+
+/// A job, and what it waits for.
+pub fn graph_of(sid: str) -> JobGraph needs { sql.Db } fails { rpcbin.Fault } {
+    let j = the_job(sid)?
+    let g = JobGraph { nodes: [node_of(j, j.action)], edges: [] }
+    for d in spec_of(j.spec_json).depends_on {
+        // In its own run a name is one job; else it is the last job of that name.
+        let found = jobs_wanted(Wanted { name: .Some(d.job.clone()), run: j.run_id, archived: .All, limit: 1 })?
+        if found.is_empty() { found = jobs_wanted(Wanted { name: .Some(d.job.clone()), archived: .All, limit: 1 })? }
+        if found.is_empty() { continue }
+        g.nodes.push(node_of(found[0], d.job))
+        g.edges.push(edge(j.id, sid_of(found[0].id), d))
+    }
+    g
+}

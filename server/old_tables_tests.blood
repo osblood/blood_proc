@@ -1,0 +1,29 @@
+namespace proc.jobs
+
+@derive(sql.Row, Copy) priv struct Moved { priv id: i64, priv generation: i64, priv in_run: i64, priv is_process: i64, priv log_floor: i64 }
+
+priv const OF_BEFORE: str = "
+CREATE TABLE jobs (id INTEGER PRIMARY KEY AUTOINCREMENT, action TEXT NOT NULL DEFAULT '', description TEXT, spec_json TEXT NOT NULL DEFAULT '{}', script TEXT NOT NULL DEFAULT '', phase TEXT NOT NULL DEFAULT 'pending', attempt INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL DEFAULT 0, started_at INTEGER NOT NULL DEFAULT 0, finished_at INTEGER NOT NULL DEFAULT 0, exit_code INTEGER NOT NULL DEFAULT 0, error TEXT NOT NULL DEFAULT '', tags_json TEXT NOT NULL DEFAULT '[]', pid INTEGER, service_id TEXT, run_id INTEGER DEFAULT NULL);
+CREATE TABLE runs (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL DEFAULT '', service_id TEXT DEFAULT NULL, created_at INTEGER NOT NULL DEFAULT 0, started_at INTEGER NOT NULL DEFAULT 0, finished_at INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL DEFAULT 'pending', deps_json TEXT NOT NULL DEFAULT '[]', archived INTEGER NOT NULL DEFAULT 0, tags_json TEXT NOT NULL DEFAULT '[]', job_sequence_json TEXT NOT NULL DEFAULT '[]', max_concurrency INTEGER);
+INSERT INTO runs (id, name, service_id) VALUES (1, 'service_web', 'web'), (2, 'mine', NULL), (3, 'service_web', 'web');
+INSERT INTO jobs (id, action, phase, service_id, run_id) VALUES (1, 'web', 'failed', 'web', 1), (2, 'web', 'running', 'web', 3), (3, 'web', 'failed', 'web', NULL), (4, 'build', 'succeeded', NULL, 2);
+"
+
+test "a file of an older hero_proc is brought up to date, once" {
+    provide { std.sys.Host, sql.sqlite.Memory } {
+        sql.exec_script(OF_BEFORE)?
+        for _ in 0..2 {
+            open_tables()?
+            let all = sql"SELECT id, COALESCE(generation, 0) AS generation, COALESCE(run_id, 0) AS in_run, is_process, log_floor FROM jobs ORDER BY id".query_as<Moved>()?
+            assert [j.generation for j in all] == [1, 2, 2, 0] && [j.in_run for j in all] == [0, 0, 0, 2] && [j.is_process for j in all] == [0, 1, 0, 0]
+        }
+        assert columns("runs")?.contains("submitter") && all_runs()?.len() == 1
+    }
+}
+
+test "a file that hero_proc would empty is refused" {
+    provide { std.sys.Host, sql.sqlite.Memory } {
+        sql.exec_script("CREATE TABLE actions (name TEXT);")?
+        assert (try open_tables()) is .Err(rpcbin.Fault { .. })
+    }
+}

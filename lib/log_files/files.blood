@@ -1,0 +1,261 @@
+/// The files: `<root>/<a>/<b>/<c>/12-30.log`, in UTC. A file is open only while it is written. So a log that is
+/// deleted is gone, and what comes next starts a new one.
+namespace log_files
+
+/// A file above this makes room: `.1` is the newest of the old ones, and there are at most eight.
+priv const MOST_BYTES: u64 = 268435456
+priv const MOST_OLD: u64 = 8
+/// Read from the end in parts of this size.
+priv const PART: u64 = 262144
+priv const DAY: i64 = 86400
+/// The most rows of one question, as in hero_proc.
+pub const MOST_ROWS: u64 = 10000
+
+priv fn two(n: u64) -> str { if n < 10 { "0$n" } else { "$n" } }
+
+/// `12-30` for a second.
+pub fn day_of(at: i64) -> str {
+    let d = std.time.civil_from_days(at / DAY)
+    "${two(d.month.to_u64())}-${two(d.day.to_u64())}"
+}
+
+/// `12-30.log`, and with `old` also `12-30.log.1`.
+priv fn is_log(name: str, old: bool) -> bool {
+    if name.len() < 9 || name.byte(2) != '-' || name[5..9] != ".log" { return false }
+    for i in [0u64, 1, 3, 4] { if name.byte(i) < '0' || name.byte(i) > '9' { return false } }
+    if name.len() == 9 { return true }
+    if !old || name.byte(9) != '.' { return false }
+    let _ = std.num.parse_u64(name[10..name.len()]) catch { _ => return false }
+    true
+}
+
+/// Writes lines in their order. Those of one source that follow each other go in one write, so a line is never mixed
+/// with that of another writer.
+pub fn append(root: str, lines: Vec<Line>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let i: u64 = 0
+    while i < lines.len() {
+        let src = lines[i].src
+        let day = day_of(lines[i].at)
+        let out = std.bytes.Bytes.new()
+        while i < lines.len() && lines[i].src == src && day_of(lines[i].at) == day { put_line(mut out, lines[i]); i += 1 }
+        let .Some(dir) = folder_of(root, src) else { continue }
+        write_to(dir, "$dir/$day.log", out)?
+    }
+}
+
+priv fn write_to(dir: str, path: str, out: std.bytes.Bytes) needs { std.sys.Fs } fails { std.sys.IoError } {
+    // The folder is nearly always there: it is made only when the file cannot be opened.
+    let fd = std.sys.Fs.open(path, .Append) catch { _ => { std.sys.Fs.make_dir_all(dir)?; std.sys.Fs.open(path, .Append)? } }
+    let size = try { std.sys.Fs.write_all(fd, out.view_of())?; std.sys.Fs.size(fd)? }
+    std.sys.Fs.close(move fd)?
+    if size? > MOST_BYTES { make_room(path)? }
+}
+
+priv fn make_room(path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let n = MOST_OLD - 1
+    while n > 0 {
+        if std.sys.Fs.exists("$path.$n")? { std.sys.Fs.rename("$path.$n", "$path.${n + 1}")? }
+        n -= 1
+    }
+    std.sys.Fs.rename(path, "$path.1")?
+}
+
+/// Every source at or below `prefix` that has a file, in order.
+pub fn sources(root: str, prefix: str) -> Vec<str> needs { std.sys.Fs } {
+    let found: Vec<str> = []
+    walk(root, "", 0, prefix, mut found)
+    found.sort()
+    found
+}
+
+priv fn walk(dir: str, src: str, depth: u64, prefix: str, mut found: Vec<str>) needs { std.sys.Fs } {
+    let has = false
+    for e in std.sys.Fs.list(dir) catch { _ => return } {
+        match e.kind {
+            .File => { if is_log(e.name, true) { has = true } },
+            .Dir => {
+                let below = if src == "" { e.name.clone() } else { "$src.${e.name}" }
+                // Only down a branch that leads to the prefix, or is in it.
+                if depth < 3 && !e.name.contains(".") && (is_under(below, prefix) || prefix.starts_with("$below.")) { walk("$dir/${e.name}", below, depth + 1, prefix, mut found) }
+            },
+            _ => (),
+        }
+    }
+    if has && src != "" && is_under(src, prefix) { found.push(src.clone()) }
+}
+
+priv struct Day { priv path: str, priv year: i64, priv day: str, priv changed: i64 }
+
+/// The files of a source, the oldest first. The name has no year: it is that of the last write, or the one before when
+/// the name would be later than that.
+priv fn days(dir: str, old: bool) -> Vec<Day> needs { std.sys.Fs } {
+    let found: Vec<Day> = []
+    for e in std.sys.Fs.list(dir) catch { _ => return found } {
+        if !is_log(e.name, old) { continue }
+        let path = "$dir/${e.name}"
+        let changed = (std.sys.Fs.stat(path) catch { _ => continue }).modified.ns / 1000000000
+        let day = e.name[0..5].clone()
+        let year = std.time.civil_from_days((changed + DAY) / DAY).year.to_i64() - if day > day_of(changed + DAY) { 1 } else { 0 }
+        found.push(Day { path, year, day, changed })
+    }
+    found.sort_by_key(|d| "${d.year}-${d.day}")
+    found
+}
+
+/// Which lines: all that is given must fit.
+pub struct Query {
+    pub prefix: str = "",
+    pub from: i64 = 0,
+    pub upto: i64 = 4294967295,
+    pub tags: Vec<str> = [],
+    pub errors: bool = false,
+    /// Small letters: the text of the line is made small too.
+    pub has: str = "",
+    pub level_from: u8 = 0,
+    pub level_upto: u8 = 255,
+    /// Lines say of which attempt they are, but for the first.
+    pub attempt_from: u64 = 0,
+    pub limit: u64 = MOST_ROWS,
+    pub offset: u64 = 0,
+    pub oldest_first: bool = false,
+}
+
+/// The attempt of a job that a line is of.
+pub fn attempt_of(l: Line) -> u64 {
+    for t in l.tags { if t.starts_with("attempt:") { return std.num.parse_u64(t[8..t.len()]) catch { _ => 1 } } }
+    1
+}
+
+/// Critical, an error, or called one by who wrote it.
+pub fn is_bad(l: Line) -> bool { l.level >= 4 || l.tags.contains("error:1") }
+
+priv fn fits(l: Line, q: Query) -> bool {
+    if l.at < q.from || l.at > q.upto || l.level < q.level_from || l.level > q.level_upto { return false }
+    if q.errors && !is_bad(l) { return false }
+    if q.attempt_from > 1 && attempt_of(l) < q.attempt_from { return false }
+    if q.has != "" && !l.text.lower().contains(q.has) { return false }
+    for t in q.tags { if !l.tags.contains(t) { return false } }
+    true
+}
+
+/// The sources that a query reads. The exact one, when it is there, without a walk through all.
+priv fn asked(root: str, q: Query) -> Vec<str> needs { std.sys.Fs } {
+    if q.prefix != "" && folder_of(root, q.prefix) is .Some(dir) && !days(dir, false).is_empty() { return [q.prefix.clone()] }
+    sources(root, q.prefix)
+}
+
+/// The newest lines, the newest second first and within a second in the order they were written. Or, with
+/// `oldest_first`, source by source from the beginning.
+pub fn find(root: str, q: Query) -> Vec<Line> needs { std.sys.Fs } {
+    let limit = if q.limit == 0 || q.limit > MOST_ROWS + 1 { MOST_ROWS } else { q.limit }
+    let want = q.offset + limit
+    let all: Vec<Line> = []
+    for src in asked(root, q) {
+        let .Some(dir) = folder_of(root, src) else { continue }
+        let files = days(dir, false)
+        if q.oldest_first {
+            for d in files {
+                if d.changed + DAY < q.from { continue }
+                first_lines(d.path, src, q, want, mut all)
+                if all.len() >= want { break }
+            }
+            if all.len() >= want { break }
+            continue
+        }
+        // From the end back; turned round when the source is done.
+        let back: Vec<Line> = []
+        let i = files.len()
+        while i > 0 && back.len() < want {
+            i -= 1
+            if files[i].changed + DAY >= q.from { last_lines(files[i].path, src, q, want, mut back) }
+        }
+        back.reverse()
+        all.append_move(move back)
+    }
+    if !q.oldest_first { all.sort_by_key(|l| 0 - l.at) }
+    let out: Vec<Line> = []
+    for k in q.offset..all.len() { if out.len() < limit { out.push(all[k].clone()) } }
+    out
+}
+
+/// Adds the lines that fit, until there are `most`.
+priv fn first_lines(path: str, src: str, q: Query, most: u64, mut out: Vec<Line>) needs { std.sys.Fs } {
+    let fd = std.sys.Fs.open(path, .Read) catch { _ => return }
+    let rest = std.bytes.Bytes.new()
+    let at: u64 = 0
+    while out.len() < most {
+        let had = rest.len()
+        let n = std.sys.Fs.read_at(fd, at, PART, mut rest) catch { _ => 0 }
+        if n == 0 { break }
+        at += n
+        let from: u64 = 0
+        let b = rest.view_of()
+        for i in had..b.len() {
+            if b[i] != '\n' { continue }
+            if out.len() < most && read_line(std.text.from_utf8_lossy(b[from..i]), src) is .Some(l) && fits(l, q) { out.push(l.clone()) }
+            from = i + 1
+        }
+        rest.consume(from)
+    }
+    std.sys.Fs.close(move fd) ?? ()
+}
+
+/// The same from the end of the file, the last line first.
+priv fn last_lines(path: str, src: str, q: Query, most: u64, mut out: Vec<Line>) needs { std.sys.Fs } {
+    let fd = std.sys.Fs.open(path, .Read) catch { _ => return }
+    let at = std.sys.Fs.size(fd) catch { _ => 0 }
+    // The beginning of a line whose end was in the part before.
+    let rest = std.bytes.Bytes.new()
+    while at > 0 && out.len() < most {
+        let from = if at > PART { at - PART } else { 0 }
+        let part = std.bytes.Bytes.new()
+        let n = std.sys.Fs.read_at(fd, from, at - from, mut part) catch { _ => 0 }
+        if n != at - from { break }
+        part.push_bytes(rest.view_of())
+        let b = part.view_of()
+        let end = b.len()
+        let i = b.len()
+        while i > 0 && out.len() < most {
+            i -= 1
+            if b[i] != '\n' { continue }
+            if i + 1 < end && read_line(std.text.from_utf8_lossy(b[i + 1..end]), src) is .Some(l) && fits(l, q) { out.push(l.clone()) }
+            end = i
+        }
+        if from == 0 && out.len() < most && end > 0 && read_line(std.text.from_utf8_lossy(b[0..end]), src) is .Some(l) && fits(l, q) { out.push(l.clone()) }
+        rest = std.bytes.Bytes.new()
+        rest.push_bytes(b[0..end])
+        at = from
+    }
+    std.sys.Fs.close(move fd) ?? ()
+}
+
+/// Deletes the folder of a source with all below it. One that is not there is no error.
+pub fn remove(root: str, src: str) needs { std.sys.Fs } {
+    if folder_of(root, src) is .Some(dir) { std.sys.Fs.remove_tree(dir) ?? () }
+}
+
+/// Deletes the files of `prefix` up to and with the day of `upto`; every day without it. `exact`: not what is below.
+/// Says how many lines and files are gone, together, as hero_proc counts them.
+pub fn drop_files(root: str, prefix: str, exact: bool, upto: Option<i64>) -> u64 needs { std.sys.Fs } {
+    let gone: u64 = 0
+    let last: Option<str> = if upto is .Some(t) { let d = std.time.civil_from_days(t / DAY); .Some("${d.year}-${day_of(t)}") } else { .None }
+    let from: Vec<str> = if exact { [prefix.clone()] } else { sources(root, prefix) }
+    for src in from {
+        let .Some(dir) = folder_of(root, src) else { continue }
+        for d in days(dir, true) {
+            if last is .Some(l) && "${d.year}-${d.day}" > l { continue }
+            let lines = count_lines(d.path)
+            if (try std.sys.Fs.remove(d.path)) is .Ok(_) { gone += lines + 1 }
+        }
+        // Goes only when it is empty.
+        if (std.sys.Fs.list(dir) catch { _ => continue }).is_empty() { std.sys.Fs.remove_tree(dir) ?? () }
+    }
+    gone
+}
+
+priv fn count_lines(path: str) -> u64 needs { std.sys.Fs } {
+    let bytes = std.sys.Fs.read(path) catch { _ => return 0 }
+    let n: u64 = 0
+    for b in bytes { if b == '\n' { n += 1 } }
+    n
+}

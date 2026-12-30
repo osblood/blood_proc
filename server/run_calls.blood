@@ -1,0 +1,165 @@
+/// The calls for runs. A run is named by its sid or by its name; of more with one name it is the last.
+namespace proc.jobs
+
+priv const PROMPT_LINES: u64 = 200
+
+pub fn named_run(name: str) -> RunRow needs { sql.Db } fails { rpcbin.Fault } {
+    if rpcbin.number_of(name) is .Some(id) { if run_row(id.to_i64())? is .Some(r) { return r.clone() } }
+    let id = sql"SELECT id FROM runs WHERE name = $name ORDER BY created_at DESC, id DESC LIMIT 1".scalar_opt<i64>() catch { e => fail store.broken(e) }
+    if id is .Some(n) { if run_row(n)? is .Some(r) { return r.clone() } }
+    fail said_gone("run '$name' not found")
+}
+
+/// The numbers of its jobs, in the order of the run.
+priv fn ids_of(r: RunRow) -> Vec<i64> needs { sql.Db } fails { rpcbin.Fault } {
+    let listed = numbers_of(r.job_sequence_json)
+    if listed.is_empty() { [j.id for j in jobs_of_run(r.id)?] } else { listed }
+}
+
+pub fn jobs_in(r: RunRow) -> Vec<JobRow> needs { sql.Db } fails { rpcbin.Fault } {
+    let out: Vec<JobRow> = []
+    for id in ids_of(r)? { if job_row(id)? is .Some(j) { out.push(j.clone()) } }
+    out
+}
+
+priv fn live_in(r: RunRow) -> Vec<JobRow> needs { sql.Db } fails { rpcbin.Fault } { [j.clone() for j in jobs_in(r)? if !is_final(status_of(j.phase))] }
+
+pub fn submit_run(s: RunSpec) -> str needs { sql.Db, Keeper, rpcbin.Caller, std.sys.Clock } fails { rpcbin.Fault } {
+    if s.name == "" { fail store.refused("run name is empty") }
+    check_at_once(s.max_concurrency)?
+    no_service_for_run(s.service_sid)?
+    let names: Vec<str> = []
+    for i in 0..s.jobs.len() {
+        let j = s.jobs[i]
+        if j.name.trim() == "" { fail store.refused("job #$i has an empty name") }
+        if names.contains(j.name) { fail store.refused("job name '${j.name}' is used twice in run '${s.name}'") }
+        names.push(j.name.clone())
+        check_spec(j, "job")?
+    }
+    check_headroom(s.jobs.len())?
+    let inputs = inputs_of(s.inputs)?
+    let now = now_ms()
+    let run = RunRow {
+        name: s.name.clone(), created_at: now, started_at: now, status: "starting", deps_json: std.json.encode([job_id(d)? for d in s.dependencies]), max_concurrency: if s.max_concurrency > 0 { .Some(s.max_concurrency.to_i64()) } else { .None },
+        cleanup_on_success: s.cleanup_on_success, archive_on_finish: s.archive_on_finish, submitter: submitter(), tags_json: std.json.encode(s.tags),
+    }
+    let id = put_run(run)?
+    let ids: Vec<i64> = []
+    for j in s.jobs { ids.push(add_job(JobRow { submitter: submitter(), ..row_for(with_inputs(j, inputs), .Some(id)) })?) }
+    let _ = put_run(RunRow { id, job_sequence_json: std.json.encode(ids), ..run })?
+    sid_of(id)
+}
+
+/// All of its jobs once more.
+pub fn start_run(name: str) needs { sql.Db, Keeper, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.ProcSys } fails { rpcbin.Fault } {
+    let r = named_run(name)?
+    let jobs = [j.clone() for j in jobs_in(r)? if service_of(j) is .None]
+    stop_jobs([j.clone() for j in jobs if !is_final(status_of(j.phase))], false)?
+    for j in jobs { run_again(the_job(sid_of(j.id))?)? }
+    let _ = put_run(RunRow { status: "starting", started_at: now_ms(), finished_at: 0, archived: false, ..r })?
+}
+
+pub fn stop_run(name: str, gently: bool) needs { sql.Db, Keeper, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.ProcSys } fails { rpcbin.Fault } {
+    let r = named_run(name)?
+    stop_jobs(live_in(r)?, gently)?
+    let _ = put_run(RunRow { status: "cancelled", finished_at: now_ms(), archived: r.archived || r.archive_on_finish, ..r })?
+}
+
+pub fn status_of_run(name: str) -> RunStatus needs { Healths, sql.Db } fails { rpcbin.Fault } {
+    let r = named_run(name)?
+    RunStatus { sid: sid_of(r.id), name: r.name.clone(), state: status_of(r.status), jobs: infos_of(jobs_in(r)?)? }
+}
+
+pub fn stats_of_run(name: str) -> RunStats needs { sql.Db } fails { rpcbin.Fault } {
+    let out = RunStats {}
+    for j in jobs_in(named_run(name)?)? {
+        out.memory_bytes += (j.memory_bytes ?? 0).to_u64()
+        out.cpu_percent += (j.cpu_percent ?? 0.0).to_f32()
+        if out.pid is .None && j.pid is .Some(p) && p > 0 { out.pid = .Some(p.to_u32()) }
+    }
+    out
+}
+
+/// The last lines of several jobs together, the oldest first.
+pub fn lines_of_all(jobs: Vec<JobRow>, most: u64) -> Vec<(JobRow, log_files.Line)> needs { Places, std.sys.Fs } {
+    let all: Vec<(JobRow, log_files.Line)> = []
+    for j in jobs { for l in lines_of(j, most) { all.push((j.clone(), l.clone())) } }
+    all.sort_by_key(|x| x.1.at)
+    [all[i].clone() for i in all.len() - std.num.min(all.len(), most)..all.len()]
+}
+
+pub fn logs_of_run(req: LogsTailInput) -> Vec<str> needs { sql.Db, Places, std.sys.Fs } fails { rpcbin.Fault } {
+    let n = req.lines ?? 100
+    [l.text.clone() for (_, l) in lines_of_all(jobs_in(named_run(req.sid)?)?, if n <= 0 { 100 } else { n.to_u64() })]
+}
+
+priv fn two(n: i64) -> str { if n < 10 { "0$n" } else { "$n" } }
+
+/// The run as a text to give to a model, without secrets.
+pub fn prompt_of_run(name: str) -> str needs { sql.Db, Places, Router, std.sys.Fs, std.sys.Net } fails { rpcbin.Fault } {
+    let r = named_run(name)?
+    let jobs = jobs_in(r)?
+    let out = "```\nrun: ${r.name}  phase: ${r.status}\n"
+    for i in 0..jobs.len() {
+        let j = jobs[i]
+        let exit = if j.started_at > 0 && (j.phase == "succeeded" || j.phase == "failed") { "  exit: ${j.exit_code}" } else { "" }
+        out.push("job ${i + 1}: ${j.action}  phase: ${j.phase}$exit\n")
+    }
+    for (j, l) in lines_of_all(jobs, PROMPT_LINES) {
+        let t = l.at % 86400
+        out.push("${two(t / 3600)}:${two(t / 60 % 60)}:${two(t % 60)}  [${j.action}] ${job_rules.plain(l.text)}\n")
+    }
+    out.push("```")
+    // Without the stored secrets we cannot know that none is in it: then there is no text.
+    let stored = all_secrets() catch { rpcbin.Fault { text, .. } => fail rpcbin.Fault { status: 1, code: -32603, text: "cannot hide the secrets in this text: $text" } }
+    let env: Vec<(str, str)> = []
+    for line in Places.own_env() { if (try line.find("=")) is .Ok(at) { env.push((line[0..at].clone(), line[at + 1..line.len()].clone())) } }
+    for j in jobs {
+        let s = spec_of(j.spec_json)
+        for (k, v) in s.env.entries() { env.push((k.clone(), v.clone())) }
+        if s.env_defaults is .Some(d) { for (k, v) in d.entries() { env.push((k.clone(), v.clone())) } }
+    }
+    redact.redact_text(out, env, stored)
+}
+
+pub fn add_to_run(req: RunJobAdd) -> str needs { sql.Db, Keeper, rpcbin.Caller, std.sys.Clock } fails { rpcbin.Fault } {
+    let r = named_run(req.sid)?
+    if req.spec.name.trim() == "" { fail store.refused("job name is empty") }
+    check_spec(req.spec, "job")?
+    check_headroom(1)?
+    let ids = ids_of(r)?
+    let id = add_job(JobRow { run_at: ms_of(req.run_at), submitter: submitter(), ..row_for(with_inputs(req.spec, inputs_of(req.inputs)?), .Some(r.id)) })?
+    ids.push(id)
+    let _ = put_run(RunRow { job_sequence_json: std.json.encode(ids), ..r })?
+    sid_of(id)
+}
+
+pub fn remove_from_run(req: RunJobRef) needs { sql.Db } fails { rpcbin.Fault } {
+    let r = named_run(req.sid)?
+    let id = job_id(req.job_sid)?
+    let _ = put_run(RunRow { job_sequence_json: std.json.encode([x for x in ids_of(r)? if x != id]), ..r })?
+}
+
+pub fn job_in_run(req: RunJobRef) -> JobRow needs { sql.Db } fails { rpcbin.Fault } {
+    let r = named_run(req.sid)?
+    if !ids_of(r)?.contains(job_id(req.job_sid)?) { fail said_gone("job '${req.job_sid}' is not in run '${req.sid}'") }
+    the_job(req.job_sid)?
+}
+
+pub fn url_of_run(req: RunAdminUrlArgs) -> str needs { sql.Db } fails { rpcbin.Fault } {
+    let base = req.base_url.clone()
+    while base.ends_with("/") { base = base[0..base.len() - 1].clone() }
+    "$base/runs/${sid_of(named_run(req.sid)?.id)}"
+}
+
+pub fn clean_runs() -> u64 needs { sql.Db, Keeper, Places, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.ProcSys } fails { rpcbin.Fault } {
+    let n: u64 = 0
+    for r in all_runs()? { if is_final(status_of(r.status)) { let _ = delete_jobs(jobs_in(r)?)?; if drop_run(r.id)? { n += 1 } } }
+    n
+}
+
+pub fn retry_failed(name: str) -> Vec<str> needs { sql.Db, Keeper, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.ProcSys } fails { rpcbin.Fault } {
+    let out: Vec<str> = []
+    for j in jobs_in(named_run(name)?)? { if j.phase == "failed" { restart_job(j)?; out.push(sid_of(j.id)) } }
+    out
+}

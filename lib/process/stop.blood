@@ -1,0 +1,81 @@
+/// Stopping a program with all it started. Nothing here waits: a [[Stop]] is asked again until it is done, so one that
+/// does not listen holds up nobody else.
+namespace process
+
+pub const SIGTERM: i32 = 15
+pub const SIGKILL: i32 = 9
+/// How long after SIGKILL we still look.
+priv const KILL_WAIT_MS: i64 = 2000
+
+priv const NAMES: [(str, i32); 12] = [("HUP", 1), ("INT", 2), ("QUIT", 3), ("ABRT", 6), ("KILL", 9), ("USR1", 10), ("USR2", 12), ("ALRM", 14), ("TERM", 15), ("CONT", 18), ("STOP", 19), ("WINCH", 28)]
+
+/// `SIGTERM`, `term` or `15`. None for what is no signal.
+pub fn signal_number(name: str) -> Option<i32> {
+    let up = name.trim().upper()
+    let short = if up.starts_with("SIG") { up[3..up.len()].clone() } else { up }
+    for (n, number) in NAMES { if n == short { return .Some(number) } }
+    let n = std.num.parse_u64(short) catch { _ => return .None }
+    if n >= 1 && n <= 64 { .Some(n.to_i32()) } else { .None }
+}
+
+/// All that a process started, and what those started: the deepest first, so nobody sees a child die and starts it
+/// again.
+pub fn below(pid: i32) -> Vec<i32> needs { std.sys.Fs } {
+    let children: Map<i32, Vec<i32>> = Map.new()
+    for entry in std.sys.Fs.list("/proc") catch { _ => return [] } {
+        let n = std.num.parse_u64(entry.name) catch { _ => continue }
+        let child = n.to_i32()
+        let .Some(s) = stat(child) else { continue }
+        let known = children.remove(s.parent) ?? []
+        known.push(child)
+        let _ = children.insert(s.parent, known)
+    }
+    // By depth: each level is added after the one above it.
+    let found: Vec<i32> = [pid]
+    let i: u64 = 0
+    while i < found.len() {
+        if children.remove(found[i]) is .Some(more) { for c in more { found.push(c) } }
+        i += 1
+    }
+    found.reverse()
+    found.truncate(found.len() - 1)
+    found
+}
+
+/// A process that is being stopped. `group`: it leads one, and all of that goes too.
+pub struct Stop { priv pid: i32, priv group: bool, priv each: Vec<(i32, Option<u64>)>, priv until: i64, priv killed: bool }
+
+priv fn lives(s: Stop) -> bool needs { std.sys.Fs } {
+    for (p, since) in s.each { if is_live(p, since) { return true } }
+    s.group && !group_members(s.pid).is_empty()
+}
+
+priv fn tell(s: Stop, number: i32) needs { std.sys.ProcSys, std.sys.Fs } {
+    // The number of a process that ended can be of another one by now.
+    for (p, since) in s.each { if is_live(p, since) { let _ = signal(p, number, false) } }
+    if s.group { let _ = signal(s.pid, number, true) }
+}
+
+/// Sends the signal to `pid` and all below it, or with `rest` only to what is left of its group.
+pub fn begin_stop(pid: i32, number: i32, wait_ms: i64, rest: bool, now: i64) -> Stop needs { std.sys.ProcSys, std.sys.Fs } {
+    let each: Vec<(i32, Option<u64>)> = []
+    if !rest { for p in below(pid) { each.push((p, began(p))) }; each.push((pid, began(pid))) }
+    let group = rest || (if stat(pid) is .Some(s) { s.group == pid } else { false })
+    let s = Stop { pid, group, each, until: now + wait_ms, killed: false }
+    tell(s, number)
+    s
+}
+
+/// Whether it is over: all are gone, or even SIGKILL did not help in time.
+pub fn Stop.is_over(mut s: Stop, now: i64) -> bool needs { std.sys.ProcSys, std.sys.Fs } {
+    if !lives(s) { return true }
+    if now < s.until { return false }
+    if s.killed { return true }
+    s.killed = true
+    s.until = now + KILL_WAIT_MS
+    tell(s, SIGKILL)
+    false
+}
+
+/// Whether something still runs of what had to stop.
+pub fn Stop.failed(s: Stop) -> bool needs { std.sys.Fs } { lives(s) }

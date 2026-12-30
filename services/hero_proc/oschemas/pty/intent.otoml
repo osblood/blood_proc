@@ -1,0 +1,195 @@
+O:
+format  = "hero.intent/1"
+level   = "domain"
+module  = "hero_proc"
+domain  = "pty"
+summary = "Remote PTY protocol over tty jobs: offset output, sequenced input, writer leases, resize, termios."
+source_hash = "sha256:c29995f43685b67f39d3f4efa4a76a4fe00c4215382d98540428997bf17a6be4"
+
+purposes = [
+  "start a new pty session for my service",
+  "attach to the running pty session",
+  "send input to the pty",
+  "resize the pty window",
+  "how do I view pty output?",
+  "can I get a list of active pty sessions?",
+  "which pty sessions am I attached to?",
+  "Pty output stuck at old offset",
+  "Unable to write to pty, no writer lease",
+  "Pty session exited unexpectedly",
+  "Read the latest output from the pty",
+  "Take over the pty writer role",
+  "Why did the pty session end before I finished my work?",
+  "This pty session seems unresponsive, is it still running?",
+  "grab the pty writer lease",
+  "poll pty output until new data",
+  "I got disconnected from the pty, need to resume my session",
+  "A pty session for my background task is stuck and I need to kill it",
+  "check pty capabilities before opening",
+  "subscribe to pty events for session def456",
+]
+
+[[method]]
+name    = "pty_capabilities"
+summary = "Limits (batch size, ring size, geometry, lease timers) and features of this server"
+purposes = [
+  "tell me what the pty server supports",
+  "what is the maximum ring size for pty?",
+  "the pty server rejected my batch size, need caps",
+  "Before opening a session, what is the pty ring size limit?",
+  "get pty capabilities from hero_proc server",
+]
+
+[[method]]
+name    = "pty_open"
+summary = "Idempotent on (principal, op_id)"
+purposes = [
+  "start a new pty session with a shell",
+  "can I create a pty session named myapp?",
+  "trying to open a pty session but name already exists",
+  "I want to launch a pty for my python script",
+  "open pty session with argv ['bash'] for user alice",
+]
+
+[[method]]
+name    = "pty_list"
+summary = "PTY sessions visible to the caller, optionally filtered by owner, name or tag"
+purposes = [
+  "show all my pty sessions",
+  "which pty sessions are owned by me?",
+  "No pty sessions in the list",
+  "I need to find a pty session by its tag",
+  "List all pty sessions I have access to",
+]
+
+[[method]]
+name    = "pty_info"
+summary = "State, geometry, lease and attachments of one session"
+purposes = [
+  "get details on pty session abc",
+  "what is the state of pty session def?",
+  "the pty session info shows it's lost",
+  "Which command is running in my pty session?",
+  "retrieve pty info for session id 12345",
+]
+
+[[method]]
+name    = "pty_attach"
+summary = "Never steals lease"
+purposes = [
+  "attach to pty session as a viewer",
+  "can I see pty output without being the writer?",
+  "My pty session is in starting state, can I attach yet?",
+  "I want to watch the pty output in real time",
+  "Resume writer attachment on pty session abc",
+]
+
+[[method]]
+name    = "pty_takeover"
+summary = "Fences old writer (epoch+1)"
+purposes = [
+  "Acquire the pty writer role",
+  "how do I force the pty writer lease?",
+  "another user has the pty writer lease, I need it",
+  "I need to become the pty writer immediately",
+  "forcefully take the pty writer role from the current owner",
+]
+
+[[method]]
+name    = "pty_detach"
+summary = "Releases lease if held"
+purposes = [
+  "detach from the pty session",
+  "After closing the pty viewer, the session still shows me attached, how do I remove that?",
+  "Still attached to pty after viewer closed",
+  "I want to leave the pty session cleanly",
+  "When I accidentally attached multiple times to the same pty, how do I remove the extras?",
+]
+
+[[method]]
+name    = "pty_write"
+summary = "Send sequenced input batches to the session"
+purposes = [
+  "send keystrokes to the pty",
+  "can I send input to the pty without being writer?",
+  "I typed into the pty but nothing appeared, need to see the write result",
+  "I sent the same input twice to the pty session and it was ignored",
+  "Need to paste a long script into the pty terminal",
+]
+
+[[method]]
+name    = "pty_resize"
+summary = "Change terminal size"
+purposes = [
+  "resize the pty to 80 columns",
+  "does resizing the pty affect output offsets?",
+  "the pty output is garbled after a resize",
+  "I want to adjust the pty window size",
+  "After seq 5, resize pty abc to 120x40",
+]
+
+[[method]]
+name    = "pty_read"
+summary = "Long-polls at ring_end"
+purposes = [
+  "read the latest pty output",
+  "how do I poll pty output for new data?",
+  "the pty read returned a gap, I missed some output",
+  "I need to stream pty output continuously",
+  "From offset 1000, read pty abc with 500ms wait",
+]
+
+[[method]]
+name    = "pty_ack"
+summary = "Record how far this attachment has consumed output"
+purposes = [
+  "acknowledge pty output up to offset 500",
+  "why do I need to ack pty output?",
+  "Fast-forward my pty viewer to the latest output without reading everything",
+  "I want to mark pty output as processed",
+  "ack pty session abc at offset 200 for attachment def",
+]
+
+[[method]]
+name    = "pty_signal"
+summary = "Send a signal (INT/TERM/HUP/KILL) to the session foreground process group"
+purposes = [
+  "send SIGINT to the pty process",
+  "can I kill the pty foreground process with a signal?",
+  "the pty process is unresponsive to input",
+  "I need to interrupt the running pty command",
+  "Terminate pty session abc with SIGTERM",
+]
+
+[[method]]
+name    = "pty_close"
+summary = "Idempotent on op_id"
+purposes = [
+  "close the pty session gracefully",
+  "how do I force close a stuck pty?",
+  "the pty session is still running after I detached",
+  "I want to terminate the pty session completely",
+  "Where do I close a pty session I left open?",
+]
+
+[[method]]
+name    = "pty_stats"
+summary = "Counters for all sessions: running, exited, attachments, per-session traffic"
+purposes = [
+  "show pty statistics",
+  "how many pty sessions are currently running?",
+  "the pty seems slow, check stats",
+  "I need to monitor pty session traffic",
+  "get pty stats from hero_proc",
+]
+
+[[method]]
+name    = "pty_subscribe"
+summary = "SSE GET /api/pty/events?sid=<sid>[&from=<offset>]"
+purposes = [
+  "subscribe to pty events for session abc",
+  "can I get live pty output via SSE?",
+  "Not receiving pty output updates",
+  "I want to receive pty resize events",
+  "For session def, subscribe to pty events from offset 0",
+]

@@ -1,0 +1,48 @@
+/// Jobs by the clock: once a second each schedule is looked at.
+namespace proc.jobs
+
+/// Since this program runs. Rust forgets it at a restart too: then a cron counts from now, and an interval starts at once.
+@derive(Copy) pub struct Seen { priv last_run: Option<i64>, priv last_look: i64 }
+
+/// How many jobs of a schedule wait or run.
+pub fn active_of_schedule(name: str) -> u32 needs { sql.Db } fails { rpcbin.Fault } {
+    let n = sql"SELECT COUNT(*) FROM jobs WHERE action = $name AND phase IN ('pending', 'running', 'retrying') AND archived = 0 AND tags_json LIKE '%\"scheduled\"%'".scalar<i64>() catch { e => fail store.broken(e) }
+    n.to_u32()
+}
+
+priv fn is_due(p: SchedulePolicy, seen: Seen, now: i64) -> bool {
+    if p.cron.trim() != "" {
+        // `schedule_set` refuses a bad line; one from before that never fires.
+        if (try job_rules.Cron.of(p.cron)) is .Ok(c) { if c.is_due((seen.last_run ?? seen.last_look) / 1000, now / 1000) { return true } }
+    }
+    if p.interval_ms == 0 { return false }
+    if seen.last_run is .Some(at) { now - at >= p.interval_ms.to_i64() } else { true }
+}
+
+/// Makes the jobs that are due. True: there are new ones.
+pub fn fire_schedules(mut seen: Map<str, Seen>, now: i64) -> bool needs { sql.Db } fails { rpcbin.Fault } {
+    let fired = false
+    let live: Vec<str> = []
+    for s in all_schedules()? {
+        let p = s.policy
+        if !s.enabled || (p.cron.trim() == "" && p.interval_ms == 0) { continue }
+        live.push(s.name.clone())
+        if p.start_time is .Some(t) && now < t.secs * 1000 { continue }
+        if p.end_time is .Some(t) && now > t.secs * 1000 { continue }
+        if active_of_schedule(s.name)? >= (p.nr_of_instances ?? 1).to_u32() { continue }
+        let was = seen.lookup(s.name) ?? Seen { last_run: .None, last_look: now }
+        if is_due(p, was, now) {
+            let spec = ExecSpec { name: s.name.clone(), ..s.job.clone() }
+            let tags: Vec<str> = ["scheduled", if p.cron.trim() == "" { "interval" } else { "cron" }]
+            let _ = add_job(JobRow {
+                action: s.name.clone(), action_id: .Some(s.name.clone()), description: if spec.description == "" { .None } else { .Some(spec.description.clone()) }, spec_json: spec_text(spec), script: spec.script.clone(),
+                tags_json: std.json.encode(tags), created_at: now,
+            })?
+            was.last_run = .Some(now)
+            fired = true
+        }
+        let _ = seen.insert(s.name.clone(), Seen { last_run: was.last_run, last_look: now })
+    }
+    for name in [k.clone() for k in seen.keys()] { if !live.contains(name) { let _ = seen.remove(name) } }
+    fired
+}

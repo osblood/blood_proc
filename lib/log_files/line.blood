@@ -1,0 +1,64 @@
+/// One line of a log file, as herolib_core::logger writes it: the second, a context number, the level, the tags and
+/// the text, with tabs between them. The source is not in the line: it is the folder.
+namespace log_files
+
+/// `level` is 0 debug, 1 info, 2 notice, 3 warning, 4 critical, 5 error. In the file these are 0, 10, 20, 30, 40, 254.
+pub struct Line { pub src: str, pub at: i64, pub level: u8, pub tags: Vec<str> = [], pub text: str }
+
+pub const LEVELS: u8 = 5
+
+priv fn level_kept(level: u8) -> u64 { if level >= 5 { 254 } else { level.to_u64() * 10 } }
+
+/// A number between two levels, or one nobody knows, is an error in hero_proc.
+priv fn level_read(n: u64) -> u8 { if n % 10 == 0 && n <= 40 { (n / 10).to_u8() } else { 5 } }
+
+/// A tag cannot hold what separates tags and columns.
+priv fn tag_kept(tag: str) -> str {
+    let out = ""
+    let from: u64 = 0
+    for i in 0..tag.len() {
+        let c = tag.byte(i)
+        if c == ',' || c == ' ' || (c >= 9 && c <= 13) { out.push(tag[from..i]); from = i + 1 }
+    }
+    out.push(tag[from..tag.len()])
+    out
+}
+
+/// A line end in a text becomes `[BR]`, and a tab a blank.
+priv fn text_kept(text: str) -> str {
+    let out = ""
+    let from: u64 = 0
+    let i: u64 = 0
+    while i < text.len() {
+        let c = text.byte(i)
+        if c == '\t' || c == '\n' || c == '\r' {
+            out.push(text[from..i])
+            out.push(if c == '\t' { " " } else { "[BR]" })
+            if c == '\r' && i + 1 < text.len() && text.byte(i + 1) == '\n' { i += 1 }
+            from = i + 1
+        }
+        i += 1
+    }
+    out.push(text[from..text.len()])
+    out
+}
+
+/// The line with its end.
+pub fn put_line(mut out: std.bytes.Bytes, l: Line) {
+    let tags = if l.tags.is_empty() { "-" } else { std.text.join([tag_kept(t) for t in l.tags], ",") }
+    out.push_str("${l.at}\t0\t${level_kept(l.level)}\t$tags\t${text_kept(l.text)}\n")
+}
+
+/// None for what is no entry: a line cut off by a full disk, or an empty one.
+pub fn read_line(row: str, src: str) -> Option<Line> {
+    let ends: Vec<u64> = []
+    for i in 0..row.len() {
+        if row.byte(i) == '\t' { ends.push(i); if ends.len() == 4 { break } }
+    }
+    if ends.len() < 4 { return .None }
+    let at = std.num.parse_u64(row[0..ends[0]]) catch { _ => return .None }
+    let _ = std.num.parse_u64(row[ends[0] + 1..ends[1]]) catch { _ => return .None }
+    let level = std.num.parse_u64(row[ends[1] + 1..ends[2]]) catch { _ => return .None }
+    let tags = row[ends[2] + 1..ends[3]].clone()
+    .Some(Line { src: src.clone(), at: at.to_i64(), level: level_read(level), tags: if tags == "-" || tags == "" { [] } else { std.text.split(tags, ",") }, text: row[ends[3] + 1..row.len()].clone() })
+}

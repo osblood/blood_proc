@@ -1,0 +1,51 @@
+/// hero_logger gets a copy of each line that a job writes, as `proc.job.<name of the job>`: so what belongs to one flow is
+/// found in one place. Our own file has the line whatever happens here: a logger that is slow or gone costs the copy only.
+namespace proc.jobs
+
+/// So many bundles wait for a slow logger. What comes on top is dropped.
+pub const COPIES_WAIT: u64 = 256
+/// By the number of a level in our files.
+priv const WORDS: [str; 6] = ["debug", "info", "notice", "warning", "critical", "error"]
+/// How long one bundle may take, and how long we leave a logger alone that is not there.
+priv const SEND_MS: i64 = 2000
+priv const AWAY_MS: i64 = 1000
+
+@derive(std.Json) priv struct Copied { priv src: str, priv level: str, priv message: str, priv at: i64, priv ctx: u32 = 0, priv tags: Vec<str> }
+
+/// One line of JSON for each line of a job; "" for what is no line of a job: `core.<name>.<job>` is one.
+pub fn copies_of(lines: Vec<log_files.Line>) -> str {
+    let out: Vec<str> = []
+    for l in lines {
+        let parts = l.src.split(".")
+        if parts.len() != 3 { continue }
+        let _ = std.num.parse_u32(parts[2]) catch { _ => continue }
+        let tags = l.tags.clone()
+        tags.push("action:${parts[1]}")
+        out.push(std.json.encode(Copied { src: "proc.job.${parts[1]}", level: WORDS[std.num.min(l.level.to_u64(), 5)].clone(), message: l.text.clone(), at: l.at, tags }))
+    }
+    if out.is_empty() { "" } else { "${std.text.join(out, "\n")}\n" }
+}
+
+/// Whether all of it went, before the time is over.
+priv fn put(fd: std.os.Fd, text: str) -> bool needs { std.sys.Net, std.sys.Clock, std.tasks.Tasks } {
+    let until = now_ms() + SEND_MS
+    let all = std.bytes.Bytes.from_vec(std.bytes.of_str(text))
+    let at: u64 = 0
+    while at < all.len() {
+        let n: u64 = std.sys.Net.send_from(fd, all, at) catch { std.sys.IoError { kind, .. } => if kind == .WouldBlock { 0 } else { return false } }
+        at += n
+        if n == 0 { if now_ms() >= until { return false }; std.tasks.sleep(std.time.millis(20)) catch { _ => return false } }
+    }
+    true
+}
+
+/// Sends what comes, over one connection as long as it holds. `path` "": nobody wants copies, as with a service on trial.
+pub fn send_copies(copies: std.sync.Channel<str>, path: str) needs { std.sys.Net, std.sys.Clock, std.tasks.Tasks } {
+    if path == "" { copies.close(); return }
+    while !std.tasks.scope_cancelled() {
+        let fd = provide { std.sys.Unix.Live } { std.sys.Unix.connect(path) catch { _ => { std.tasks.sleep(std.time.millis(AWAY_MS)) catch { _ => return }; continue } } }
+        let holds = (try std.sys.Net.set_nonblocking(fd, true)) is .Ok(_)
+        while holds && !std.tasks.scope_cancelled() { if copies.recv_timeout(500000000) is .Ok(text) { holds = put(fd, text) } }
+        std.sys.Net.close_quiet(move fd)
+    }
+}

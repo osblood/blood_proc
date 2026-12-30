@@ -1,0 +1,41 @@
+# hero_proc.jobs — Schedule & cron check
+
+# when a schedule fires: cron or interval (not both), inside the optional start/end window
+SchedulePolicy = {
+  nr_of_instances?: u8    # max concurrent, =1
+  cron:             str   # 5-field crontab or 6/7-field cron crate (DOM+DOW=AND); ""=disabled
+  interval_ms:      u32   # ms; 0=disabled
+  start_time?:      otime # ?=no lower bound
+  end_time?:        otime # ?=no upper bound
+}
+
+# Schedule [rootobject]
+Schedule = {
+  name:        str            # unique key & sid
+  job:         ExecSpec       # job.name overridden by schedule name
+  policy:      SchedulePolicy
+  enabled:     bool
+  active_jobs: u32
+  last_run?:   otime          # ?=never fired
+  tags:        [str]
+}
+
+# input of schedule_next
+ScheduleNextArgs = {
+  sid:    str # schedule name
+  count?: u32 # ?=3, max 50
+}
+
+# input of cron_check
+CronCheckArgs = {
+  cron:   str # 5 or 6/7 fields
+  count?: u32 # ?=3, max 50
+}
+
+# result of validating a cron line
+CronCheck = {
+  valid:      bool
+  error:      str     # ""=valid
+  normalized: str     # 7-field form
+  next:       [otime] # oldest first; []=invalid
+}

@@ -1,0 +1,276 @@
+/// `--follow`: the lines that are kept, and then each new one.
+///
+/// The stream of a job has only what is written after it opened. So it is opened first, then the kept lines are read, and
+/// what both have is shown once. When a stream ends, the kept lines are read once more, for what the stream missed.
+namespace proc.cli
+
+/// How the service is called: a task that listens needs a connection of its own.
+pub service Reach { fn peer() -> rpcbin.Peer }
+pub layer Reach.At(to: rpcbin.Peer): Reach { fn peer() -> rpcbin.Peer { to.clone() } }
+
+/// `Job` ends with the job. The others look for new jobs until Ctrl-C.
+enum Whose {
+    Job { sid: str, lines: u64 },
+    Service { name: str, lines: u64 },
+    Name { name: str, lines: u64 },
+    Run { sid: str, name: str, lines: u64 },
+}
+
+/// So long we try to open the stream of a job: it has none before it runs.
+priv const OPEN_MS: i64 = 3000
+/// So long the lines of a stream are held against the kept ones.
+priv const COMPARE_MS: i64 = 2000
+/// A job that ended has so long to end its stream too.
+priv const GRACE_MS: i64 = 5000
+priv const LOOK_MS: i64 = 1000
+priv const CATCH_UP: u64 = 200
+priv const REMEMBERED: u64 = 50
+priv const NEWEST: u32 = 50
+
+/// Takes out of a stream what the kept lines had already.
+///
+/// The first lines of the stream can be the last ones that were kept. How many is not known before they differ, so they are
+/// held as long as they can be that.
+struct Overlap { kept: Vec<str>, held: Vec<(bool, str)>, starts: Vec<u64>, same: u64, open: bool }
+
+fn Overlap.of(kept: Vec<str>) -> Overlap { Overlap { kept: kept.clone(), held: [], starts: [i for i in 0..kept.len()], same: 0, open: !kept.is_empty() } }
+
+/// The lines that may be shown now.
+fn Overlap.take(mut o: Overlap, err: bool, line: str) -> Vec<(bool, str)> {
+    if !o.open { return [(err, line.clone())] }
+    o.held.push((err, line.clone()))
+    let (n, all) = (o.held.len(), o.kept.len())
+    o.starts = [s for s in o.starts if s + n <= all && o.kept[s + n - 1] == line]
+    for s in o.starts { if s + n == all { o.same = n } }
+    o.starts = [s for s in o.starts if s + n < all]
+    if o.starts.is_empty() { o.finish() } else { [] }
+}
+
+fn Overlap.finish(mut o: Overlap) -> Vec<(bool, str)> {
+    o.open = false
+    let out = [(o.held[i].0, o.held[i].1.clone()) for i in std.num.min(o.same, o.held.len())..o.held.len()]
+    o.held = []
+    out
+}
+
+/// From where the lines that are kept were not shown yet. `shown`: the last ones that were.
+fn unseen(shown: Vec<str>, kept: Vec<str>) -> u64 {
+    if shown.is_empty() || kept.is_empty() { return 0 }
+    // More lines together say more about where we are than one, that may come often.
+    for less in 0..std.num.min(shown.len(), 3) {
+        let m = std.num.min(shown.len(), 3) - less
+        if kept.len() < m { continue }
+        for back in 0..kept.len() - m + 1 {
+            let end = kept.len() - back
+            if same_lines(shown, shown.len() - m, kept, end - m, m) { return end }
+        }
+    }
+    // What is kept can be behind the stream.
+    let m = std.num.min(kept.len(), 3)
+    if shown.len() >= m { for i in 0..shown.len() - m + 1 { if same_lines(shown, i, kept, kept.len() - m, m) { return kept.len() } } }
+    0
+}
+
+priv fn same_lines(a: Vec<str>, i: u64, b: Vec<str>, j: u64, n: u64) -> bool { for k in 0..n { if a[i + k] != b[j + k] { return false } }; true }
+
+/// What a task that listens to a job tells.
+priv enum News { Open { sid: str }, NotOpen { sid: str }, Line { sid: str, err: bool, line: str }, Over { sid: str } }
+
+@derive(std.Json) priv struct LiveLine { priv stream: str = "", priv line: str = "" }
+
+priv fn stream_id(service_name: str) -> Vec<u8> {
+    for m in proc.logs.LogsApi.Rpc.methods(service_name) { if m.full.ends_with("/log_stream_job") { return m.id.clone() } }
+    []
+}
+
+priv fn listen_to(peer: rpcbin.Peer, sid: str, news: std.sync.Channel<News>) needs { std.sys.Net, std.sys.Clock, std.tasks.Tasks } {
+    let until = proc.jobs.now_ms() + OPEN_MS
+    while true {
+        let opened = false
+        let end = try { listen_once(peer, sid, news, mut opened)? }
+        if opened { let _ = news.try_send(News.Over { sid: sid.clone() }); return }
+        if end is .Err(_) && proc.jobs.now_ms() >= until { let _ = news.try_send(News.NotOpen { sid: sid.clone() }); return }
+        std.tasks.sleep(std.time.millis(100)) catch { _ => return }
+    }
+}
+
+priv fn listen_once(peer: rpcbin.Peer, sid: str, news: std.sync.Channel<News>, mut opened: bool) needs { std.sys.Net } fails { rpcbin.Fault } {
+    let l = rpcbin.listen(peer, stream_id(peer.service), [("job_sid", sid.clone())], "")?
+    defer l.close()
+    opened = true
+    let _ = news.try_send(News.Open { sid: sid.clone() })
+    while l.next()? is .Some(e) {
+        if e.name != "log.line" { continue }
+        let x = std.json.decode<LiveLine>(e.json) catch { _ => continue }
+        let _ = news.try_send(News.Line { sid: sid.clone(), err: x.stream == "stderr", line: x.line.clone() })
+    }
+}
+
+@derive(Copy) priv enum Link { Idle, Opening, Open }
+
+/// One job that is followed.
+priv struct Source { priv sid: str, priv link: Link, priv shown: Vec<str>, priv overlap: Option<Overlap>, priv compared_at: i64, priv fetch: u64, priv ended_at: Option<i64> }
+
+priv fn source(sid: str, fetch: u64) -> Source { Source { sid: sid.clone(), link: .Idle, shown: [], overlap: .None, compared_at: 0, fetch, ended_at: .None } }
+
+/// `silent`: nothing was live and nothing was kept, so a job that ended just now may still bring its lines.
+/// `to_open`: the jobs whose stream must be opened.
+priv struct Follower { priv silent: bool, priv whose: Whose, priv sources: Vec<Source>, priv to_open: Vec<str>, priv tool: str }
+
+fn is_over(s: proc.jobs.Status) -> bool { let w = store.word(s); w == "succeeded" || w == "failed" || w == "cancelled" || w == "inactive" }
+
+fn follow_all(whose: Whose, tool: str) needs { proc.jobs.JobsApi, Term, Reach, std.sys.Stdio, std.sys.Clock, std.sys.Net, std.tasks.Tasks } fails { Trouble } {
+    let peer = Reach.peer()
+    let news: std.sync.Channel<News> = std.sync.Channel.unbounded()
+    defer std.sync.Channel.release(move news)
+    let todo: std.sync.Channel<str> = std.sync.Channel.unbounded()
+    defer std.sync.Channel.release(move todo)
+    let end: Result<(), Trouble> = scope {
+        let ears = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+        let f = Follower { silent: false, whose: whose.clone(), sources: [], to_open: [], tool: tool.clone() }
+        let end: Result<bool, Trouble> = try { f.begin()? }
+        let look_at: i64 = 0
+        while end is .Ok(false) {
+            for sid in f.to_open {
+                let _ = todo.try_send(sid.clone())
+                // A task cannot take a value with it, so it fetches its own.
+                ears.push_linear(fork { if todo.try_recv() is .Ok(own) { listen_to(peer, own, news) } })
+            }
+            f.to_open = []
+            let wait = std.num.max(look_at - proc.jobs.now_ms(), 1)
+            if std.sync.Channel.recv_timeout(news, wait.to_u64() * 1000000) is .Ok(n) { f.hear(n) }
+            if proc.jobs.now_ms() < look_at { continue }
+            f.compare_no_longer()
+            end = try { f.look()? }
+            look_at = proc.jobs.now_ms() + LOOK_MS
+        }
+        for t in move ears { std.tasks.Task.cancel(move t) }
+        match end { .Ok(_) => .Ok(()), .Err(t) => .Err(t.clone()) }
+    }
+    end?
+}
+
+priv fn Follower.place(f: Follower, sid: str) -> Option<u64> { for i in 0..f.sources.len() { if f.sources[i].sid == sid { return .Some(i) } }; .None }
+
+priv fn status_of(sid: str) -> proc.jobs.Status needs { proc.jobs.JobsApi } fails { Trouble } {
+    let info = proc.jobs.JobsApi.job_info(sid) catch { f => fail because("Failed to get job $sid", f) }
+    info.job.status
+}
+
+/// True: there is nothing to follow.
+priv fn Follower.begin(mut f: Follower) -> bool needs { proc.jobs.JobsApi, Term, std.sys.Stdio } fails { Trouble } {
+    if f.whose is .Job { sid, lines } {
+        f.sources.push(source(sid, lines))
+        if is_over(status_of(sid)?) { f.catch_up(0); return true }
+        return false
+    }
+    // Each job shows its own kept lines; those of jobs that ended before come first.
+    if f.whose is .Name { name, .. } { Term.say("[job:$name]") }
+    let live = f.live()?
+    let kept = f.kept()?
+    for l in kept { Term.say(l) }
+    f.silent = live.is_empty() && kept.is_empty()
+    if live.is_empty() { note("[no live job; waiting for one to start — Ctrl-C to stop]") }
+    let from = if kept.len() > REMEMBERED { kept.len() - REMEMBERED } else { 0 }
+    for sid in live { let s = source(sid, CATCH_UP); s.shown = [kept[i].clone() for i in from..kept.len()]; f.sources.push(s) }
+    false
+}
+
+priv fn Follower.kept(f: Follower) -> Vec<str> needs { proc.jobs.JobsApi } fails { Trouble } {
+    match f.whose { .Service { name, lines } => service_lines(name, lines)?, .Name { name, lines } => name_lines(name, lines)?, .Run { name, lines, .. } => run_lines(name, lines)?, .Job { .. } => [] }
+}
+
+/// The jobs that can still say something.
+priv fn Follower.live(f: Follower) -> Vec<str> needs { proc.jobs.JobsApi } fails { Trouble } {
+    let filter = proc.jobs.JobFilter { limit: .Some(NEWEST) }
+    match f.whose { .Service { name, .. } => filter.service_sid = .Some(name.clone()), .Name { name, .. } => filter.name = .Some(name.clone()), .Run { sid, .. } => filter.run_sid = .Some(sid.clone()), .Job { .. } => return [] }
+    let all = proc.jobs.JobsApi.job_query_info(filter) catch { e => fail because("Failed to list jobs", e) }
+    [x.job.sid.clone() ?? "" for x in all if !is_over(x.job.status) && x.job.sid is .Some(_)]
+}
+
+/// Shows a line, and remembers that it did.
+priv fn Follower.show(mut f: Follower, i: u64, err: bool, line: str) needs { Term } {
+    Term.say(if err && f.whose is .Job { .. } { "[stderr] $line" } else { line.clone() })
+    f.sources[i].shown.push(line.clone())
+    if f.sources[i].shown.len() > REMEMBERED { let all = f.sources[i].shown.clone(); f.sources[i].shown = [all[k].clone() for k in all.len() - REMEMBERED..all.len()] }
+}
+
+/// Shows the kept lines of a job that were not shown yet. Gives them all.
+priv fn Follower.catch_up(mut f: Follower, i: u64) -> Vec<str> needs { proc.jobs.JobsApi, Term, std.sys.Stdio } {
+    let sid = f.sources[i].sid.clone()
+    let kept = lines_of(sid, f.sources[i].fetch) catch { e => { note("[could not read the stored log of job $sid: ${e.text}]"); return [] } }
+    let texts = [l.line.clone() for l in kept]
+    for k in unseen(f.sources[i].shown.clone(), texts)..kept.len() { f.show(i, kept[k].stream == proc.jobs.JobLogStream.Stderr, kept[k].line) }
+    f.sources[i].fetch = CATCH_UP
+    texts
+}
+
+priv fn Follower.hear(mut f: Follower, n: News) needs { proc.jobs.JobsApi, Term, std.sys.Stdio, std.sys.Clock } {
+    let sid = match n { .Open { sid } => sid.clone(), .NotOpen { sid } => sid.clone(), .Line { sid, .. } => sid.clone(), .Over { sid } => sid.clone() }
+    let .Some(i) = f.place(sid) else { return }
+    match n {
+        .Open { .. } => {
+            if f.whose is .Job { .. } {} else { note("[following job $sid]") }
+            let kept = f.catch_up(i)
+            f.sources[i].link = .Open
+            f.sources[i].overlap = .Some(Overlap.of(kept))
+            f.sources[i].compared_at = proc.jobs.now_ms()
+        },
+        // It ended before it could be heard: all it said is kept.
+        .NotOpen { .. } => { f.catch_up(i); f.sources[i].link = .Idle },
+        .Line { err, line, .. } => {
+            let out: Vec<(bool, str)> = [(err, line.clone())]
+            if f.sources[i].overlap.clone() is .Some(o) { let own = o.clone(); out = own.take(err, line); f.sources[i].overlap = .Some(own) }
+            for (e, l) in out { f.show(i, e, l) }
+        },
+        .Over { .. } => { f.release(i); f.catch_up(i); f.sources[i].link = .Idle },
+    }
+}
+
+/// Shows what was held against the kept lines.
+priv fn Follower.release(mut f: Follower, i: u64) needs { Term } {
+    let held: Vec<(bool, str)> = []
+    if f.sources[i].overlap.clone() is .Some(o) { let own = o.clone(); held = own.finish() }
+    f.sources[i].overlap = .None
+    for (e, l) in held { f.show(i, e, l) }
+}
+
+priv fn Follower.compare_no_longer(mut f: Follower) needs { Term, std.sys.Clock } {
+    let now = proc.jobs.now_ms()
+    for i in 0..f.sources.len() { if f.sources[i].overlap is .Some(_) && now - f.sources[i].compared_at >= COMPARE_MS { f.release(i) } }
+}
+
+/// Once a second. True: it is over.
+priv fn Follower.look(mut f: Follower) -> bool needs { proc.jobs.JobsApi, Term, std.sys.Stdio, std.sys.Clock } fails { Trouble } {
+    if f.whose is .Job { sid, .. } {
+        if !is_over(status_of(sid)?) {
+            if f.sources[0].link is .Idle { f.sources[0].link = .Opening; f.to_open.push(sid.clone()) }
+            return false
+        }
+        let since = f.sources[0].ended_at ?? proc.jobs.now_ms()
+        f.sources[0].ended_at = .Some(since)
+        if f.sources[0].link is .Opening || (f.sources[0].link is .Open && proc.jobs.now_ms() - since < GRACE_MS) { return false }
+        f.release(0)
+        f.catch_up(0)
+        return true
+    }
+    // A service that is busy for a moment is no reason to stop.
+    let live = f.live() catch { _ => return false }
+    if f.silent && live.is_empty() {
+        let kept = f.kept() catch { _ => return false }
+        for l in kept { Term.say(l) }
+        f.silent = kept.is_empty()
+        return false
+    }
+    f.silent = false
+    for sid in live {
+        let i = f.place(sid) ?? f.sources.len()
+        if i == f.sources.len() { f.sources.push(source(sid, CATCH_UP)) }
+        if f.sources[i].link is .Idle { f.sources[i].link = .Opening; f.to_open.push(sid.clone()) }
+    }
+    // One that ended before its stream was opened: all it said is kept.
+    for i in 0..f.sources.len() {
+        if f.sources[i].link is .Idle && f.sources[i].ended_at is .None && !live.contains(f.sources[i].sid) { f.sources[i].ended_at = .Some(proc.jobs.now_ms()); f.catch_up(i) }
+    }
+    false
+}

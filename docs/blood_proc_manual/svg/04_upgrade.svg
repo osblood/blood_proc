@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 360" width="960" height="360" font-family="ui-monospace, Menlo, Consolas, 'DejaVu Sans Mono', monospace" role="img" aria-label="An upgrade in place: the pid stays, the services run on">
+<defs><marker id="r" markerWidth="9" markerHeight="8" refX="8" refY="4" orient="auto"><path d="M0 0L9 4L0 8z" fill="#ff4258"/></marker><marker id="d" markerWidth="9" markerHeight="8" refX="8" refY="4" orient="auto"><path d="M0 0L9 4L0 8z" fill="#c9c3bc"/></marker></defs>
+<rect width="960" height="360" fill="#0a0a0a"/>
+<rect x="20" y="60" width="209" height="116" rx="6" fill="#161413" stroke="#3a3431" stroke-width="1.5"/>
+<text x="34" y="86" font-size="15" fill="#f4f1ee" font-weight="600">1. Ask it</text>
+<text x="34" y="109" font-size="13" fill="#c9c3bc">the new file must say</text>
+<text x="34" y="129" font-size="13" fill="#c9c3bc">its version, or</text>
+<text x="34" y="149" font-size="13" fill="#c9c3bc">nothing happens</text>
+<rect x="257" y="60" width="209" height="116" rx="6" fill="#161413" stroke="#3a3431" stroke-width="1.5"/>
+<text x="271" y="86" font-size="15" fill="#f4f1ee" font-weight="600">2. Let go</text>
+<text x="271" y="109" font-size="13" fill="#c9c3bc">no new starts, all</text>
+<text x="271" y="129" font-size="13" fill="#c9c3bc">rows to the disk</text>
+<polyline points="229,118 255,118" fill="none" stroke="#ff4258" stroke-width="2" marker-end="url(#r)"/>
+<rect x="494" y="60" width="209" height="116" rx="6" fill="#161413" stroke="#ff4258" stroke-width="2"/>
+<text x="508" y="86" font-size="15" fill="#f4f1ee" font-weight="600">3. Take over</text>
+<text x="508" y="109" font-size="13" fill="#c9c3bc">the new program comes</text>
+<text x="508" y="129" font-size="13" fill="#c9c3bc">in the same process,</text>
+<text x="508" y="149" font-size="13" fill="#c9c3bc">with the same pid</text>
+<polyline points="466,118 492,118" fill="none" stroke="#ff4258" stroke-width="2" marker-end="url(#r)"/>
+<rect x="731" y="60" width="209" height="116" rx="6" fill="#161413" stroke="#3a3431" stroke-width="1.5"/>
+<text x="745" y="86" font-size="15" fill="#f4f1ee" font-weight="600">4. Go on</text>
+<text x="745" y="109" font-size="13" fill="#c9c3bc">it takes the pipes and</text>
+<text x="745" y="129" font-size="13" fill="#c9c3bc">the processes back</text>
+<polyline points="703,118 729,118" fill="none" stroke="#ff4258" stroke-width="2" marker-end="url(#r)"/>
+<rect x="20" y="16" width="136" height="24" fill="#ff4258"/>
+<text x="28" y="33" font-size="14" fill="#0a0a0a" font-weight="600">THE SUPERVISOR</text>
+<rect x="20" y="220" width="119" height="24" fill="#ff4258"/>
+<text x="28" y="237" font-size="14" fill="#0a0a0a" font-weight="600">THE SERVICES</text>
+<rect x="20" y="262" width="920" height="46" rx="6" fill="#161413" stroke="#3a3431" stroke-width="1.5"/>
+<text x="480" y="291" font-size="15" fill="#f4f1ee" text-anchor="middle">run on, all the time. What they print meanwhile waits in the pipe</text>
+<text x="20" y="342" font-size="14" fill="#c9c3bc">Not terminals: an open one ends, as with the Rust program.</text>
+</svg>

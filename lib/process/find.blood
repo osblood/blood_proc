@@ -1,0 +1,57 @@
+/// Finding processes: by the port they listen on, and by their name.
+namespace process
+
+/// The sockets in the text of /proc/net/tcp that listen on `port`: their inodes. A line is
+/// `0: 0100007F:1F90 00000000:0000 0A ... inode`, and 0A is "listens".
+pub fn listening_in(text: str, port: u16) -> Vec<str> {
+    let found: Vec<str> = []
+    for line in std.text.split(text, "\n") {
+        let f: Vec<str> = [w.clone() for w in std.text.split(line.trim().clone(), " ") if w != ""]
+        if f.len() < 10 || f[3] != "0A" { continue }
+        let at = std.text.split(f[1], ":")
+        if at.len() != 2 { continue }
+        let n = std.num.parse_u64_radix(at[1], 16) catch { _ => continue }
+        if n == port.to_u64() { found.push(f[9].clone()) }
+    }
+    found
+}
+
+/// Who listens on a TCP port. Only of processes whose files we may see: ours.
+pub fn listeners(port: u16) -> Vec<i32> needs { std.sys.Fs } {
+    let sockets: Vec<str> = []
+    for file in ["/proc/net/tcp", "/proc/net/tcp6"] {
+        for inode in listening_in(std.sys.Fs.read_text(file) catch { _ => continue }, port) { sockets.push("socket:[$inode]") }
+    }
+    let found: Vec<i32> = []
+    if sockets.is_empty() { return found }
+    for entry in std.sys.Fs.list("/proc") catch { _ => return found } {
+        let pid = std.num.parse_u64(entry.name) catch { _ => continue }
+        for fd in std.sys.Fs.list("/proc/$pid/fd") catch { _ => continue } {
+            let to = std.sys.Fs.read_link("/proc/$pid/fd/${fd.name}") catch { _ => continue }
+            if sockets.contains(to) { found.push(pid.to_i32()); break }
+        }
+    }
+    found
+}
+
+/// Whether a name fits: `x*` begins with it, `*x` ends with it, `*x*` has it, and without a star it is the name.
+pub fn name_fits(name: str, filter: str) -> bool {
+    let part = std.text.replace(filter, "*", "")
+    if filter.starts_with("*") && filter.ends_with("*") { return name.contains(part) }
+    if filter.ends_with("*") { return name.starts_with(part) }
+    if filter.starts_with("*") { return name.ends_with(part) }
+    name == filter
+}
+
+pub fn named(filter: str) -> Vec<i32> needs { std.sys.Fs } {
+    let found: Vec<i32> = []
+    for entry in std.sys.Fs.list("/proc") catch { _ => return found } {
+        let pid = std.num.parse_u64(entry.name) catch { _ => continue }
+        let name = (std.sys.Fs.read_text("/proc/$pid/comm") catch { _ => continue }).trim().clone()
+        if name_fits(name, filter) { found.push(pid.to_i32()) }
+    }
+    found
+}
+
+/// The program of a process, as a path; "" when we may not see it.
+pub fn program_of(pid: i32) -> str needs { std.sys.Fs } { std.sys.Fs.read_link("/proc/$pid/exe") catch { _ => "" } }

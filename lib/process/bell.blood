@@ -1,0 +1,22 @@
+/// Wakes a task that sleeps in a poll. A plain pipe: its two numbers can go to any task and into any layer.
+namespace process
+
+@derive(Copy)
+pub struct Bell { pub hears: i32, pub rings: i32 }
+
+pub fn Bell.new() -> Bell needs { std.sys.ProcSys, std.os.Libc } fails { Error } {
+    let p = pipe()?
+    // Full means that it rings already, so nobody may wait there.
+    for fd in [p.read, p.write] { std.os.fcntl_nonblocking(fd, true) catch { std.os.Errno { code } => fail Error.Failed { what: "bell", code } } }
+    Bell { hears: p.read, rings: p.write }
+}
+
+pub fn Bell.ring(b: Bell) needs { std.os.Libc } { let _ = std.os.Libc.write(b.rings, std.bytes.of_str("!").view_of()) catch { _ => 0 } }
+
+/// Takes in all that rang.
+pub fn Bell.quiet(b: Bell) needs { std.os.Libc } {
+    let part: Vec<u8> = Vec.filled(256, 0)
+    while true { if (std.sys.read_raw(b.hears, mut part) catch { _ => 0 }) < 256 { return } }
+}
+
+pub fn Bell.close(b: Bell) needs { std.os.Libc } { std.sys.close_raw(b.hears); std.sys.close_raw(b.rings) }

@@ -1,0 +1,1370 @@
+O:
+format  = "hero.intent/1"
+level   = "domain"
+module  = "hero_proc"
+domain  = "jobs"
+summary = "Supervisor: services, jobs, runs, schedules, stats, logs."
+source_hash = "sha256:8cc268f07ea631bc1e03a036fe83c32373ef5948d88cd180011b121bdc6f556c"
+
+purposes = [
+  "start every service that is marked critical",
+  "run the nightly backup job again",
+  "export the whole job catalogue to a folder",
+  "disable the schedule that fires every Monday morning",
+  "how do I see which services are currently running",
+  "can I find out why my run is still waiting",
+  "which jobs are blocked on dependencies right now",
+  "a service keeps restarting and I do not know why",
+  "my run finished but two of its jobs never started",
+  "the cron schedule stopped firing last night",
+  "I want every service back up after the machine rebooted",
+  "I need the failed jobs from this morning retried",
+  "show me all the jobs running right now",
+  "stop the job I started earlier",
+  "restart every service in the stack",
+  "purge the dead jobs",
+  "restart the hero_indexer service",
+  "show me the jobs from run r-42",
+  "after deploy, start all services and wait for them to be ready",
+  "in CI, submit a run and poll until it finishes",
+]
+
+[[method]]
+name    = "job_get"
+summary = "Load a single `Job` by SmartID"
+purposes = [
+  "load the job record for j-9f2",
+  "can I see everything stored about one job",
+  "the dashboard gave me a job id and I need its full record",
+  "I want the complete details of a single job",
+  "get job j-9f2 from the supervisor",
+]
+
+[[method]]
+name    = "job_set"
+summary = "Create or update a `Job` (upsert)"
+purposes = [
+  "save this job definition with the new timeout",
+  "how do I update the stored definition of a job",
+  "my edits to the job record keep getting lost",
+  "store the corrected job definition under its existing id",
+  "upsert the job j-9f2 with the new script",
+]
+
+[[method]]
+name    = "job_delete"
+summary = "Delete a `Job` by SmartID"
+purposes = [
+  "delete the job j-9f2 for good",
+  "wipe the record of job j-9f2 from the store",
+  "clear out the job j-9f2 I abandoned last week",
+  "the job j-9f2 is done and I want its record erased",
+  "remove job j-9f2 from the catalogue",
+]
+
+[[method]]
+name    = "job_list"
+summary = "Return an **array of strings, each a `Job` SmartID (sid)**"
+purposes = [
+  "list every job id in the store",
+  "how many job ids are there in total",
+  "nothing shows me the full set of job ids",
+  "I want a plain index of all job ids",
+  "give me the job ids from the supervisor",
+]
+
+[[method]]
+name    = "job_list_full"
+summary = "Return every `Job` **fully hydrated** (the whole object each)"
+purposes = [
+  "I need every job row with all attributes at once",
+  "can I get all jobs in one response",
+  "fetching each job separately takes forever, send the lot",
+  "one request should return the complete job inventory",
+  "return all jobs fully populated from the supervisor",
+]
+
+[[method]]
+name    = "job_exists"
+summary = "Cheap existence check by SmartID"
+purposes = [
+  "check whether job j-9f2 still exists",
+  "is there a job with the id j-9f2",
+  "did job j-9f2 get removed or is it still around",
+  "verify that job j-9f2 is still on record",
+  "confirm job j-9f2 is present before I use it",
+]
+
+[[method]]
+name    = "job_find"
+summary = "Filter `Job` rows by field value"
+purposes = [
+  "which job ids carry the tag deploy-prod",
+  "list the job ids whose name contains backup",
+  "export just the matching job ids for my cleanup script",
+  "my migration needs only the ids of archived jobs",
+  "search jobs created after Monday with the tag backup",
+]
+
+[[method]]
+name    = "job_page"
+summary = "One WINDOW of `Job` SmartIDs"
+purposes = [
+  "give me the first hundred job ids",
+  "walk the job ids in windows of two hundred",
+  "pull the next batch of job ids after offset 400",
+  "I want job ids one page at a time",
+  "fetch jobs page two with fifty per page",
+]
+
+[[method]]
+name    = "job_page_full"
+summary = "One WINDOW of `Job` rows, hydrated"
+purposes = [
+  "hand back fifty job rows with every field populated",
+  "can I get a bounded slice of jobs already filled in",
+  "skip the second lookup and return the job rows whole",
+  "a single slice of job rows with nothing left to fetch",
+  "give me job rows 200 through 250 fully loaded",
+]
+
+[[method]]
+name    = "job_stats_get"
+summary = "Load a single `JobStats` by SmartID"
+purposes = [
+  "fetch the live stats for job j-9f2",
+  "look up the resource sample stored for job j-9f2",
+  "retrieve the cpu and memory numbers recorded for job j-9f2",
+  "grab the stats entry for job j-9f2 by its id",
+  "read back the recorded sample for job j-9f2",
+]
+
+[[method]]
+name    = "job_stats_set"
+summary = "Create or update a `JobStats` (upsert)"
+purposes = [
+  "save this resource sample against the job",
+  "how do I store a stats row for a job",
+  "record a new resource sample against job j-9f2",
+  "I want to persist cpu and memory figures for a job",
+  "write the stats row for job j-9f2",
+]
+
+[[method]]
+name    = "job_stats_delete"
+summary = "Delete a `JobStats` by SmartID"
+purposes = [
+  "delete the stats row for job j-9f2",
+  "how do I drop a job stats record",
+  "old job stats rows are cluttering the store",
+  "I want that stale stats entry removed",
+  "remove the stats record for job j-9f2",
+]
+
+[[method]]
+name    = "job_stats_list"
+summary = "Return an **array of strings, each a `JobStats` SmartID (sid)**"
+purposes = [
+  "list all job stats ids",
+  "how many stats rows do we have",
+  "nothing gives me the ids of the stats records",
+  "I want a bare index of job stats ids",
+  "give me every job stats id from the supervisor",
+]
+
+[[method]]
+name    = "job_stats_list_full"
+summary = "Return every `JobStats` **fully hydrated** (the whole object each)"
+purposes = [
+  "dump all job stats with their values",
+  "can I get every stats row in one go",
+  "fetching stats one at a time is too slow",
+  "I want the whole job stats table at once",
+  "return all job stats fully populated",
+]
+
+[[method]]
+name    = "job_stats_exists"
+summary = "Cheap existence check by SmartID"
+purposes = [
+  "check whether a stats row exists for job j-9f2",
+  "is there a stats record for job j-9f2",
+  "errors appear for stats of a job that may be gone",
+  "I want to know if job stats are still stored",
+  "confirm stats exist for job j-9f2",
+]
+
+[[method]]
+name    = "job_stats_find"
+summary = "Filter `JobStats` rows by field value"
+purposes = [
+  "find job stats with cpu above eighty percent",
+  "which stats ids belong to jobs using more than a gigabyte",
+  "narrow the stats ids down to the busiest jobs",
+  "I want the stats ids matching a memory threshold",
+  "search job stats with more than a thousand samples",
+]
+
+[[method]]
+name    = "job_stats_page"
+summary = "One WINDOW of `JobStats` SmartIDs"
+purposes = [
+  "give me the first page of job stats ids",
+  "how do I page through job stats",
+  "the stats ids arrive in capped slices so I page them",
+  "I want job stats ids in bounded chunks",
+  "collect stats ids in windows of twenty five",
+]
+
+[[method]]
+name    = "job_stats_page_full"
+summary = "One WINDOW of `JobStats` rows, hydrated"
+purposes = [
+  "hand back twenty stats rows with every number filled in",
+  "can I get a slice of stats rows already filled in",
+  "hydrating each stats id afterwards doubles the work",
+  "one bounded slice of stats rows already populated",
+  "pull twenty full stats rows from offset forty",
+]
+
+[[method]]
+name    = "run_get"
+summary = "Load a single `Run` by SmartID"
+purposes = [
+  "load the run record for r-42",
+  "what is the status of run r-42",
+  "fetch the stored run entry for r-42",
+  "the whole stored state of run r-42 in one go",
+  "open the run record for r-42",
+]
+
+[[method]]
+name    = "run_set"
+summary = "Create or update a `Run` (upsert)"
+purposes = [
+  "save this run definition with the new concurrency",
+  "how do I update a stored run record",
+  "my changes to the run row are not sticking",
+  "I want to persist a run with all its fields",
+  "upsert run r-42 with the extra tag",
+]
+
+[[method]]
+name    = "run_delete"
+summary = "Delete a `Run` by SmartID"
+purposes = [
+  "delete run r-42 for good",
+  "how do I remove a run record entirely",
+  "erase run r-42 so it stops turning up in queries",
+  "I want that finished run gone from the store",
+  "remove run r-42 from the catalogue",
+]
+
+[[method]]
+name    = "run_list"
+summary = "Return an **array of strings, each a `Run` SmartID (sid)**"
+purposes = [
+  "list every run id",
+  "how many runs are stored",
+  "nothing shows me the full set of run ids",
+  "I want a plain index of all run ids",
+  "give me the run ids from the supervisor",
+]
+
+[[method]]
+name    = "run_list_full"
+summary = "Return every `Run` **fully hydrated** (the whole object each)"
+purposes = [
+  "send the entire run collection with every attribute",
+  "can I get all runs in one response",
+  "fetching each run separately is wasteful, give me all of them",
+  "I want the whole run table in a single call",
+  "return all runs fully populated",
+]
+
+[[method]]
+name    = "run_exists"
+summary = "Cheap existence check by SmartID"
+purposes = [
+  "check whether run r-42 still exists",
+  "is there a run with the id r-42",
+  "errors keep coming for a run id that may be gone",
+  "I want to know if a run id is still valid",
+  "confirm run r-42 is present before I use it",
+]
+
+[[method]]
+name    = "run_find"
+summary = "Filter `Run` rows by field value"
+purposes = [
+  "find every run tagged nightly that finished today",
+  "list the run ids that ended in failure",
+  "there are too many runs in the list to scroll through",
+  "I want just the run ids for runs started this week",
+  "pull the run ids tagged release-candidate",
+]
+
+[[method]]
+name    = "run_page"
+summary = "One WINDOW of `Run` SmartIDs"
+purposes = [
+  "give me the first hundred run ids",
+  "walk the run ids in windows of five hundred",
+  "hand me the run ids in slices of 250",
+  "continue the run ids from where the last page stopped",
+  "fetch 50 run ids starting at offset 200",
+]
+
+[[method]]
+name    = "run_page_full"
+summary = "One WINDOW of `Run` rows, hydrated"
+purposes = [
+  "page through failed runs with each row fully populated",
+  "hand back thirty run rows already filled in",
+  "avoid the extra lookup by returning run rows whole",
+  "a single window of run rows with nothing left to load",
+  "give me run rows 300 through 320 fully loaded",
+]
+
+[[method]]
+name    = "schedule_get"
+summary = "Load a single `Schedule` by SmartID"
+purposes = [
+  "pull the saved definition for the schedule named cleanup",
+  "read the saved schedule definition for sch-4821",
+  "read whether schedule nightly-report is enabled and what cron it stores",
+  "I need the full definition of one schedule",
+  "get the schedule with id sch-4821",
+]
+
+[[method]]
+name    = "schedule_set"
+summary = "Create or update a `Schedule` (upsert)"
+purposes = [
+  "create a schedule that runs the backup every night at two",
+  "how do I change the cron expression on an existing schedule",
+  "rewrite the recurring timing for the cleanup schedule",
+  "I want to save a new recurring schedule for the cleanup job",
+  "update the nightly-backup schedule to run every six hours",
+]
+
+[[method]]
+name    = "schedule_delete"
+summary = "Delete a `Schedule` by SmartID"
+purposes = [
+  "delete the schedule named old-report",
+  "how do I remove a schedule I no longer need",
+  "the schedule list is cluttered with ones I stopped using",
+  "I want that retired schedule gone for good",
+  "remove schedule sch-991 from the system",
+]
+
+[[method]]
+name    = "schedule_list"
+summary = "Return an **array of strings, each a `Schedule` SmartID (sid)**"
+purposes = [
+  "list all the schedule ids",
+  "which schedules exist right now",
+  "I have no overview of the schedules defined",
+  "grab every schedule id in one go",
+  "give me the ids of all schedules",
+]
+
+[[method]]
+name    = "schedule_list_full"
+summary = "Return every `Schedule` **fully hydrated** (the whole object each)"
+purposes = [
+  "show every schedule with its cron and policy filled in",
+  "hand me every schedule with its policy and cron intact",
+  "checking each schedule one at a time is tedious",
+  "the complete schedule collection in one response please",
+  "fetch every schedule row with all fields populated",
+]
+
+[[method]]
+name    = "schedule_exists"
+summary = "Cheap existence check by SmartID"
+purposes = [
+  "check whether a schedule named cleanup exists",
+  "does a schedule named cleanup already exist",
+  "before I rely on it, check whether schedule sch-42 is defined",
+  "just tell me if that schedule name is taken",
+  "confirm the schedule named cleanup is on record",
+]
+
+[[method]]
+name    = "schedule_find"
+summary = "Filter `Schedule` rows by field value"
+purposes = [
+  "find the schedules tagged maintenance",
+  "which schedules are currently disabled",
+  "narrow the schedule ids down to the enabled ones",
+  "pull the schedule ids tagged maintenance",
+  "search schedules whose name starts with backup",
+]
+
+[[method]]
+name    = "schedule_page"
+summary = "One WINDOW of `Schedule` SmartIDs"
+purposes = [
+  "give me the first page of schedule ids",
+  "how do I page through a long list of schedules",
+  "my schedule query is capped so I read it in slices",
+  "I need the next batch of schedule ids",
+  "fetch 10 schedule ids from offset 30",
+]
+
+[[method]]
+name    = "schedule_page_full"
+summary = "One WINDOW of `Schedule` rows, hydrated"
+purposes = [
+  "show the first twenty schedules with everything filled in",
+  "can I get a page of schedules fully loaded",
+  "hydrating each schedule after the page is slow",
+  "the next slice of schedule rows fully populated",
+  "give me schedule rows 40 through 45 fully loaded",
+]
+
+[[method]]
+name    = "service_get"
+summary = "Load a single `Service` by SmartID"
+purposes = [
+  "pull the stored definition of the hero_db service",
+  "show the saved definition of the hero_db service",
+  "the ports declared on the hero_db service definition",
+  "fetch the saved definition for the hero_indexer service",
+  "get the service named hero_db",
+]
+
+[[method]]
+name    = "service_set"
+summary = "Create or update a `Service` (upsert)"
+purposes = [
+  "write the full service definition for the mailer into the catalogue",
+  "update the stored service record for the mailer with a new failure policy",
+  "overwrite the stored service definition with the corrected version",
+  "the queue worker service needs its full definition written in one go",
+  "add another process to the stored definition of the indexer service",
+]
+
+[[method]]
+name    = "service_delete"
+summary = "Delete a `Service` by SmartID"
+purposes = [
+  "delete the service named old-worker",
+  "how do I remove a service definition entirely",
+  "get rid of the service definition for the old mailer",
+  "I want that unused service gone",
+  "remove service svc-77 from the catalogue",
+]
+
+[[method]]
+name    = "service_list"
+summary = "Return an **array of strings, each a `Service` SmartID (sid)**"
+purposes = [
+  "list the ids of every service",
+  "which services are defined",
+  "enumerate the service ids in the catalogue",
+  "grab all service ids quickly",
+  "give me the id list for services",
+]
+
+[[method]]
+name    = "service_list_full"
+summary = "Return every `Service` **fully hydrated** (the whole object each)"
+purposes = [
+  "load every service record with its ports and processes in one go",
+  "I want every service record with all its fields at once",
+  "one call should return all service records fully populated",
+  "hand me the entire service catalogue with details filled in",
+  "export the full service inventory including every field",
+]
+
+[[method]]
+name    = "service_exists"
+summary = "Cheap existence check by SmartID"
+purposes = [
+  "check whether a service named hero_db exists",
+  "before creating svc-cache, confirm that service id is not already taken",
+  "find out if the name hero_worker is already claimed",
+  "just need to know if that service name is registered",
+  "tell me whether service svc-12 is defined",
+]
+
+[[method]]
+name    = "service_find"
+summary = "Filter `Service` rows by field value"
+purposes = [
+  "find the services tagged production",
+  "filter the service catalogue down to the ones tagged staging",
+  "narrow the service list by tag before I look at it",
+  "return just the ids for services in the system class",
+  "which service ids have worker in their name",
+]
+
+[[method]]
+name    = "service_page"
+summary = "One WINDOW of `Service` SmartIDs"
+purposes = [
+  "give me the first page of service ids",
+  "how do I page through hundreds of services",
+  "walk the service ids in batches of fifty",
+  "I need the next batch of service ids",
+  "fetch 20 service ids from offset 40",
+]
+
+[[method]]
+name    = "service_page_full"
+summary = "One WINDOW of `Service` rows, hydrated"
+purposes = [
+  "show the first ten services fully loaded",
+  "hand me a window of fully loaded service records",
+  "give me twenty complete service records starting at offset 40",
+  "pick up the service window where the last one ended, fully loaded",
+  "fetch five complete service records beginning at the twentieth",
+]
+
+[[method]]
+name    = "service_quick_submit"
+summary = "Define a service and its processes in one call, creating or updating it, and start it"
+purposes = [
+  "submit a new service definition and give me its id",
+  "how do I push a quick service spec and get the id back",
+  "I have a service spec ready and want it registered now",
+  "register a brand new service from a single payload and hand back its id",
+  "send the hero_worker service definition in one call and get its id",
+]
+
+[[method]]
+name    = "service_set_status"
+summary = "Mark a service as wanted running or stopped without starting or stopping it now"
+purposes = [
+  "write down that the mailer service is meant to stay down",
+  "mark the mailer service as ignored so it never starts",
+  "set the wanted status of service svc-9 to ignore",
+]
+
+[[method]]
+name    = "service_start"
+summary = "Start one service by name now (honours deps); refused if a hard dep names no service"
+purposes = [
+  "the deploy is finished, start the payments service",
+  "please start the preview service so QA can run its checks",
+]
+
+[[method]]
+name    = "service_stop"
+summary = "Stop one service and every service that depends on it"
+purposes = [
+  "shut down the gateway service and let the shutdown cascade to its dependents",
+  "take the database service down together with everything that needs it",
+  "dependents keep the service alive when I try to take it down",
+  "I want the web service shut down cleanly along with its dependents",
+  "bring the api service down for the deploy",
+]
+
+[[method]]
+name    = "service_stop_one"
+summary = "Stop one service only, leaving the services that depend on it running"
+purposes = [
+  "stop just the cache service and leave its dependents running",
+  "shut the cache service down on its own",
+  "take the cache service down without touching what depends on it",
+  "only the auth service should go down, its dependents stay up",
+  "in the maintenance window stop just the auth service",
+]
+
+[[method]]
+name    = "service_running_dependents"
+summary = "Running services that depend on this one; empty means it is safe to stop"
+purposes = [
+  "which services are still alive thanks to the database",
+  "list the services that would keep running if I stop the auth service",
+  "is it safe to suspend the host or does something still need the cache",
+  "tell me what would break if the database service stopped",
+  "before suspending, list what still depends on the cache service",
+]
+
+[[method]]
+name    = "service_restart"
+summary = "Stop then start one service (brief downtime); use service_restart_handover for zero downtime"
+purposes = [
+  "restart the worker service to clear its wedged connection pool",
+  "reload the api service so it picks up the new config",
+  "roll the api service over during the release",
+]
+
+[[method]]
+name    = "service_restart_handover"
+summary = "Restart one service with zero downtime by handing its socket over to the new process when it opts in"
+purposes = [
+  "restart the service with handover so the socket stays open",
+  "is there a way to restart a service without dropping the listening socket",
+  "clients get connection refused every time I restart the service",
+  "swap the web service over to the new build without dropping connections",
+  "the proxy service should move to the new version while the socket stays open",
+]
+
+[[method]]
+name    = "service_kill"
+summary = "Kill a service's processes at once with SIGKILL, without a graceful stop"
+purposes = [
+  "kill the hero_indexer service outright with no grace period",
+  "how do I force kill a service that ignores stop",
+  "the stuck worker service will not respond to a polite shutdown",
+  "I want the service gone immediately with no graceful shutdown",
+  "send a hard kill to the worker service that will not quit",
+]
+
+[[method]]
+name    = "service_status"
+summary = "One-line state of a service: state, restart count, last exit code, error; use service_status_full for deps, jobs and probe detail"
+purposes = [
+  "how many times has the billing service restarted, and what is its state",
+  "check the state of the api service",
+  "display the current state of the database service",
+  "my script needs the current state of the auth service",
+]
+
+[[method]]
+name    = "service_wait"
+summary = "Block until a service reaches a given state, or time out"
+purposes = [
+  "wait for the service to finish starting",
+  "how do I block until the service reaches a state",
+  "my script races ahead before the service is ready",
+  "I want to wait for the service to stop before continuing",
+  "hold until the api service is up with a sixty second timeout",
+]
+
+[[method]]
+name    = "service_status_full"
+summary = "Full live view of one service: state, dependency verdicts, active jobs, build identity, probe error"
+purposes = [
+  "audit the parser service's wanted state, build identity and active jobs",
+  "list the active jobs and dependencies attached to the api service",
+  "which build is the mailer service running and what jobs are active",
+  "full picture of the cache service with its active jobs and dependencies",
+]
+
+[[method]]
+name    = "service_stats"
+summary = "Live CPU and RSS of the service's running process (pid 0 = not running)"
+purposes = [
+  "the api service is hogging cpu and I want the exact percentage",
+  "what is the cpu usage of the api service",
+  "how much memory is the worker service using right now",
+  "I need the resource usage of a running service",
+  "report the cpu and memory used by the worker service",
+]
+
+[[method]]
+name    = "service_is_running"
+summary = "True only if a process of the service is actually alive (false while crash-loop retry backoff)"
+purposes = [
+  "does the api service respond right now",
+  "check if the api service is up",
+  "my script needs to know whether the service is alive",
+  "I want a quick yes or no on whether the service runs",
+  "from a health check, confirm the database service responds",
+]
+
+[[method]]
+name    = "service_children"
+summary = "Live OS processes owned by the service (pid, name, cmdline, RSS); empty when not running"
+purposes = [
+  "which processes did the api service fork off",
+  "what child processes belong to the api service",
+  "the service leaks processes and I want to see them",
+  "I need the pids under a running service",
+  "show children of the worker service with their memory usage",
+]
+
+[[method]]
+name    = "service_why_blocked"
+summary = "Explain why a service is not starting: unstarted deps, conflicts, port or process clashes"
+purposes = [
+  "the api service refuses to come up and I need the cause",
+  "what is stopping the api service from starting",
+  "why is the cache service stuck in blocked",
+  "I want to know which dependency or port blocks the service",
+  "explain why the database service cannot come up",
+]
+
+[[method]]
+name    = "service_logs"
+summary = "Last log lines of the service across its recent jobs (up to 100 jobs, lines default 100)"
+purposes = [
+  "show me the last lines of the hero_indexer service log",
+  "tail the api service output to see what it printed",
+  "the service crashed and I need to see its logs",
+  "I want the recent log lines from a service",
+  "print the last two hundred lines of the worker service log",
+]
+
+[[method]]
+name    = "service_process_list"
+summary = "Jobs (processes) of a service, for the current generation unless one is named"
+purposes = [
+  "show me the processes of the api service from the latest generation",
+  "which jobs belong to the api service in generation 3",
+  "the service restarted and I want the new generation processes",
+  "I need the process list for a specific service generation",
+  "enumerate the jobs spawned by the worker service in its current generation",
+]
+
+[[method]]
+name    = "service_status_all"
+summary = "Live full status of every service (system-class included), one entry each"
+purposes = [
+  "show the status of every service",
+  "how are all the services doing right now",
+  "the dashboard is blank and I need the state of everything",
+  "I want a full status list of all services",
+  "give me one report covering every service on this host",
+]
+
+[[method]]
+name    = "service_start_all"
+summary = "Start every non-system service that has processes; always true, per-service failures are ignored"
+purposes = [
+  "start all the services",
+  "start every service on this host at once",
+  "for the disaster recovery drill, start every configured service together",
+  "I want every service started",
+  "the boot script should launch every service on this machine",
+]
+
+[[method]]
+name    = "service_stop_all"
+summary = "Gracefully stop every non-system, non-core service (hero_proc's own core services stay up)"
+purposes = [
+  "stop all the services",
+  "how do I shut everything down at once",
+  "I need to take the whole stack down",
+  "every service should be stopped cleanly",
+  "halt all services in the maintenance script",
+]
+
+[[method]]
+name    = "service_restart_failed"
+summary = "Restart every non-system service currently failed; always true"
+purposes = [
+  "restart every service that failed",
+  "how can I bring back the services that crashed",
+  "some services are down and I want them restarted automatically",
+  "I want only the failed services restarted",
+  "revive the services that are currently down",
+]
+
+[[method]]
+name    = "service_tree"
+summary = "The service dependency tree as indented ASCII text"
+purposes = [
+  "show the service dependency tree",
+  "I need an indented text map of service dependencies for the incident review",
+  "the docs need a diagram of how services depend on each other",
+  "give me an ascii view of the service dependencies",
+  "print the dependency tree of services in the docs",
+]
+
+[[method]]
+name    = "job_create"
+summary = "Create and start a one-off job that runs a command; returns the job id at once, poll job_get or job_wait"
+purposes = [
+  "execute a one-off command now and return its job id",
+  "schedule a single command to execute at 3am",
+  "launch a detached task with the env vars I supply",
+  "queue up a script to run later tonight",
+  "kick off a single test command from the pipeline",
+  "create a new hero_proc job that runs this shell command",
+  "start a background job on this box and give me its id",
+]
+
+[[method]]
+name    = "job_query"
+summary = "Jobs matching a filter (limit default 1000, offset paging); bare Job rows, use job_query_info for stats and spec"
+purposes = [
+  "list archived jobs submitted before the first of the month",
+  "find jobs whose names contain nightly and were created this week",
+  "fetch the second page of failed jobs for the audit",
+]
+
+[[method]]
+name    = "job_query_count"
+summary = "Count the jobs that match a filter"
+purposes = [
+  "capacity planning needs a count of jobs owned by services",
+  "tally the jobs that match this filter",
+  "I need the number of running jobs",
+  "give me a count of jobs per owner",
+  "the dashboard needs the total number of jobs with the nightly tag",
+]
+
+[[method]]
+name    = "job_query_info"
+summary = "Jobs matching a filter, each with its live stats and exec spec"
+purposes = [
+  "show jobs with their stats and spec",
+  "how do I see the full details of matching jobs",
+  "the job list lacks cpu and memory numbers",
+  "I want job info including the spec and resource usage",
+  "list job details with stats in the monitoring script",
+]
+
+[[method]]
+name    = "job_stop_matching"
+summary = "Stop every job that matches a filter (service jobs refused); returns how many stopped"
+purposes = [
+  "the nightly batch is still running and I want it all stopped",
+  "terminate every job whose name begins with build",
+  "the leftover jobs from last night are still running, stop them",
+  "halt all the jobs tagged batch that are still active",
+  "in CI, stop all jobs created before midnight",
+]
+
+[[method]]
+name    = "job_delete_matching"
+summary = "Delete every job that matches a filter (service jobs refused); returns how many deleted"
+purposes = [
+  "remove archived jobs tagged experiment from the job history",
+  "how can I remove all jobs with a given name",
+  "remove every job that ended in failure last week",
+  "I need to clear out jobs that match one tag",
+  "from a script, delete all jobs older than a week",
+]
+
+[[method]]
+name    = "job_info"
+summary = "One job with live stats and its ExecSpec"
+purposes = [
+  "fetch the complete details of job 8f3a",
+  "what script is job 8f3a running right now",
+  "what environment and retry settings were submitted for job 8f3a",
+  "from CI, fetch the job record for the id I just got back",
+]
+
+[[method]]
+name    = "job_wait"
+summary = "Block until one job finishes (succeeds, fails or is stopped) and return it"
+purposes = [
+  "block until the deploy job reaches a final state",
+  "how long until my job reaches a final state",
+  "my automation needs to pause until the job is done",
+  "block until job 8f3a reaches a terminal state",
+  "in CI, wait up to five minutes for the job to reach a terminal state",
+]
+
+[[method]]
+name    = "job_logs"
+summary = "Log lines of one job (stdout/stderr, timestamped); lines default 100"
+purposes = [
+  "show the last 200 lines of the build job output",
+  "what did the failing job print to stderr",
+  "I see a failed job but no output anywhere",
+  "the stdout and stderr of one job merged in order",
+  "in CI, tail the job log after the run",
+]
+
+[[method]]
+name    = "job_stop"
+summary = "Gracefully stop one running job; refused for jobs owned by a service"
+purposes = [
+  "stop job 8f3a right now",
+  "cancel a single standalone job by its id",
+  "a one-off job is running too long and I want it ended",
+  "I need to halt this job without touching anything else",
+  "from a script, end the job with this id",
+]
+
+[[method]]
+name    = "job_restart"
+summary = "Run one finished or failed job again; refused for jobs owned by a service"
+purposes = [
+  "restart job 8f3a",
+  "how do I re-run a single job from the start",
+  "the job crashed and I want it going again",
+  "I need another attempt of the same job",
+  "in CI, run the job that just failed one more time",
+]
+
+[[method]]
+name    = "job_purge"
+summary = "Delete finished jobs and their logs; returns how many were purged"
+purposes = [
+  "purge jobs older than two days",
+  "how many jobs would be removed if I purge the old ones",
+  "clear out jobs that finished more than a month ago",
+  "delete finished jobs past a certain age",
+  "from a scheduled script, purge jobs finished more than an hour ago",
+]
+
+[[method]]
+name    = "job_clean"
+summary = "Delete finished jobs"
+purposes = [
+  "clean up all the finished jobs",
+  "how many finished jobs got removed",
+  "wipe the finished jobs from the list",
+  "I want the completed jobs gone in one sweep",
+  "in CI, clear the finished jobs after the pipeline",
+]
+
+[[method]]
+name    = "job_is_running"
+summary = "True if the job has a live process; false for finished or waiting jobs"
+purposes = [
+  "does job 8f3a still exist as an active process",
+  "how do I check whether a job is active",
+  "I need to know if that job is still alive",
+  "a quick yes or no on whether that job is up",
+  "confirm job 8f3a still has an active process",
+]
+
+[[method]]
+name    = "job_elapsed_ms"
+summary = "How long a job has been running, in milliseconds"
+purposes = [
+  "I want the elapsed milliseconds for job 8f3a",
+  "tell me the elapsed time of this job in milliseconds",
+  "I need to know how many milliseconds the job has been going",
+  "the runtime of a job that is still active",
+  "in CI, measure how long the job has been up so far",
+]
+
+[[method]]
+name    = "job_process_stats"
+summary = "Live CPU and RSS sample of one job"
+purposes = [
+  "show the cpu and memory of job 8f3a",
+  "show me the live cpu and memory figures for job 8f3a",
+  "the job is eating cpu and I want the live numbers",
+  "I need the cpu percent and memory of one job",
+  "from a monitor script, sample the job's cpu and memory",
+]
+
+[[method]]
+name    = "job_why_waiting"
+summary = "Explain why a pending job has not started: scheduled run_at, unmet depends_on, or its actual state"
+purposes = [
+  "why is job 8f3a still waiting",
+  "the job never starts and I need to know what it is stuck on",
+  "my job sits in waiting and I don't know why",
+  "I want the reason a job hasn't started yet",
+  "in CI, check what a pending job is blocked on",
+]
+
+[[method]]
+name    = "job_graph"
+summary = "Dependency graph of the active jobs"
+purposes = [
+  "show the dependency graph of all active jobs",
+  "how are the running jobs connected by dependencies",
+  "which running jobs depend on which other jobs",
+  "the dashboard needs a picture of the active job dependencies",
+  "from a dashboard, fetch the graph of running jobs",
+]
+
+[[method]]
+name    = "job_graph_for"
+summary = "Dependency graph reachable from one job, depth 0 = unlimited"
+purposes = [
+  "show the dependency graph around job 8f3a",
+  "how many levels of dependencies does this job have",
+  "I need the graph for one job a few levels deep",
+  "map out what job 8f3a depends on",
+  "from a script, get the dependency tree for job 8f3a two levels deep",
+]
+
+[[method]]
+name    = "run_quick_submit"
+summary = "Create and start a run of several jobs in one call; returns the run id at once, poll run_get"
+purposes = [
+  "submit a run with three jobs in order",
+  "how do I kick off a batch of jobs as one run",
+  "I have a list of commands and want them running as a group",
+  "launch a multi-job run and give me its id",
+  "from CI, submit a run with these jobs and a name",
+]
+
+[[method]]
+name    = "run_start"
+summary = "(re)start a run: resets all its jobs to pending and re-dispatches them; sid = run sid or name"
+purposes = [
+  "kick off run 4b2c now",
+  "how do I begin a run that is not going yet",
+  "my run is sitting idle and I want it moving",
+  "I need to set a submitted run going",
+  "I need run 4b2c to begin immediately",
+]
+
+[[method]]
+name    = "run_stop"
+summary = "Gracefully stop all processes of a run; use run_kill for SIGKILL"
+purposes = [
+  "how do I halt a whole run",
+  "the run is taking too long and I want it halted",
+  "this run is taking forever, shut it down",
+  "in CI, stop the run after the timeout",
+]
+
+[[method]]
+name    = "run_kill"
+summary = "Kill every active job of a run at once with SIGKILL"
+purposes = [
+  "force run 4b2c to die right now",
+  "how do I force a run to die immediately",
+  "the run will not shut down and I want it killed outright",
+  "send a hard kill to every job in run 4b2c",
+  "from a script, force kill the run with this id",
+]
+
+[[method]]
+name    = "run_status"
+summary = "State of a run with each of its jobs"
+purposes = [
+  "did my nightly run finish or is it still going",
+  "is my nightly run finished or still going",
+  "I lost track of whether the run finished",
+  "the batch run has been going for an hour, is it done",
+]
+
+[[method]]
+name    = "run_stats"
+summary = "Summed live RSS and CPU over the run's active jobs; pid = first live job pid"
+purposes = [
+  "show the memory and cpu of run 4b2c",
+  "how much memory is the whole run using",
+  "the run is heavy and I want its total resource use",
+  "I need the combined cpu percent of a run",
+  "from a monitor, sample the run's memory and cpu",
+]
+
+[[method]]
+name    = "run_jobs"
+summary = "The jobs of a run in dispatch order"
+purposes = [
+  "list the jobs of run 4b2c in order",
+  "what jobs are part of this run",
+  "I need to see the jobs in the order they run",
+  "which steps belong to run 4b2c and in what order",
+  "from CI, list the jobs that make up a run",
+]
+
+[[method]]
+name    = "run_logs"
+summary = "Log lines from all jobs of a run, lines default 100"
+purposes = [
+  "I need the last 200 log lines from run nightly-42",
+  "what did the run print",
+  "the nightly run died and I need to read what it printed",
+  "pull the whole log of a run in one go",
+  "from a script, tail the run log",
+]
+
+[[method]]
+name    = "run_export_prompt"
+summary = "The run's jobs, phases and log tail as redacted fenced text"
+purposes = [
+  "copy a run's log so I can paste it to someone",
+  "export run nightly-42 as text with the secrets removed",
+  "give me the run and its log as a prompt",
+  "I want to paste what this run printed into a chat",
+  "from the UI, copy the log of a run without leaking tokens",
+]
+
+[[method]]
+name    = "run_job_add"
+summary = "Add one job to an existing run; returns the job id"
+purposes = [
+  "add a job to run 4b2c",
+  "how do I attach another job to a running run",
+  "I forgot a step and want to append it to the run",
+  "append a step to run 4b2c and tell me its id",
+  "from CI, attach another job to an existing run with inputs",
+]
+
+[[method]]
+name    = "run_job_remove"
+summary = "Detach one job from a run without killing it"
+purposes = [
+  "detach the build job from the nightly run",
+  "take the build job out of the nightly run but leave it alive",
+  "the job is still listed in the run but I don't want it there",
+  "remove a job from a run's job list",
+  "pull job build-42 out of run nightly-7",
+]
+
+[[method]]
+name    = "run_job_stop"
+summary = "Gracefully stop one job inside a run (SIGTERM), keep it attached"
+purposes = [
+  "stop the deploy job inside the release run",
+  "can I stop just one job in a run without touching the others",
+  "one job in the run is hanging and I need it to stop",
+  "halt a single job that belongs to a run",
+  "end job migrate-3 in run release-9",
+]
+
+[[method]]
+name    = "run_job_kill"
+summary = "Kill one job of a run at once with SIGKILL"
+purposes = [
+  "force kill the stuck job in the batch run",
+  "send a hard kill to the job inside run batch-12",
+  "the worker in the run won't respond to a normal stop so kill it",
+  "terminate a run's job immediately with no grace period",
+  "sigkill job worker-5 in run batch-12",
+]
+
+[[method]]
+name    = "run_job_info"
+summary = "One job of a run with stats and spec"
+purposes = [
+  "show me the details of the job in that run",
+  "I can't tell which step the job in the run is on",
+  "get the full picture of one job that belongs to a run",
+  "fetch the full record of job test-1 in run ci-88",
+]
+
+[[method]]
+name    = "run_admin_url"
+summary = "Admin UI path for a run (/runs/<sid>), prefixed by base_url when given"
+purposes = [
+  "give me the admin link for the nightly run",
+  "where is the admin page for run release-9",
+  "I need to open the run dashboard but I don't have the address",
+  "get a shareable admin URL that points at a run",
+  "where can I find the admin page for run release-9",
+]
+
+[[method]]
+name    = "run_clean"
+summary = "Delete finished runs with their jobs and logs"
+purposes = [
+  "clean up all the finished runs",
+  "how do I remove completed runs and their logs",
+  "old finished runs are piling up and taking space",
+  "wipe out every run that has already ended",
+  "delete finished runs older than yesterday",
+]
+
+[[method]]
+name    = "run_retry_failed"
+summary = "Restart the failed jobs of a run; returns the restarted job ids"
+purposes = [
+  "retry the failed jobs in the nightly run",
+  "can you restart just the jobs that failed in run ci-88",
+  "half the jobs in the run failed and I want them to run again",
+  "kick off the jobs that died in run ci-88 again",
+  "restart the jobs that failed in run release-9",
+]
+
+[[method]]
+name    = "schedule_enable"
+summary = "Turn on a schedule so it fires on its cron/interval"
+purposes = [
+  "enable the nightly backup schedule",
+  "how do I turn a schedule back on",
+  "the schedule is disabled and I need it firing again",
+  "make a paused schedule active",
+  "turn the backup schedule back on",
+]
+
+[[method]]
+name    = "schedule_disable"
+summary = "Stop a schedule firing; running jobs are not stopped"
+purposes = [
+  "disable the hourly report schedule",
+  "how do I stop a schedule from firing",
+  "a schedule keeps running when I don't want it to",
+  "turn off a schedule without deleting it",
+  "put the hourly report schedule on hold",
+]
+
+[[method]]
+name    = "schedule_trigger"
+summary = "Fire a schedule now, outside its cron or interval"
+purposes = [
+  "trigger the cleanup schedule right now",
+  "can I make a schedule run immediately instead of waiting",
+  "I don't want to wait for the next cron tick, I need it now",
+  "fire a schedule once on demand",
+  "start the cleanup schedule by hand right now",
+]
+
+[[method]]
+name    = "schedule_trigger_job"
+summary = "Fire a schedule's job now, outside its cron or interval"
+purposes = [
+  "trigger the report schedule and give me the job id",
+  "what job gets created if I fire the nightly schedule now",
+  "I need to kick off a schedule and track the resulting job",
+  "start a schedule immediately and get back a job to watch",
+  "fire schedule hourly-report and return the new job id",
+]
+
+[[method]]
+name    = "schedule_clean"
+summary = "Delete disabled and expired schedules"
+purposes = [
+  "clean out the disabled schedules",
+  "how do I remove schedules that are turned off or expired",
+  "dead schedules are cluttering the list",
+  "delete every schedule that will never fire again",
+  "purge disabled schedules",
+]
+
+[[method]]
+name    = "schedule_next"
+summary = "The next fire times of a schedule; empty when it is disabled or ended"
+purposes = [
+  "show the next three times the backup schedule will run",
+  "when does the nightly schedule fire next",
+  "what times will the backup schedule fire in the coming days",
+  "see the upcoming fire times for a schedule",
+  "list the next runs for schedule hourly-report",
+]
+
+[[method]]
+name    = "cron_check"
+summary = "Validate a cron line without saving it: normalized 7-field form and the next fire times"
+purposes = [
+  "verify this cron expression",
+  "is this cron string valid and when will it fire",
+  "my cron schedule isn't running and I think the expression is wrong",
+  "validate a cron pattern and preview its next runs",
+  "check cron 0 3 * * *",
+]
+
+[[method]]
+name    = "services_status_all"
+summary = "DEPRECATED→service_status_all"
+purposes = [
+  "show the status of every service",
+  "what is the state of all the services right now",
+  "I can't see which services are up or down",
+  "get a full status report for all services",
+  "give me a health overview of every service",
+]
+
+[[method]]
+name    = "services_start_all"
+summary = "DEPRECATED→service_start_all"
+purposes = [
+  "start every service",
+  "can you bring all the services up at once",
+  "nothing is running and I need all services started",
+  "bring up every service in one shot",
+  "bring every service up after the reboot",
+]
+
+[[method]]
+name    = "services_stop_all"
+summary = "DEPRECATED→service_stop_all"
+purposes = [
+  "power down every service on the box",
+  "how do I shut down all services together",
+  "services are still running when I need them all off",
+  "bring the whole set of services down",
+  "take all the services offline for maintenance",
+]
+
+[[method]]
+name    = "services_restart_failed"
+summary = "DEPRECATED→service_restart_failed"
+purposes = [
+  "restart the services that failed",
+  "a few services died, get them up again",
+  "some services crashed and are sitting in a failed state",
+  "recover the services that are down after a crash",
+  "the crashed services need to come back up",
+]
+
+[[method]]
+name    = "services_tree"
+summary = "DEPRECATED→service_tree"
+purposes = [
+  "show the service dependency tree",
+  "what does the dependency graph of services look like",
+  "show me how the services depend on each other",
+  "see how services depend on each other as a tree",
+  "show the ASCII diagram of service dependencies",
+]
+
+[[method]]
+name    = "jobs_find"
+summary = "DEPRECATED→job_query_info"
+purposes = [
+  "pull back jobs that match my criteria with their stats",
+  "find jobs that match my filter and show their stats",
+  "I need a filtered list of jobs with their specs",
+  "get a filtered list of jobs with their stats and specs",
+  "for the audit, return matching archived jobs together with their execution specs",
+]
+
+[[method]]
+name    = "jobs_stop"
+summary = "DEPRECATED→job_stop_matching"
+purposes = [
+  "stop all the jobs tagged batch",
+  "can I stop every job that matches a filter",
+  "a bunch of matching jobs are still running and I want them stopped",
+  "halt all jobs that fit a given filter",
+  "terminate jobs named build-*",
+]
+
+[[method]]
+name    = "jobs_delete"
+summary = "DEPRECATED→job_delete_matching"
+purposes = [
+  "delete all jobs that match the filter I give",
+  "how do I remove jobs that match a filter",
+  "clear out the finished jobs that match my tag",
+  "get rid of every job that fits a filter",
+  "purge jobs named test-*",
+]
+
+[[method]]
+name    = "export"
+summary = "Write every record of this domain's rootobjects to `<dir>/<Type>/<sid>.otoml` (OTOML, sid = file"
+purposes = [
+  "save all the supervisor records into a folder",
+  "how do I dump every service and schedule to files",
+  "I need a backup of all the supervisor records",
+  "write the whole domain out as files on disk",
+  "dump the jobs domain to /tmp/supervisor-backup",
+]
+
+[[method]]
+name    = "seed"
+summary = "Load a corpus directory (`<dir>/<Type>/<sid>.otoml`) into this domain through the same write path as"
+purposes = [
+  "load all the service definitions from a directory",
+  "how do I load a corpus of services and schedules",
+  "point the supervisor at a corpus directory to read",
+  "import a whole directory of job definitions",
+  "load records from /etc/hero/corpus",
+]
+
+[[method]]
+name    = "apply"
+summary = "Converge this domain on the corpus at `<dir>/<Type>/<sid>.otoml`"
+purposes = [
+  "sync the services, jobs and schedules in this domain from the corpus folder",
+  "does syncing the corpus folder delete runs that vanished from it",
+  "sync the corpus folder and remove schedules that are gone from it",
+  "keep the stored services exactly matching the records in the corpus directory",
+  "converge /srv/corpus into hero_proc and drop the run records it no longer carries",
+]
+
+[[method]]
+name    = "plan"
+summary = "What `apply` WOULD do with the corpus at `<dir>`, without writing anything"
+purposes = [
+  "show me what syncing the corpus into the services would change",
+  "which job records would be removed before I push the corpus?",
+  "I need the list of service records the corpus would change before anything is written",
+  "a dry run of the corpus so no job records are written yet",
+  "preview the diff for /srv/corpus against the stored schedules without writing",
+]

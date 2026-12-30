@@ -1,0 +1,28 @@
+/// The last output of a session. Every byte has a number, its offset, from the first one on.
+namespace tty
+
+pub struct Ring { priv kept: std.bytes.Bytes, priv size: u64, priv end: u64 }
+
+/// `gap`: what was asked for and is gone.
+pub struct Part { pub from: u64, pub data: Vec<u8>, pub next: u64, pub gap: Option<(u64, u64)> }
+
+pub fn Ring.new(size: u64) -> Ring { Ring { kept: std.bytes.Bytes.new(), size: std.num.max(size, 1), end: 0 } }
+pub fn Ring.size(r: Ring) -> u64 { r.size }
+pub fn Ring.end(r: Ring) -> u64 { r.end }
+pub fn Ring.start(r: Ring) -> u64 { r.end - std.num.min(r.kept.len(), r.size) }
+
+pub fn Ring.push(mut r: Ring, bytes: [u8]) {
+    r.kept.push_bytes(bytes)
+    r.end += bytes.len()
+    // What is over goes in larger steps: each step moves all that stays.
+    if r.kept.len() > r.size + r.size / 4 { r.kept.consume(r.kept.len() - r.size) }
+}
+
+pub fn Ring.read(r: Ring, from: u64, most: u64) -> Part fails { Trouble } {
+    if from > r.end { fail Trouble.Invalid { text: "offset $from is beyond the end of the output (${r.end})" } }
+    let start = r.start()
+    let at = std.num.max(from, start)
+    let n = std.num.min(r.end - at, most)
+    let skip = r.kept.len() - (r.end - at)
+    Part { from: at, data: r.kept.view_range(skip, skip + n).to_vec(), next: at + n, gap: if from < start { .Some((from, start)) } else { .None } }
+}

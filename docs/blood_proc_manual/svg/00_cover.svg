@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 400" width="960" height="400" font-family="ui-monospace, Menlo, Consolas, 'DejaVu Sans Mono', monospace" role="img" aria-label="Blood Proc: it keeps services running, runs jobs and holds their logs">
+<defs><marker id="r" markerWidth="9" markerHeight="8" refX="8" refY="4" orient="auto"><path d="M0 0L9 4L0 8z" fill="#ff4258"/></marker><marker id="d" markerWidth="9" markerHeight="8" refX="8" refY="4" orient="auto"><path d="M0 0L9 4L0 8z" fill="#c9c3bc"/></marker></defs>
+<rect width="960" height="400" fill="#0a0a0a"/>
+<text x="60" y="130" font-size="64" fill="#f4f1ee" font-weight="600">BLOOD PROC</text>
+<rect x="60" y="160" width="250" height="5" fill="#ff4258"/>
+<text x="60" y="205" font-size="20" fill="#c9c3bc">Keeps services running, runs jobs, holds their logs.</text>
+<rect x="60" y="238" width="12" height="12" fill="#4a4440"/>
+<text x="86" y="250" font-size="16" fill="#f4f1ee">website</text>
+<text x="230" y="250" font-size="16" fill="#c9c3bc">running</text>
+<rect x="60" y="270" width="12" height="12" fill="#4a4440"/>
+<text x="86" y="282" font-size="16" fill="#f4f1ee">sensors</text>
+<text x="230" y="282" font-size="16" fill="#c9c3bc">running</text>
+<rect x="60" y="302" width="12" height="12" fill="#ff4258"/>
+<text x="86" y="314" font-size="16" fill="#f4f1ee">watering</text>
+<text x="230" y="314" font-size="16" fill="#c9c3bc">starting</text>
+<rect x="60" y="334" width="12" height="12" fill="#4a4440"/>
+<text x="86" y="346" font-size="16" fill="#f4f1ee">backup</text>
+<text x="230" y="346" font-size="16" fill="#c9c3bc">waits until 03:00</text>
+<polyline points="520,300 600,300 615,260 635,350 655,300 900,300" fill="none" stroke="#ff4258" stroke-width="3"/>
+</svg>

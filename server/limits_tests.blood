@@ -1,0 +1,19 @@
+namespace proc.jobs
+
+test "2,000 unfinished jobs are the limit, and 2,000 are kept" {
+    provide { std.sys.Host, sql.sqlite.Memory } {
+        open_tables()?
+        for i in 0..2000 { let _ = add_job(JobRow { action: "a", phase: if i % 2 == 0 { "pending" } else { "running" }, created_at: 1 })? }
+        assert (try check_headroom(1)) is .Err(e) && e.text.starts_with("unfinished job limit reached: 2000 jobs")
+        for i in 0..5 { let _ = add_job(JobRow { action: "b", phase: "succeeded", created_at: 1, finished_at: 10 + i.to_i64() })? }
+        provide { Places.At("target/test_limits", "target/test_limits", "", "", "local", []) } { cap_jobs()? }
+        // Only what ended may go, also when that is not enough.
+        assert count_wanted(Wanted { phase: .Some(.Succeeded) })? == 0 && count_wanted(Wanted { phase: .Some(.Pending) })? == 1000
+        let _ = sql"UPDATE jobs SET phase = 'failed', finished_at = id WHERE id <= 1500".exec()?
+        check_headroom(1)?
+        for i in 0..3 { let _ = add_job(JobRow { action: "c", phase: "failed", service_id: .Some("web"), action_id: .Some("c"), is_process: true, created_at: 1, finished_at: 1 })? }
+        provide { Places.At("target/test_limits", "target/test_limits", "", "", "local", []) } { cap_jobs()? }
+        // The newest of each process stays, whatever its age: it says how often it was tried.
+        assert count_wanted(Wanted { archived: .All })? == 2000 && count_wanted(Wanted { service: .Some("web") })? == 1
+    }
+}

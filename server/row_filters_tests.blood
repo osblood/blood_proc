@@ -1,0 +1,14 @@
+namespace proc.jobs
+
+priv fn is_text(t: str) -> Option<rpcbin.TextFilter> { .Some(rpcbin.TextFilter { op: .Eq, value: .Some(.One { text: t.clone() }) }) }
+
+test "a filter keeps only what fits all of it" {
+    let plain = Schedule { job: spec_of("{}"), policy: SchedulePolicy {} }
+    let s = Schedule { name: "a", enabled: true, tags: ["x", "y"], ..plain }
+    assert schedule_fits(ScheduleFindParams {}, s) && schedule_fits(ScheduleFindParams { name: is_text("a"), tags: is_text("y") }, s)
+    assert !schedule_fits(ScheduleFindParams { name: is_text("b") }, s) && !schedule_fits(ScheduleFindParams { name: is_text("a"), tags: is_text("z") }, s)
+    assert !schedule_fits(ScheduleFindParams { enabled: .Some(rpcbin.FlagFilter { op: .Eq, value: .Some(false) }) }, s)
+    let j = job_shown(JobRow { id: 7, action: "j", phase: "running" }, spec_of("{}"), 1)
+    let nine = rpcbin.NumFilter { op: .Lte, value: .Some(9.0), lo: .None, hi: .None }
+    assert job_fits(JobFindParams { run_count: .Some(nine.clone()) }, j) && !job_fits(JobFindParams { exit_code: .Some(nine) }, j) && !job_fits(JobFindParams { service_sid: is_text("s") }, j)
+}

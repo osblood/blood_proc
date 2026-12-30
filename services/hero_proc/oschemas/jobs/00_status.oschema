@@ -1,0 +1,4 @@
+# hero_proc.jobs — shared Status enum (services, jobs, runs, schedules)
+
+# blocked=resource conflict; inactive=def-only/idle; unsupervised=service-only external socket up
+Status = "pending" | "waiting_deps" | "blocked" | "starting" | "running" | "retrying" | "stopping" | "succeeded" | "failed" | "cancelled" | "inactive" | "unsupervised"

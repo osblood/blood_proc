@@ -1,0 +1,23 @@
+O:
+format      = "hero.service/1"
+name        = "hero_proc"
+title       = "Hero Proc"
+line        = "Keep services running, run jobs, and hold their logs"
+description = "Process supervisor: services, jobs and runs executed locally, over SSH or on other nodes via hero_router; logs, scheduling, SSH keys."
+status      = "ok"
+tags        = ["core"]
+
+[[programs]]
+name = "hero_proc"
+kind = "daemon"
+dir  = "crates/hero_proc_server"
+line = "HeroProc process supervisor daemon (--server) and CLI/TUI."
+
+[[uis]]
+name  = "ui"
+kind  = "dioxus"
+dir   = "crates/hero_proc_ui"
+title = "Hero Proc"
+
+[run]
+args = ["--server"]

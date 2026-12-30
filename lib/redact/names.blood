@@ -1,0 +1,44 @@
+/// Which names are those of a secret.
+namespace redact
+
+priv const SECRET_WORDS: Vec<str> = ["token", "secret", "password", "passwd", "pass", "apikey", "accesskey", "privatekey", "secretkey", "auth", "authorization", "credential", "credentials", "dsn", "session", "cookie", "cookies", "signature", "sig"]
+priv const SECRET_ENDS: Vec<str> = ["token", "secret", "password", "passwd", "apikey"]
+/// What such a word last in a name makes of it: `TOKEN_FILE` is a path.
+priv const NOT_SECRET_LAST: Vec<str> = ["file", "path", "dir", "name", "id", "url", "count", "type", "length"]
+priv const KINDS_OF_KEY: Vec<str> = ["api", "private", "secret", "access"]
+
+priv fn is_upper(b: u8) -> bool { b >= 'A' && b <= 'Z' }
+priv fn is_lower(b: u8) -> bool { b >= 'a' && b <= 'z' }
+priv fn is_digit(b: u8) -> bool { b >= '0' && b <= '9' }
+priv fn is_letter_or_digit(b: u8) -> bool { is_upper(b) || is_lower(b) || is_digit(b) }
+
+/// The words in a name: `myApi_key` has `my`, `api` and `key`.
+priv fn words_in(name: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let b = std.bytes.of_str(name)
+    let from: u64 = 0
+    let i: u64 = 0
+    while i <= b.len() {
+        let ends = i == b.len() || b[i] == '_' || b[i] == '-' || b[i] == '.'
+        let turns = !ends && i > from && is_upper(b[i]) && (is_lower(b[i - 1]) || is_digit(b[i - 1]))
+        if (ends || turns) && i > from { out.push(std.text.lower(name[from..i])) }
+        if ends { from = i + 1 } else if turns { from = i }
+        i += 1
+    }
+    out
+}
+
+priv fn are_secret(words: Vec<str>) -> bool {
+    if words.is_empty() { return false }
+    let n = words.len()
+    if n > 1 && NOT_SECRET_LAST.contains(words[n - 1]) { return false }
+    for i in 0..n {
+        let w = words[i].clone()
+        if SECRET_WORDS.contains(w) || (w == "pwd" && n > 1) { return true }
+        for e in SECRET_ENDS { if w.ends_with(e) { return true } }
+        if w == "key" && i > 0 && KINDS_OF_KEY.contains(words[i - 1]) { return true }
+    }
+    false
+}
+
+pub fn is_secret_name(name: str) -> bool { are_secret(words_in(name)) }

@@ -1,0 +1,151 @@
+/// How a service is: from the rows of its jobs, from what we saw of its health, and from its sockets.
+namespace proc.jobs
+
+/// A socket that takes no connection in this time does not answer.
+priv const CONNECT_MS: i64 = 250
+/// What a service gets on top of its own time to become ready.
+priv const READY_MARGIN_MS: i64 = 15000
+
+/// The generation that is newest: 0 when it never ran.
+pub fn generation_of(name: str) -> i64 needs { sql.Db } fails { rpcbin.Fault } {
+    let n = sql"SELECT generation FROM jobs WHERE service_id = $name AND generation IS NOT NULL ORDER BY id DESC LIMIT 1".scalar_opt<i64>() catch { e => fail store.broken(e) }
+    n ?? 0
+}
+
+pub fn jobs_of_generation(name: str, generation: i64) -> Vec<JobRow> needs { sql.Db } fails { rpcbin.Fault } {
+    let columns = sql.unsafe_raw(JOB_COLUMNS)
+    sql"SELECT $columns FROM jobs WHERE service_id = $name AND generation = $generation ORDER BY id".query_as<JobRow>() catch { e => fail store.broken(e) }
+}
+
+/// The jobs of its last start.
+pub fn current_jobs(name: str) -> Vec<JobRow> needs { sql.Db } fails { rpcbin.Fault } {
+    let g = generation_of(name)?
+    if g == 0 { [] } else { jobs_of_generation(name, g)? }
+}
+
+/// All jobs of it that are not over, also of an earlier start.
+pub fn open_jobs(name: str) -> Vec<JobRow> needs { sql.Db } fails { rpcbin.Fault } {
+    let columns = sql.unsafe_raw(JOB_COLUMNS)
+    sql"SELECT $columns FROM jobs WHERE service_id = $name AND archived = 0 AND phase NOT IN ('succeeded', 'failed', 'cancelled') ORDER BY id".query_as<JobRow>() catch { e => fail store.broken(e) }
+}
+
+pub fn archive_ended(name: str) needs { sql.Db } fails { rpcbin.Fault } {
+    let _ = sql"UPDATE jobs SET archived = 1 WHERE service_id = $name AND archived = 0 AND phase IN ('succeeded', 'failed', 'cancelled')".exec() catch { e => fail store.broken(e) }
+}
+
+pub fn is_active(j: JobRow) -> bool { j.phase == "running" || j.phase == "retrying" }
+
+/// Its process is there, by its number and by when it began.
+pub fn runs(j: JobRow) -> bool needs { std.sys.Fs } {
+    if j.phase != "running" { return false }
+    let .Some(pid) = j.pid else { return true }
+    process.is_live(pid.to_i32(), if j.pid_start is .Some(t) { .Some(t.to_u64()) } else { .None })
+}
+
+pub struct Summary { pub active: Vec<JobRow>, pub up: bool, pub state: Status, pub restarts: u32, pub code: i32, pub error: str }
+
+/// `up` is given from outside: whether one of the active jobs has a process.
+pub fn summary_of(jobs: Vec<JobRow>, up: bool) -> Summary {
+    let active: Vec<JobRow> = []
+    let ended: Option<JobRow> = .None
+    let last: Option<JobRow> = .None
+    let waits = false
+    let restarts: i64 = 0
+    for j in jobs {
+        if is_active(j) { active.push(j.clone()) }
+        if j.attempt > 1 { restarts += j.attempt - 1 }
+        // Of a service the end of a process counts before that of a one-shot job.
+        if j.finished_at > 0 && (if last is .Some(l) { if l.is_process == j.is_process { j.finished_at >= l.finished_at } else { j.is_process } } else { true }) { last = .Some(j.clone()) }
+        if is_final(status_of(j.phase)) { if (if ended is .Some(e) { j.finished_at >= e.finished_at } else { true }) { ended = .Some(j.clone()) } } else { waits = true }
+    }
+    let was = if ended is .Some(e) { status_of(e.phase) } else { Status.Inactive }
+    let state = if up { Status.Running } else if !active.is_empty() { Status.Retrying } else if was == Status.Succeeded || was == Status.Failed { was } else if waits { Status.Starting } else { Status.Inactive }
+    let (code, error) = if last is .Some(l) { (l.exit_code.to_i32(), l.error.clone()) } else { (0i32, "") }
+    Summary { active, up, state, restarts: restarts.to_u32(), code, error }
+}
+
+pub fn summary(name: str) -> Summary needs { sql.Db, std.sys.Fs } fails { rpcbin.Fault } {
+    let jobs = current_jobs(name)?
+    summary_of(jobs, !(for j in jobs { if runs(j) { break false } } else { true }))
+}
+
+/// Which processes are tried again now.
+priv fn retry_note(s: Summary) -> str {
+    let parts: Vec<str> = []
+    for j in s.active { if j.phase == "retrying" { parts.push("${j.action} (attempt ${j.attempt}${if j.exit_code != 0 { ", last exit ${j.exit_code}" } else { "" }})") } }
+    if parts.is_empty() { return "" }
+    parts.sort()
+    "restarting after a failed run: ${std.text.join(parts, ", ")} — the process is not up right now"
+}
+
+pub fn is_there(path: str) -> bool needs { std.sys.Fs } { std.sys.Fs.exists(path) catch { _ => false } }
+
+/// Whether somebody takes a connection there, within a short time.
+pub fn accepts(path: str) -> bool needs { std.sys.Fs, std.sys.Net, std.tasks.Tasks } {
+    is_there(path) && (with_timeout(std.time.millis(CONNECT_MS)) { answers(path) } catch { std.tasks.Timeout { .. } => false })
+}
+
+/// The state as a caller sees it.
+pub struct Reported { pub state: Status, pub error: str, pub refused: Option<str> = .None }
+
+/// `all` are all services: two can declare the same socket.
+pub fn reported(s: Service, sum: Summary, all: Vec<Service>) -> Reported needs { sql.Db, Healths, Places, std.sys.Fs, std.sys.Net, std.tasks.Tasks } fails { rpcbin.Fault } {
+    let h = Healths.of(s.name)
+    if !sum.active.is_empty() { return if h.sick != "" { Reported { state: .Failed, error: h.sick.clone() } } else { Reported { state: sum.state, error: retry_note(sum) } } }
+    if sum.state == Status.Failed || sum.state == Status.Inactive {
+        if served_elsewhere(s, sum, all)? is .Some(r) { return r.clone() }
+    }
+    let error = sum.error.clone()
+    if sum.state == Status.Failed && s.critical { error = if error == "" { "critical service failed" } else { "critical service failed: $error" } }
+    if error == "" && h.refused is .Some(why) { error = "not started: $why" }
+    Reported { state: sum.state, error, refused: h.refused.clone() }
+}
+
+/// We do not run it, and yet somebody answers on its socket: another service of ours, or a process that is not ours.
+priv fn served_elsewhere(s: Service, sum: Summary, all: Vec<Service>) -> Option<Reported> needs { sql.Db, Places, std.sys.Fs, std.sys.Net, std.tasks.Tasks } fails { rpcbin.Fault } {
+    let path = ""
+    for declared in s.sockets { let p = socket_path(s.name, declared); if accepts(p) { path = p; break } }
+    if path == "" { return .None }
+    let twins: Vec<str> = []
+    for o in all { if o.name != s.name { for d in o.sockets { if socket_path(o.name, d) == path { twins.push(o.name.clone()); break } } } }
+    for t in twins { if summary(t)?.up { return .Some(Reported { state: .Inactive, error: "duplicate of $t: $path is served by $t, which this supervisor runs and which declares the same socket" }) } }
+    let note = "$path is being served by a process this supervisor does not own"
+    if !twins.is_empty() { note = "$note; ${std.text.join(twins, ", ")} declare${if twins.len() == 1 { "s" } else { "" }} the same socket and describe the same process" }
+    .Some(Reported { state: .Unsupervised, error: if sum.error == "" { note } else { "${sum.error}; $note" } })
+}
+
+/// Its process runs, and it is not sick.
+pub fn is_up(name: str, sum: Summary) -> bool needs { Healths } { sum.up && Healths.of(name).sick == "" }
+
+/// When the oldest of its processes began: of those that run, or else of those that are tried again.
+pub fn began_at(jobs: Vec<JobRow>) -> Option<i64> {
+    let running: Option<i64> = .None
+    let active: Option<i64> = .None
+    for j in jobs {
+        if j.started_at == 0 || !is_active(j) { continue }
+        active = .Some(std.num.min(active ?? j.started_at, j.started_at))
+        if j.phase == "running" { running = .Some(std.num.min(running ?? j.started_at, j.started_at)) }
+    }
+    if running is .Some(_) { running } else { active }
+}
+
+/// Whether others that need it can start. It looks at the sockets itself, so nobody waits for the next round.
+pub fn is_ready(s: Service) -> bool needs { sql.Db, Healths, Places, std.sys.Fs, std.sys.Net, std.sys.Clock, std.tasks.Tasks } fails { rpcbin.Fault } {
+    let .Some(since) = began_at(current_jobs(s.name)?) else { return false }
+    let ran: Option<i64> = .Some(std.num.max(now_ms() - since, 0))
+    let h = Healths.of(s.name)
+    h.enter(since)
+    if h.readiness(s, ran) is .Ready { return true }
+    let look = Look { since, ready_file: s.require_ready && is_there(socket_path(s.name, ".ready")), sockets_ok: !s.sockets.is_empty() && all_accept(s, s.sockets) }
+    h.prove(look)
+    if !(h.readiness(s, ran) is .Ready) { return false }
+    Healths.proved(s.name, look)
+    true
+}
+
+pub fn all_accept(s: Service, sockets: Vec<str>) -> bool needs { Places, std.sys.Fs, std.sys.Net, std.tasks.Tasks } {
+    for d in sockets { if !accepts(socket_path(s.name, d)) { return false } }
+    true
+}
+
+pub fn ready_time(s: Service) -> i64 { (if s.probes.is_empty() { START_PERIOD_MS } else { s.probes[0].start_period_ms ?? START_PERIOD_MS }).to_i64() + READY_MARGIN_MS }

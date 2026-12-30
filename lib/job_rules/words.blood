@@ -1,0 +1,68 @@
+/// The program and its arguments.
+namespace job_rules
+
+priv fn is_space(c: u32) -> bool { c == 32 || (c >= 9 && c <= 13) || c == 0x85 || c == 0xa0 }
+
+/// As `exec` splits: spaces part words, quotes group, a backslash takes the next one as it is, and nothing is expanded.
+pub fn split_words(line: str) -> Vec<str> {
+    let words: Vec<str> = []
+    let word = ""
+    let inside = false
+    let quote: u32 = 0
+    let at: u64 = 0
+    while at < line.len() {
+        let end = at + 1
+        while end < line.len() && !line.is_char_boundary(end) { end += 1 }
+        let one = line[at..end].clone()
+        let c: u32 = if end == at + 1 { line.byte(at).to_u32() } else { 0x10_0000 }
+        at = end
+        if quote != 0 && c == quote { quote = 0; continue }
+        if c == 92 && quote != 39 {
+            inside = true
+            if at < line.len() {
+                end = at + 1
+                while end < line.len() && !line.is_char_boundary(end) { end += 1 }
+                word.push(line[at..end])
+                at = end
+            }
+            continue
+        }
+        if quote != 0 { word.push(one); continue }
+        if c == 39 || c == 34 { quote = c; inside = true; continue }
+        if is_space(c) {
+            if inside { words.push(word.clone()); word = ""; inside = false }
+            continue
+        }
+        word.push(one)
+        inside = true
+    }
+    if inside { words.push(word.clone()) }
+    words
+}
+
+/// A script that says `bash` and begins with `#!` of Python or Nushell is run by those.
+pub fn interpreter_of(named: str, script: str) -> str {
+    if named != "bash" || !script.starts_with("#!") { return named.clone() }
+    let first = std.text.split(script, "\n")[0].clone()
+    if first.contains("python") { return "python3" }
+    if first.contains("bun") || first.contains("node") { return named.clone() }
+    if first.contains("nushell") || first.contains("/nu") || first.ends_with(" nu") { return "nushell" }
+    named.clone()
+}
+
+pub struct Words { pub program: str, pub args: Vec<str> }
+
+/// For all but `ai`, which needs to know where `herox` is.
+pub fn words_of(named: str, script: str) -> Words {
+    let by = interpreter_of(named, script)
+    if by == "exec" {
+        let all = split_words(script)
+        if all.is_empty() { return Words { program: script.clone(), args: [] } }
+        return Words { program: all[0].clone(), args: all.slice(1, all.len()) }
+    }
+    let program = match by { "sh" => "/bin/sh", "python3" => "/usr/bin/python3", "bun" => "bun", "node" => "node", "nushell" => "nu", _ => "/bin/bash" }
+    Words { program, args: ["-c", script.clone()] }
+}
+
+/// As one word for a shell.
+pub fn quoted(word: str) -> str { "'${word.replace("'", "'\\''")}'" }

@@ -1,0 +1,69 @@
+namespace proc.cli
+
+priv const NOW: i64 = 1000000000
+priv fn trouble_of(r: Result<i64, Trouble>) -> bool { r is .Err(_) }
+
+test "times as a person writes them" {
+    assert since("2h", NOW)? == NOW - 7200
+    assert since("1735689600", NOW)? == 1735689600
+    assert since("2025-01-01", NOW)? == 1735689600
+    assert since("2025-01-01 00:01", NOW)? == 1735689660
+    assert since("2025-01-01T00:01:05", NOW)? == 1735689665
+    assert since("2025-01-01T01:00:00+01:00", NOW)? == 1735689600
+    assert at_time("+30m", NOW)? == NOW + 1800
+    assert at_time("2025-01-01 00:01", NOW)? == 1735689660
+    assert at_time("2025-01-01T00:00:00Z", NOW)? == 1735689600
+    for x in ["", "x", "10y", "2025-13-01", "2025-01-01 25:00"] { assert trouble_of(try since(x, NOW)) }
+    // An age would be a moment that is past.
+    for x in ["", "2h", "+", "+2", "+x"] { assert trouble_of(try at_time(x, NOW)) }
+    assert time_text(1735689665) == "2025-01-01 00:01:05"
+}
+
+priv fn text_of<T>(r: Result<T, Trouble>) -> str { match r { .Ok(_) => "", .Err(Trouble { text }) => text.clone() } }
+
+test "a host as it is typed" {
+    let h = host_of(" me@box ")?
+    assert h.user == Option.Some("me") && h.host == "box"
+    assert host_of("[::1]")?.host == "::1"
+    assert host_of("fe80::1%eth0")?.host == "fe80::1%eth0"
+    assert text_of(try host_of("box:22")).contains("--port")
+    assert text_of(try host_of("@box")).contains("empty user")
+    assert text_of(try host_of("a@b@c")).contains("more than one '@'")
+    assert text_of(try host_of("a b")).contains("no spaces")
+    assert text_of(try host_of("a/b")).contains("not a host")
+}
+
+test "a copy has one side here and one far away" {
+    let c = copying("a.txt", "me@box:/tmp/a:b")?
+    assert c.upload && c.far.host == "box" && c.far.path == "/tmp/a:b" && c.far.user == Option.Some("me")
+    let c = copying("[::1]:x", "./y:z")?
+    assert !c.upload && c.far.host == "::1" && c.here == "./y:z"
+    assert text_of(try copying("a", "b")).contains("neither")
+    assert text_of(try copying("a:b", "c:d")).contains("both")
+    assert text_of(try copying("me@box", "b")).contains("missing ':path'")
+    assert copying("dir/a:b", "h:")?.here == "dir/a:b"
+}
+
+test "a path that does not hang on where we are" {
+    assert whole_path("a/../b", "/home/me") == "/home/me/b"
+    assert whole_path("..", "/home/me") == "/home/"
+    assert whole_path("x/", "/") == "/x/"
+    assert whole_path("/a/./b", "/z") == "/a/b"
+    assert whole_path("", "/z") == "/z"
+}
+
+test "forwards" {
+    let f = forward_of("8080:db:5432")?
+    assert f.bind_host is .None && f.bind_port == 8080 && f.dest_host == "db" && f.dest_port == 5432
+    assert forward_of("*:1:h:2")?.bind_host == Option.Some("0.0.0.0")
+    assert forward_of("[::1]:1:[::2]:2")?.dest_host == "::2"
+    assert text_of(try forward_of("1:2")).contains("expected [bind_host:]")
+    assert text_of(try forward_of("0:h:2")).contains("bind_port '0'")
+    assert text_of(try forward_of("1::2")).contains("empty dest_host")
+}
+
+test "a table is as wide as what a person sees" {
+    assert pad("—", 3) == "—  "
+    assert cells([("a", 3), ("b", 1)]) == "a   b"
+    assert bytes_text(0) == "—" && bytes_text(1536) == "1.5K" && bytes_text(67108864) == "64.0M"
+}

@@ -1,0 +1,16 @@
+namespace proc.terminal
+
+test "names of sessions" {
+    check_new_name("dev/web.1/log-x")?
+    for bad in ["", "/a", "a//b", "a/", "a/../b", "a b", "jobs", "jobs/x", "1/2/3/4/5/6/7/8/9"] { assert (try check_new_name(bad)) is .Err(_) }
+    assert is_under("a/b", "a") && is_under("a", "a") && !is_under("ab", "a")
+    assert parent_of("a/b/c") == "a/b" && leaf_of("a/b/c") == "c" && parent_of("a") == "" && leaf_of("a") == "a"
+    assert free_name(["a", "a-2"], "a", "-", 2) == "a-3" && free_name([], "a-copy", "", 1) == "a-copy" && free_name(["a-copy"], "a-copy", "", 1) == "a-copy2"
+}
+
+test "the deployments of lab" {
+    let l = listed("core  2 services\n  - hero_proc\n  - hero_router\nlab x\n  - hero_code\n")
+    assert l.len() == 2 && l[0].name == "core" && l[0].services == ["hero_proc", "hero_router"] && l[1].name == "lab"
+    let v = LabView { deployments: l, places: [Place { name: "hero_router", repo: "lhumina_code/hero_router", category: "core" }], warning: "" }
+    assert owner_of("hero_router_web", v) == "hero_router" && owner_of("other_server", v) == "other" && owner_of("hero_routerx", v) == "hero_routerx"
+}

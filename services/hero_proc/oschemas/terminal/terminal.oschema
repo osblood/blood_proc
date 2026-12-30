@@ -1,0 +1,238 @@
+# hero_proc.terminal — DEPRECATED named PTY shells (use tty jobs)
+# Paths <=8 segs [A-Za-z0-9_.-]; jobs/<sid> reserved for tty jobs.
+
+# lifecycle of a named terminal session
+TerminalState = "starting" | "running" | "exited"
+
+# one named PTY shell session (deprecated domain; prefer tty jobs and pty_*)
+TerminalSession = {
+  name:           str           # path e.g. "work/api/logs"
+  leaf:           str
+  parent:         str           # ""=top level
+  depth:          u32           # 1-based segment count
+  kind:           str           # "session" | "job" (jobs/<sid>)
+  state:          TerminalState
+  job_sid:        str
+  pid:            u32           # 0=not started
+  shell:          str
+  command:        str           # ""=plain shell
+  cwd:            str           # ""=default
+  cwd_now:        str           # ""=unknown
+  foreground:     str           # ""=unknown
+  title:          str           # OSC 0/2; ""=none
+  cols:           u16
+  rows:           u16
+  clients:        u32           # WS + SSE viewers
+  created_at:     str           # RFC-3339
+  last_output_at: str           # RFC-3339; ""=never
+  last_input_at:  str           # RFC-3339; ""=never
+  split_of:       str           # ""=not split
+  split_dir:      str           # "right" | "down" | ""
+  cpu_percent:    f32
+  memory_bytes:   u64           # RSS bytes (shell+descendants)
+  process_count:  u32
+}
+
+# depth-first flat tree
+TerminalNode = {
+  path:         str
+  leaf:         str
+  parent:       str              # ""=top level
+  depth:        u32              # 1-based
+  is_session:   bool
+  sessions:     u32              # count at/under path
+  cpu_percent:  f32
+  memory_bytes: u64              # bytes
+  session?:     TerminalSession  # present when is_session
+}
+
+# one process in a terminal's process tree
+TerminalProcess = {
+  pid:          u32
+  ppid:         u32
+  depth:        u32  # 0=shell
+  name:         str
+  cmd:          str
+  cpu_percent:  f32
+  memory_bytes: u64  # bytes
+  foreground:   bool # in PTY foreground pgrp
+}
+
+# resource usage of a terminal and its process tree
+TerminalStats = {
+  name:          str
+  pid:           u32
+  cpu_percent:   f32
+  memory_bytes:  u64               # bytes
+  process_count: u32
+  uptime_secs:   u64               # s
+  cwd_now:       str
+  foreground:    str
+  processes:     [TerminalProcess] # depth-first
+}
+
+# the visible screen of a terminal
+TerminalScreen = {
+  name:       str
+  cols:       u16
+  rows:       u16
+  cursor_row: u16  # 0-based
+  cursor_col: u16  # 0-based
+  alternate:  bool # full-screen app owns alternate buffer
+  title:      str
+  ansi:       bool # text includes ANSI escapes
+  text:       str
+}
+
+# scrollback text of a terminal
+TerminalLog = {
+  name:        str
+  ansi:        bool
+  total_bytes: u64  # bytes since start
+  truncated:   bool
+  text:        str
+}
+
+# outcome of terminal_wait
+TerminalWaitResult = {
+  matched:    bool
+  elapsed_ms: u64  # ms
+  text:       str
+}
+
+# a service installed on this box, as listed for the dev catalog
+TerminalDevService = {
+  name:        str
+  category:    str   # "other" if undeclared
+  repo:        str   # "owner/repo"; ""=unknown
+  cwd:         str   # $PATH_CODE/<repo>; ""=none
+  deployments: [str]
+}
+
+# a named set of services
+TerminalDevDeployment = {
+  name:     str
+  services: [str]
+}
+
+# installed services, deployments and categories for dev terminals
+TerminalDevCatalog = {
+  services:    [TerminalDevService]    # installed only, sorted
+  deployments: [TerminalDevDeployment]
+  categories:  [str]
+  warning:     str                     # ""=complete
+}
+
+# input of terminal_create
+TerminalCreateArgs = {
+  name:     str
+  command?: str # shell stays open after exit
+  cwd?:     str # must exist
+  shell?:   str # ?=/bin/zsh (mac) | /bin/bash
+  cols?:    u16 # ?=120
+  rows?:    u16 # ?=32
+  run?:     str # attach job to run name; ?=standalone
+}
+
+# input of terminal_split
+TerminalSplitArgs = {
+  name:      str
+  dir?:      str # "right" (default) | "down"
+  new_name?: str # ?="<name>-<n>"
+  command?:  str
+  cwd?:      str # ?=live cwd of split session
+}
+
+# input of terminal_duplicate
+TerminalDuplicateArgs = {
+  name:      str
+  new_name?: str # ?="<name>-copy[n]"
+}
+
+# input of terminal_rename
+TerminalRenameArgs = {
+  from: str # session or group path
+  to:   str
+}
+
+# input of terminal_kill
+TerminalKillArgs = {
+  name:       str
+  recursive?: bool # required for group
+}
+
+# input of terminal_signal
+TerminalSignalArgs = {
+  name:        str
+  signal:      str  # INT | TERM | KILL | HUP | QUIT | TSTP | CONT | WINCH | USR1 | USR2
+  foreground?: bool # ?=true (foreground pgrp); false=shell
+}
+
+# set text or data_b64
+TerminalWriteArgs = {
+  name:      str
+  text?:     str
+  data_b64?: str  # raw bytes base64
+  enter?:    bool
+}
+
+# input of terminal_send_keys
+TerminalKeysArgs = {
+  name: str
+  keys: [str] # Enter, Tab, Escape, BSpace, Space, Up/Down/Left/Right, Home/End, PageUp/PageDown, Delete, Insert, F1..F12, C-<k>, M-<k>, or literal
+}
+
+# input of terminal_resize
+TerminalResizeArgs = {
+  name: str
+  cols: u16
+  rows: u16
+}
+
+# input of terminal_screen
+TerminalScreenArgs = {
+  name:  str
+  ansi?: bool # ?=false
+}
+
+# input of terminal_scrollback
+TerminalScrollbackArgs = {
+  name:       str
+  ansi?:      bool # ?=false
+  max_bytes?: u64  # newest raw bytes
+  lines?:     u32  # last N cleaned lines
+}
+
+# input of terminal_wait
+TerminalWaitArgs = {
+  name:        str
+  pattern:     str  # plain substring
+  timeout_ms?: u32  # ms; ?=10000, max 300000
+  scrollback?: bool # match history vs visible screen
+}
+
+service TerminalService {
+  version:     "0.1.0"
+  description: "Named PTY shell sessions in a tree (DEPRECATED)."
+
+  terminal_list(prefix?: str)                      -> [TerminalSession]  # named terminal sessions, optionally under a path prefix (DEPRECATED domain)
+  terminal_tree(prefix?: str)                      -> [TerminalNode]     # sessions and groups as a depth-first flat tree with CPU and memory per node
+  terminal_get(name: str)                          -> TerminalSession    # one session by its path name
+  terminal_create(req: TerminalCreateArgs)         -> TerminalSession    # open a new named PTY shell session, optionally running a command
+  terminal_split(req: TerminalSplitArgs)           -> TerminalSession    # clone a session into a sibling beside it (right or down), same cwd by default
+  terminal_duplicate(req: TerminalDuplicateArgs)   -> TerminalSession    # clone a session under a new name
+  terminal_rename(req: TerminalRenameArgs)         -> [str]              # new names
+  terminal_kill(req: TerminalKillArgs)             -> [str]              # killed names
+  terminal_signal(req: TerminalSignalArgs)         -> bool               # send a signal to the session's foreground process group (or the shell)
+  terminal_write(req: TerminalWriteArgs)           -> u32                # bytes written
+  terminal_send_keys(req: TerminalKeysArgs)        -> u32                # bytes written
+  terminal_resize(req: TerminalResizeArgs)         -> bool               # change columns and rows of the session
+  terminal_screen(req: TerminalScreenArgs)         -> TerminalScreen     # read the currently visible screen as text
+  terminal_scrollback(req: TerminalScrollbackArgs) -> TerminalLog        # read history text (bounded by max_bytes or lines)
+  terminal_wait(req: TerminalWaitArgs)             -> TerminalWaitResult # block until pattern appears on screen or in scrollback, or timeout; matched=false on timeout
+  terminal_stats(name: str)                        -> TerminalStats      # CPU, memory, uptime and process tree of one session
+  terminal_dev_catalog()                           -> TerminalDevCatalog # installed services and deployments, for choosing what to open a dev terminal on
+
+  # SSE GET /api/terminal/events?name=<name>[&ansi=0|1][&replay=0|1]; events: term.output, term.lagged, term.exit
+  terminal_tail(name: str) @sse(emits = ["term.output", "term.lagged", "term.exit"], filter = "name", endpoint = "/api/terminal/events", done = "term.exit")
+}

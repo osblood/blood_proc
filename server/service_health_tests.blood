@@ -1,0 +1,42 @@
+namespace proc.jobs
+
+priv fn a_service() -> Service { Service { name: "test_a", status: .Start, restart: .OnFailure, class: .User } }
+priv fn a_probe() -> ServiceProbe { ServiceProbe { kind: .Tcp, endpoint: "127.0.0.1:1", consecutive_failures_to_red: 2 } }
+
+test "what makes a service ready" {
+    let bare = a_service()
+    let h = Health {}
+    assert h.readiness(bare, .None) is .Down && h.readiness(bare, .Some(10)) is .Starting && h.readiness(bare, .Some(SETTLE_MS)) is .Ready
+    assert h.readiness(Service { status: .Stop, ..bare.clone() }, .Some(5000)) is .Down
+    let probed = Service { probes: [a_probe()], sockets: ["rpc.sock"], ..bare.clone() }
+    h.take(probed, Look { since: 5, sockets_ok: true })
+    assert h.readiness(probed, .Some(9000)) is .Starting
+    h.take(probed, Look { since: 5, probe: .Some("") })
+    assert h.readiness(probed, .Some(9000)) is .Ready
+    // Other processes have to prove it again.
+    h.take(probed, Look { since: 6 })
+    assert h.readiness(probed, .Some(9000)) is .Starting && h.generation == 2
+}
+
+test "a probe that fails makes sick, but not while it starts" {
+    let s = Service { probes: [a_probe()], ..a_service() }
+    let h = Health {}
+    for _ in 0..3 { h.take(s, Look { since: 5, probe: .Some("timeout") }) }
+    assert h.sick == ""
+    h.take(s, Look { since: 5, counts: true, probe: .Some("timeout") })
+    assert h.sick == ""
+    h.take(s, Look { since: 5, counts: true, probe: .Some("timeout") })
+    assert h.sick == "health probe failed 2x in a row (process is running but not answering): timeout"
+    h.take(s, Look { since: 5, counts: true, probe: .Some("") })
+    assert h.sick == "" && h.probe_ok
+}
+
+test "a socket that is gone three looks" {
+    let s = Service { sockets: ["rpc.sock"], ..a_service() }
+    let h = Health {}
+    h.take(s, Look { since: 5, counts: true, sockets_ok: true, present: ["rpc.sock"] })
+    for _ in 0..2 { h.take(s, Look { since: 5, counts: true, gone: .Some(("rpc.sock", "/x/rpc.sock")) }) }
+    assert h.sick == "" && h.sockets_ok
+    h.take(s, Look { since: 5, counts: true, gone: .Some(("rpc.sock", "/x/rpc.sock")) })
+    assert h.sick.starts_with("declared socket 'rpc.sock' is missing") && !h.sockets_ok
+}

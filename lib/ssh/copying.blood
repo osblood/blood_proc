@@ -1,0 +1,30 @@
+/// Files over `sftp`: the lines that we give it, and how it tells where it is.
+namespace ssh
+
+/// One word for `sftp`, which would take `*` and others for a pattern.
+fn escaped(path: str) -> str {
+    let out: Vec<u8> = []
+    for i in 0..path.len() {
+        let c = path.byte(i)
+        let plain = c >= 128 || (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '/' || c == '.' || c == '-' || c == '_'
+        if !plain { out.push('\\') }
+        out.push(c)
+    }
+    std.text.from_utf8_lossy(out)
+}
+
+/// Never a word that `sftp` takes for an option.
+fn no_option(path: str) -> str { if path.starts_with("-") { "./$path" } else { path.clone() } }
+
+/// One line for `sftp -b -`: `words` are its own, `paths` come from people.
+pub fn copy_line(words: str, paths: Vec<str>) -> str fails { Error } {
+    let out = words.clone()
+    for p in paths {
+        if p.contains("\n") { fail no("a path with a line end cannot be copied") }
+        out.push(" ${escaped(no_option(p))}")
+    }
+    "$out\n"
+}
+
+/// It says each line again when it begins with it. So it is done with the one before.
+pub fn begins(line: str) -> bool { line.starts_with("sftp> ") }

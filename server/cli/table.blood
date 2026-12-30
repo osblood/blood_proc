@@ -1,0 +1,249 @@
+/// Every command with its words and options. The help, the completion and what is refused all come from here.
+namespace proc.cli
+
+priv const INTERPRETERS: Vec<str> = ["bash", "sh", "python3", "bun", "node", "nushell", "exec", "ai"]
+priv const HOST: str = "`[user@]host`: a name, an IPv4 address, an IPv6 address bare or as `[addr]`; the port goes in --port"
+priv const LAUNCH_ENV: str = "Environment variable (KEY=VALUE), can repeat"
+
+priv fn name_of(what: str) -> words.Place { words.Place { name: "NAME", line: what.clone() } }
+priv fn a_word(name: str, what: str) -> words.Place { words.Place { name: name.clone(), line: what.clone() } }
+priv fn text(long: str, value: str, what: str) -> words.Mark { words.Mark { long: long.clone(), value: value.clone(), line: what.clone() } }
+priv fn flag(long: str, what: str) -> words.Mark { words.Mark { long: long.clone(), line: what.clone() } }
+priv fn short_flag(short: str, long: str, what: str) -> words.Mark { words.Mark { short: short.clone(), long: long.clone(), line: what.clone() } }
+priv fn number(long: str, most: u64, what: str) -> words.Mark { words.Mark { long: long.clone(), value: std.text.upper(long).replace("-", "_"), most: .Some(most), line: what.clone() } }
+priv fn many(long: str, value: str, what: str) -> words.Mark { words.Mark { long: long.clone(), value: value.clone(), many: true, line: what.clone() } }
+priv fn env(what: str) -> words.Mark { words.Mark { short: "e", long: "env", value: "KEY=VALUE", many: true, line: what.clone() } }
+priv fn lines(long: str, what: str) -> words.Mark { words.Mark { short: "n", long: long.clone(), value: std.text.upper(long), most: .Some(2147483647), usual: "100", line: what.clone() } }
+
+/// Who logs in where: `--user`, `--port` and `--key`.
+priv fn login(more: Vec<words.Mark>) -> Vec<words.Mark> {
+    let out: Vec<words.Mark> = [text("user", "USER", "Login user (default root; a `user@` in the host wins)"), number("port", 65535, "Port (default 22)"), text("key", "KEY", "Stored key name (default: the default key)")]
+    for m in more { out.push(m.clone()) }
+    out
+}
+
+/// Before or after any command.
+priv fn everywhere() -> Vec<words.Mark> {
+    [
+        words.Mark { short: "s", long: "socket", value: "SOCKET", line: "Socket of the service (default: that of this Hero)" },
+        words.Mark { long: "format", value: "FORMAT", usual: "text", among: ["text", "json"], line: "Output format: text, or json (list and get commands only; any other refuses json)" },
+        words.Mark { long: "output", value: "OUTPUT", not_with: ["quiet"], line: "Write what it prints to this file; errors still go to stderr" },
+        words.Mark { short: "q", long: "quiet", line: "Print nothing; errors still go to stderr, and the exit code still tells" },
+        words.Mark { short: "v", long: "verbose", line: "Accepted, and changes nothing", hidden: true },
+    ]
+}
+
+fn table(name: str) -> words.Program {
+    let commands: Vec<words.Command> = []
+    for part in [services(), jobs(), runs(), logs(), far(), system(), old_names()] { for c in part { commands.push(c.clone()) } }
+    words.Program {
+        name: name.clone(),
+        marks: everywhere(),
+        commands,
+        groups: [
+            words.Group { path: "service", also: "svc", line: "Manage services: list, start, stop, logs, add, remove, and more" },
+            words.Group { path: "job", line: "Manage jobs: list, submit (here, over SSH or on another node), create, logs, retry, cancel" },
+            words.Group { path: "run", line: "Track runs: list, get details, logs, stats" },
+            words.Group { path: "log", line: "Query and manage logs: query, find, prune, export" },
+            words.Group { path: "ssh", line: "SSH: keys, known hosts, remote exec, file copy and tunnels (-L / -R)" },
+            words.Group { path: "ssh key", line: "Manage the SSH keys that jobs log in with: list, get, generate, import, default, delete" },
+            words.Group { path: "ssh tunnel", line: "Port forwards held open by long-running jobs: open, list, close" },
+            words.Group { path: "system", also: "sys", line: "The service itself: ping, health, stats, shutdown, reset, wipe" },
+            words.Group { path: "debug", line: "Look inside" },
+        ],
+    }
+}
+
+priv fn service_list() -> Vec<words.Mark> {
+    [flag("with-deps", "Under each row, name the services it requires, wants and conflicts with"), words.Mark { long: "sort", value: "SORT", usual: "name", among: ["name", "state", "memory", "cpu"], line: "Sort by" }]
+}
+priv fn service_logs() -> Vec<words.Mark> { [lines("lines", "Number of lines to show"), short_flag("f", "follow", "Go on with new lines from the live jobs of the service, also after a restart, until Ctrl-C")] }
+priv fn force_shutdown() -> Vec<words.Mark> { [short_flag("f", "force", "At once: SIGKILL for all, and nothing is stopped with care")] }
+
+priv fn services() -> Vec<words.Command> {
+    let one: Vec<words.Place> = [name_of("Service name")]
+    [
+        words.Command { path: "service list", also: "ls", tag: true, line: "List all services", marks: service_list() },
+        words.Command { path: "service status", tag: true, line: "Show detailed status of a service", places: one.clone() },
+        words.Command { path: "service start", line: "Start a service", places: one.clone(), marks: [flag("tree", "Also start the services it requires")] },
+        words.Command { path: "service stop", line: "Stop a service", places: one.clone() },
+        words.Command { path: "service restart", line: "Restart a service (stop, then start)", places: one.clone(), marks: [flag("handover", "Without a gap: the new process starts first (on <socket>.next), takes the socket when it serves, and then the old one stops. The service must have `handover = true`; else it is a plain restart")] },
+        words.Command { path: "service kill", line: "Kill the processes of a service now: SIGTERM, and SIGKILL to what is left after 2 s; its jobs are cancelled. `stop` follows the stop signal and the stop time of the process", places: one.clone() },
+        words.Command { path: "service add", line: "Create a service, or update one that is there (its processes are kept)", places: one.clone(), marks: [
+            text("description", "DESCRIPTION", "Service description"),
+            words.Mark { long: "class", value: "CLASS", usual: "user", among: ["user", "system"], line: "Service class" },
+            many("after", "SERVICE", "Start after this service (order only)"),
+            many("requires", "SERVICE", "Require this service (it must run)"),
+            many("wants", "SERVICE", "Want this service (it is started too, and may fail)"),
+            many("conflicts", "SERVICE", "Never run together with this service"),
+        ] },
+        words.Command { path: "service add-job", line: "Add a process to a service, or replace the one with the same name; it runs each time the service starts and is kept running. Work that ends is a job: `job submit`", places: [a_word("SERVICE", "Service name"), a_word("NAME", "Process name; only one in the service has it")], marks: [
+            words.Mark { long: "exec", value: "EXEC", must: true, line: "Bash script to run" },
+            text("description", "DESCRIPTION", "Process description"),
+            words.Mark { long: "depends-on", value: "DEPENDS_ON", commas: true, many: true, line: "Wait first until these processes of the same service succeeded (names with commas between them)" },
+            words.Mark { long: "restart", value: "RESTART", usual: "on-failure", among: ["always", "on-failure", "never"], line: "When it ends: try again, or never. `always` is the same as `on-failure`" },
+            number("restart-delay", 9223372036854775807, "Wait before the first retry, in ms; twice as long each time, 300000 at most (default 1000)"),
+            number("max-restarts", 4294967295, "How often it is started at most, with the first time (default 10)"),
+            number("timeout-ms", 9223372036854775807, "How long one run may take, in ms; then it is killed (default none; 0 = none)"),
+            text("dir", "DIR", "Working directory"),
+            env(LAUNCH_ENV),
+            words.Mark { long: "process", hidden: true, line: "Accepted, and changes nothing" },
+        ] },
+        words.Command { path: "service ps", tag: true, line: "List the processes of a service: its jobs, of the current start", places: one.clone(), marks: [number("generation", 4294967295, "Of which start; the current one when it is not given")] },
+        words.Command { path: "service remove", line: "Remove a service, and first every service that requires it: each is stopped and deleted with its jobs and logs", places: one.clone() },
+        words.Command { path: "service logs", line: "Show the logs of a service (across its recent jobs)", places: one.clone(), marks: service_logs() },
+        words.Command { path: "service why", tag: true, line: "Show why a service is blocked or does not start", places: one },
+        words.Command { path: "service tree", line: "Show the tree of all that depends on each other, with states" },
+        words.Command { path: "service reset-failed", line: "Restart the services that failed; those that are well go on", marks: [flag("force", "Restart every service of the user class, whatever its state")] },
+    ]
+}
+
+priv fn jobs() -> Vec<words.Command> {
+    let sid: Vec<words.Place> = [a_word("JOB_ID", "Job sid")]
+    let of_service = a_word("SERVICE", "Service the job must belong to; \"\" for a job of no service")
+    [
+        words.Command { path: "job list", tag: true, line: "List jobs, up to 100. The processes of services are left out, unless you name the service or give `--owner service` (see also `service ps`)", places: [words.Place { name: "SERVICE", must: false, line: "Only the processes of this service" }], marks: [
+            words.Mark { long: "owner", value: "OWNER", among: ["service", "run", "standalone"], line: "Only jobs with this owner" },
+            flag("archived", "Archived jobs too"),
+            flag("archived-only", "Only archived jobs"),
+        ] },
+        words.Command { path: "job get", tag: true, line: "Get details of a job", places: [of_service.clone(), a_word("JOB", "Job sid")] },
+        words.Command { path: "job create", line: "Add a process to a service: short for `service add-job`", places: [a_word("SERVICE", "Service name"), a_word("JOB", "Process name; only one in the service has it")], marks: [
+            words.Mark { long: "exec", value: "EXEC", must: true, line: "Bash script to run" },
+            words.Mark { long: "process", hidden: true, line: "Accepted, and changes nothing" },
+        ] },
+        words.Command { path: "job submit", line: "Run a script once: here, on SSH hosts, or on other nodes through hero_router. One job for each, together one run; with --at they are jobs that wait until that time", places: [name_of("Job name (also the name of the run)")], marks: [
+            words.Mark { long: "exec", value: "EXEC", must: true, line: "Script to run (with --interpreter ai: the prompt)" },
+            words.Mark { long: "interpreter", value: "INTERPRETER", usual: "bash", among: INTERPRETERS, line: "What runs the script. ai: the script is a prompt, for one turn of hero_agent through herox; the model keys stay with hero_agent" },
+            text("persona", "NAME", "ai: as this colleague of hero_personas"),
+            text("aiconfig", "ID", "ai: the AI config id (which model); default that of hero_agent"),
+            flag("agent", "ai: with the tools of hero_agent in --dir (it only reads, unless --yolo); default is plain chat"),
+            flag("yolo", "ai: with tools, and every call of a tool approved"),
+            text("dir", "DIR", "Working directory (where it runs)"),
+            env("Environment variable (KEY=VALUE), can repeat; only these go to another machine, never the environment here"),
+            number("timeout-ms", 9223372036854775807, "How long the job may take, in ms; then it is killed (0 = no end)"),
+            words.Mark { long: "ssh", value: "HOST", many: true, not_with: ["node"], line: "Run on this host over SSH: `[user@]host`, an IPv6 address bare or as `[addr]`; the port goes in --ssh-port (one job for each host)" },
+            words.Mark { long: "ssh-user", value: "SSH_USER", needs: "ssh", line: "SSH login user (default root; a `user@` in --ssh wins)" },
+            words.Mark { long: "ssh-port", value: "SSH_PORT", most: .Some(65535), needs: "ssh", line: "SSH port (default 22)" },
+            words.Mark { long: "ssh-key", value: "NAME", needs: "ssh", line: "Name of the stored SSH key (default: the default key; see `ssh key list`)" },
+            many("node", "NODE", "Run at the hero_proc of this node, through hero_router (one job for each node)"),
+            number("max-concurrency", 4294967295, "At most this many jobs at once (1-100; default 5)"),
+            words.Mark { long: "at", value: "TIME", not_with: ["follow", "max-concurrency"], line: "Not before this time: `+30m` / `+2h` / `+1d` from now, unix seconds, `YYYY-MM-DD HH:MM`, or RFC 3339. The job waits as `pending`, also over a restart of this service" },
+            short_flag("f", "follow", "Show the logs of the run until Ctrl-C"),
+        ] },
+        words.Command { path: "job delete", line: "Delete a job (asks first, unless --yes)", places: [of_service, a_word("JOB", "Job sid")], marks: [short_flag("y", "yes", "Do not ask")] },
+        words.Command { path: "job status", tag: true, line: "Show the status of a job", places: sid.clone() },
+        words.Command { path: "job logs", line: "Show the log of one job, or of every recent job with a name", places: [words.Place { name: "JOB_ID", unless: "name", line: "Job sid" }], marks: [
+            text("name", "NAME", "Instead of one job: the recent jobs with this name (up to 20)"),
+            lines("tail", "Number of lines to show"),
+            short_flag("f", "follow", "Go on with new lines until the job ends (with --name: from every live job of that name, until Ctrl-C)"),
+        ] },
+        words.Command { path: "job retry", line: "Run a job again (it is stopped first when it runs)", places: sid.clone() },
+        words.Command { path: "job cancel", line: "Cancel a job that runs or waits", places: sid },
+    ]
+}
+
+priv fn runs() -> Vec<words.Command> {
+    let sid: Vec<words.Place> = [a_word("RUN_ID", "Run sid")]
+    [
+        words.Command { path: "run list", tag: true, line: "List runs. A service is never in a run: see `service ps`", marks: [
+            words.Mark { long: "service", value: "SERVICE", hidden: true, line: "Refused: a run never belongs to a service" },
+            number("limit", 4294967295, "At most this many"),
+            flag("archived", "Archived runs too"),
+            flag("archived-only", "Only archived runs"),
+        ] },
+        words.Command { path: "run get", tag: true, line: "Get details of a run", places: sid.clone() },
+        words.Command { path: "run logs", line: "Show the logs of a run (across the jobs of the newest run with its name)", places: sid.clone(), marks: [lines("tail", "Number of lines to show"), short_flag("f", "follow", "Go on with new lines from the live jobs of the run, until Ctrl-C")] },
+        words.Command { path: "run stats", tag: true, line: "Show pid, memory and CPU of the active jobs of a run together", places: [name_of("Run name")] },
+        words.Command { path: "run delete", line: "Delete a run with its jobs and their logs (asks first, unless --yes)", places: sid, marks: [short_flag("y", "yes", "Do not ask")] },
+    ]
+}
+
+priv fn logs() -> Vec<words.Command> {
+    let of_service = text("service", "SERVICE", "Only the logs of the jobs of this service (and of `<name>_*`)")
+    [
+        words.Command { path: "log query", tag: true, line: "Show log lines by how their source begins", places: [a_word("SRC", "Begin of the source, with dots (such as core.myservice)")], marks: [words.Mark { short: "n", long: "limit", value: "LIMIT", most: .Some(4294967295), line: "At most this many" }] },
+        words.Command { path: "log find", tag: true, line: "Find log lines by service, level and time; at most 1000", marks: [
+            of_service.clone(),
+            text("level", "LEVEL", "At least this level: debug 0, info 1, notice 2, warn 3, critical 4, error 5 (a name or the number)"),
+            text("since", "SINCE", "Not older than this: unix seconds, an age (30s, 10m, 2h, 3d, 1w), YYYY-MM-DD, or RFC 3339; UTC unless it says otherwise"),
+        ] },
+        words.Command { path: "log prune", line: "Delete old logs", marks: [number("older-than-days", 4294967295, "Older than so many days (default 30)"), flag("dry-run", "Only show what would go")] },
+        words.Command { path: "log export", tag: true, line: "Print logs as JSON (at most 1000 lines)", marks: [of_service] },
+    ]
+}
+
+priv fn far() -> Vec<words.Command> {
+    let host = a_word("HOST", HOST)
+    let key: Vec<words.Place> = [name_of("Key name")]
+    let follow = short_flag("f", "follow", "Show the log of the job until it ends; the exit code is not 0 when it failed")
+    [
+        words.Command { path: "ssh key list", also: "ls", tag: true, line: "List stored keys (public halves only)" },
+        words.Command { path: "ssh key get", tag: true, line: "Show a key and its public line, ready for authorized_keys", places: key.clone() },
+        words.Command { path: "ssh key generate", line: "Make an ed25519 key pair and print its public line", places: key.clone(), marks: [text("comment", "COMMENT", "Comment in the public line (default hero_proc@<hostname>)"), flag("default", "Make it the default key")] },
+        words.Command { path: "ssh key import", line: "Store a private key that is in a file", places: key.clone(), marks: [
+            words.Mark { long: "file", value: "FILE", must: true, line: "File with the private key" },
+            text("passphrase-env", "VAR", "The environment variable that has the passphrase of the key. It is never an option: `ps` and the shell history would have it"),
+            text("comment", "COMMENT", "Comment (default: that of the key)"),
+            flag("default", "Make it the default key"),
+        ] },
+        words.Command { path: "ssh key default", line: "Make a key the default: for jobs that name none", places: key.clone() },
+        words.Command { path: "ssh key delete", line: "Delete a key", places: key },
+        words.Command { path: "ssh hosts", tag: true, line: "List known hosts (the key of a host is kept at the first connection)" },
+        words.Command { path: "ssh forget", line: "Forget the key of a host (when the host was installed again)", places: [a_word("HOST", "`host` (port 22), `host:port`, an IPv6 address bare or as `[addr]:port`, or as `ssh hosts` shows it")] },
+        words.Command { path: "ssh test", line: "Connect to a host, check its key, log in and run `true`", places: [host.clone()], marks: login([]) },
+        words.Command { path: "ssh exec", line: "Run a script or command on a host, as a job; prints the job sid", places: [host.clone(), words.Place { name: "SCRIPT", rest: true, line: "What to run (the words with spaces between them)" }], marks: login([
+            text("name", "NAME", "Job name (default ssh_exec)"),
+            words.Mark { long: "interpreter", value: "INTERPRETER", among: INTERPRETERS, line: "What runs it on the host (default bash). ai: it is a prompt for the herox of that host" },
+            text("dir", "DIR", "Working directory there (default where the login begins)"),
+            env("Environment variable for the command (KEY=VALUE), can repeat"),
+            flag("tty", "With a terminal"),
+            number("timeout-ms", 9223372036854775807, "Kill it after so many ms (0 = never)"),
+            follow.clone(),
+        ]) },
+        words.Command { path: "ssh copy", line: "Copy files to or from a host, as a job; prints the job sid. One side is far away: `[user@]host:path` (`[ipv6]:path`)", places: [a_word("SRC", "From: a path here, or `[user@]host:path`"), a_word("DST", "To: a path here, or `[user@]host:path`")], marks: login([
+            short_flag("r", "recursive", "Folders, with all that is in them"),
+            text("name", "NAME", "Job name (default ssh_copy)"),
+            follow,
+        ]) },
+        words.Command { path: "ssh tunnel open", line: "Open a tunnel (-L: this machine listens, -R: the host listens); prints the job sid", places: [a_word("NAME", "Name of the tunnel (and of its job), such as pg_prod"), host], marks: login([
+            words.Mark { short: "L", value: "SPEC", unless: "R", not_with: ["R"], line: "Listen here: [bind_host:]bind_port:dest_host:dest_port" },
+            words.Mark { short: "R", value: "SPEC", line: "Listen there: [bind_host:]bind_port:dest_host:dest_port" },
+        ]) },
+        words.Command { path: "ssh tunnel list", also: "ls", tag: true, line: "List open tunnels (they wait, run or try again)" },
+        words.Command { path: "ssh tunnel close", line: "Close a tunnel (stops the job that holds it)", places: [a_word("SID", "Name of the tunnel, or its job sid")] },
+    ]
+}
+
+priv fn system() -> Vec<words.Command> {
+    [
+        words.Command { path: "system ping", line: "Check whether the service runs" },
+        words.Command { path: "system health", line: "Check that the service answers" },
+        words.Command { path: "system stats", tag: true, line: "Count the services and those that run, or show the state of one", places: [words.Place { name: "SERVICE", must: false, line: "Only this service" }] },
+        words.Command { path: "system shutdown", line: "Stop all services, and then this one", marks: force_shutdown() },
+        words.Command { path: "system reset", line: "Stop all services and delete them", marks: [flag("force", "Do not ask")] },
+        words.Command { path: "system wipe", line: "Kill all processes and empty all that is stored. It does not ask" },
+        words.Command { path: "system demo", line: "Make services and jobs to look at" },
+        words.Command { path: "system schedules", tag: true, line: "List schedules" },
+        words.Command { path: "debug state", line: "Print the state inside" },
+        words.Command { path: "debug procs", line: "Show the tree of processes of a service", places: [name_of("Service name")] },
+        words.Command { path: "attach", line: "Use the terminal of a service (tty = true); Ctrl-] leaves it", places: [name_of("Service name")] },
+        words.Command { path: "completion", line: "Install the completion of these commands for a shell", places: [a_word("SHELL", "bash, zsh, fish or powershell")] },
+    ]
+}
+
+/// They work, and the help does not have them.
+priv fn old_names() -> Vec<words.Command> {
+    let one: Vec<words.Place> = [name_of("Service name")]
+    [
+        words.Command { path: "list", also: "ls", hidden: true, tag: true, line: "Same as `service list`", marks: service_list() },
+        words.Command { path: "status", hidden: true, tag: true, line: "Same as `service status`", places: one.clone() },
+        words.Command { path: "start", hidden: true, line: "Same as `service start`", places: one.clone(), marks: [flag("tree", "Also start the services it requires")] },
+        words.Command { path: "stop", hidden: true, line: "Same as `service stop`", places: one.clone() },
+        words.Command { path: "restart", hidden: true, line: "Same as `service restart`", places: one.clone() },
+        words.Command { path: "logs", hidden: true, line: "Same as `service logs`", places: one, marks: service_logs() },
+        words.Command { path: "ping", hidden: true, line: "Same as `system ping`" },
+        words.Command { path: "health", hidden: true, line: "Same as `system health`" },
+        words.Command { path: "shutdown", hidden: true, line: "Same as `system shutdown`", marks: force_shutdown() },
+    ]
+}

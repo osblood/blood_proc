@@ -1,0 +1,27 @@
+O:
+format = "hero.happ/1"
+name   = "proc"
+id     = "hero.proc"
+title  = "Processes"
+line   = "Your Hero's services, jobs and logs."
+stage  = "test"
+entry  = "views/main.hview"
+icon   = "rows"
+group  = "My apps"
+core   = false
+tick   = true
+
+[needs]
+services   = ["hero_proc", "hero_router"]
+rpc        = ["hero_proc.jobs.*", "hero_proc.logs.*", "hero_proc.system.*", "hero_proc.ssh.*", "hero_proc.terminal.*", "hero_router.remoting.remote_view_list"]
+streams    = ["hero_proc.terminal", "hero_proc.logs"]
+flows      = []
+store_mb   = 1
+mutating   = false
+books      = false
+rents      = false
+privileged = false
+
+[limits]
+memory_mb      = 128
+fuel_per_event = 6000000000

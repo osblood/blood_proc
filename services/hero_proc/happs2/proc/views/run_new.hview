@@ -1,0 +1,107 @@
+# New run (PROC-RUN-S03): several jobs with an order between them, started as
+# one run. The jobs are listed on the left and the chosen one is edited on
+# the right with the form every job has. What a job starts after, or needs,
+# is picked from this run's own jobs. What is wrong shows when Create & run
+# is pressed, before anything is sent (PROC-RUN-R33); the run's page opens
+# once it is submitted.
+view run_new "New run"
+
+import "widgets/frame"
+import "widgets/runs"
+import "widgets/exec"
+
+use hero_proc.jobs
+
+state run_name: string = ""
+state conc: int = 0
+state on_success: string = "keep"
+state tags: [string] = []
+state jobs: [{}] = [exec_form(blank_exec("job1", false), 1)]
+state cur: {} = exec_form(blank_exec("job1", false), 1)
+state inputs: string = ""
+state wait_for: [string] = []
+# Problems are shown once Create & run was pressed.
+state tried: bool = False
+state next_id: int = 2
+state submit_error: string = ""
+
+# Every job as it is now: the one being edited is `cur`.
+let all = jobs.map(j, j.id == cur.id ? cur : j)
+let names = all.map(j, j.name.trim())
+
+# What waits on what, followed to any depth: a job that ends up after
+# itself is a cycle (paths up to 16 jobs long).
+fn step(r: [{n: string, a: [string]}]) -> [{n: string, a: [string]}] = r.map(x, {n=x.n, a=(x.a + r.filter(y, y.n in x.a).map(y, y.a).flatten()).distinct()})
+let r1 = all.map(j, {n=j.name.trim(), a=j.after + j.needs})
+let reach = step(step(step(step(step(r1)))))
+let in_cycle = reach.filter(x, x.n in x.a).map(x, x.n)
+
+let dup = names.filter(n, n != "" && names.filter(m, m == n).size() > 1).distinct()
+let none = names.filter(n, false)
+let problems = (run_name.trim() == "" ? ["The run needs a name."] : none) + dup.map(n, "Two jobs are called " + n + ": names are unique within a run.") + all.map(j, error_list(exec_errors(j)).map(e, "Job " + (j.name == "" ? "without a name" : j.name) + ": " + e)).flatten() + \
+    all.filter(j, (j.after + j.needs).exists(a, !(a in names))).map(j, "Job " + j.name + " waits for a job that is not in this run.") + (size(in_cycle) > 0 ? ["The order has a cycle: " + in_cycle.join(", ") + " wait on each other, so none of them could start."] : none) + (bad_pairs(inputs) ? ["Inputs: each line is NAME=value."] : none)
+let errors = exec_errors(cur).merge({after=(cur.name.trim() in in_cycle ? "This order makes a cycle: " + in_cycle.join(", ") + " would wait on each other" : "")}).merge(cur.name.trim() in dup ? {name="Another job of this run has this name"} : {})
+
+action create = call hero_proc.jobs.run_quick_submit(spec={name=run_name.trim(), max_concurrency=conc, tags=tags, dependencies=wait_for, inputs=(size(pair_lines(inputs)) == 0 ? "" : json.encode(pairs_of(inputs))), cleanup_on_success=on_success == "clean", archive_on_finish=on_success == "archive", jobs=all.map(j, exec_spec(j))})
+    remote
+    on ok
+        toast ok ("Run " + run_name.trim() + " started") action "Open the run": go run(sid=result)
+        browse ("run?sid=" + result)
+    on err: set submit_error = err.message
+
+ProcFrame "run_new" crumbs=[{label="Processes", to="main"}, {label="Runs", to="runs"}, {label="New run", to=""}]
+    PageHead "New run" sub="Jobs with no order run in parallel, up to the concurrency bound"
+        Button "Cancel"
+            on click: go runs
+        Button (create.running ? "Starting…" : "Create & run") tone=primary disabled=create.running
+            on click
+                set tried = True
+                if size(problems) == 0: create()
+    LoadError submit_error title="hero_proc refused the run" method="hero_proc.jobs.run_quick_submit"
+    if tried && size(problems) > 0
+        Alert problems.join(" ") title=("Not started: " + string(size(problems)) + (size(problems) == 1 ? " thing" : " things") + " to fix") tone=danger
+    Row gap=4 wrap=true align=end
+        Column gap=1 grow=2
+            Field "Run name" error=(tried && run_name.trim() == "" ? "Required" : "")
+                TextInput value<=>run_name placeholder="a run name"
+        Column gap=1
+            Field "At most at a time" hint=(conc == 0 ? "0: no bound" : "at most " + string(conc) + " jobs at once")
+                NumberInput value<=>conc min=0 max=100 width="140px"
+        Column gap=1
+            Field "On success"
+                Segmented ["keep", "clean", "archive"] labels=["keep jobs", "clean jobs", "archive"] value<=>on_success
+        Column gap=1 grow=1
+            Field "Tags"
+                TagInput value<=>tags placeholder="add a tag"
+    Row gap=4 align=start wrap=true
+        Column gap=2 width="260px"
+            Row gap=2 align=center
+                Heading "Jobs"
+                Spacer
+                Button "+ Add job" size=sm
+                    on click
+                        set jobs = all + [exec_form(blank_exec("job" + string(next_id), false), next_id)]
+                        set cur = exec_form(blank_exec("job" + string(next_id), false), next_id)
+                        set next_id = next_id + 1
+            for j in all key j.id max 500
+                El tag="button" class=(j.id == cur.id ? "card on" : "card") label=("Job " + j.name) style=("text-align:left;padding:10px 12px;display:flex;flex-direction:column;gap:2px;cursor:pointer;" + (j.id == cur.id ? "border-color:var(--iris);background:var(--sel)" : ""))
+                    on click
+                        set jobs = all
+                        set cur = j
+                    El (j.name == "" ? "(no name)" : j.name) tag="b"
+                    El exec_line(j) tag="small" class="mut"
+            if size(all) > 1
+                Button ("Remove " + cur.name) size=sm tone=danger
+                    on click
+                        set jobs = all.filter(x, x.id != cur.id)
+                        set cur = all.filter(x, x.id != cur.id).first().orValue(cur)
+        Column gap=2 grow=1 width="320px"
+            Card
+                ExecFields kind="run" others=names.filter(n, n != "") errors=errors tried=tried name_label="Job name" job<=>cur
+    Row gap=4 wrap=true align=start
+        Column gap=1 grow=1 width="260px"
+            Field "Inputs" hint=("NAME=value, one per line. A script writes them as {" + "{NAME}" + "}, or reads HERO_INPUT_NAME")
+                TextArea value<=>inputs rows=2 mono=true placeholder="target=release"
+        Column gap=1 grow=1 width="260px"
+            Field "Waits for these runs" hint="It starts when they have ended well"
+                TagInput value<=>wait_for placeholder="the sid of a run"

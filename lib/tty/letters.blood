@@ -1,0 +1,25 @@
+/// Bytes to text, part by part: a letter that is cut in two waits for its other half.
+namespace tty
+
+pub struct Letters { priv held: std.bytes.Bytes }
+pub fn Letters.new() -> Letters { Letters { held: std.bytes.Bytes.new() } }
+
+/// How many bytes at the end are the begin of a letter that goes on.
+priv fn cut_off(b: [u8]) -> u64 {
+    for back in 1..4u64 {
+        if back > b.len() { return 0 }
+        let x = b[b.len() - back]
+        if x & 0xc0 == 0x80 { continue }
+        let long: u64 = if x >= 0xf0 { 4 } else if x >= 0xe0 { 3 } else if x >= 0xc0 { 2 } else { 1 }
+        return if long > back { back } else { 0 }
+    }
+    0
+}
+
+pub fn Letters.take(mut l: Letters, part: [u8]) -> str {
+    l.held.push_bytes(part)
+    let n = l.held.len() - cut_off(l.held.view_of())
+    let out = std.text.from_utf8_lossy(l.held.view_range(0, n))
+    l.held.consume(n)
+    out
+}

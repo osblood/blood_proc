@@ -1,0 +1,73 @@
+# Graphs and pickers of the Processes app: a run's jobs and a job's
+# dependencies as a DagGraph, and a service chosen by typing (SearchSelect).
+
+use hero_proc.jobs
+
+# A phase's tone: the same words PhasePill uses.
+component PhaseLegend()
+    Row gap=1 align=center wrap=true
+        Pill "running" tone=success
+        Pill "succeeded" tone=success
+        Pill "waiting" tone=warning
+        Pill "failed" tone=danger
+        Pill "inactive" tone=neutral
+
+# The same graph from jobs already read (run_status, run_jobs): each box is
+# a job with its phase in words, an edge goes from the job that runs first
+# to the one that runs after it (PROC-RUN-R13). A click opens the job.
+component RunDag(rows: [hero_proc/jobs/JobInfo], height: int = 320)
+    fn tone(p: string) -> string = p == "running" || p == "succeeded" ? "success" : p == "failed" ? "danger" : p == "retrying" || p == "blocked" || p == "waiting_deps" ? "warning" : p == "starting" || p == "stopping" || p == "pending" ? "info" : "neutral"
+    let nodes = rows.map(i, {id=i.job.?sid.orValue("0000"), label=i.job.?name.orValue(""), state=string(i.job.status), sub=(i.job.?exit_code.orValue(0) != 0 ? "exit " + string(i.job.?exit_code.orValue(0)) : i.job.?sid.orValue("0000")), tone=tone(string(i.job.status))})
+    # A dependency names a job of the run by name, or by sid.
+    let edges = rows.map(i, i.spec.?depends_on.orValue([]).map(d, {from=rows.filter(x, x.job.?name.orValue("") == d.?job.orValue("") || x.job.?sid.orValue("0000") == d.?job.orValue("")).map(x, x.job.?sid.orValue("0000")).first().orValue(d.?job.orValue("")), to=i.job.?sid.orValue("0000")})).flatten()
+    DagGraph nodes edges=edges height=height
+        on select: go job(sid=key)
+        legend
+            PhaseLegend
+        empty
+            Note "This run has no jobs"
+
+# What one job waits on and what waits on it (job_graph_for). A click opens
+# that job.
+component JobGraph(sid: string, height: int = 320)
+    fn tone(p: string) -> string = p == "running" || p == "succeeded" ? "success" : p == "failed" ? "danger" : p == "retrying" || p == "blocked" || p == "waiting_deps" ? "warning" : p == "starting" || p == "stopping" || p == "pending" ? "info" : "neutral"
+    query graph = hero_proc.jobs.job_graph_for(req={sid=sid})
+        remote
+        when sid != ""
+        refresh every 10s
+    let nodes = graph.?value.?nodes.orValue([]).map(n, {id=n.id, label=n.?name.orValue(n.id), state=string(n.phase), sub=n.id, tone=tone(string(n.phase))})
+    # An edge says from_sid depends on to_sid: drawn from what runs first.
+    let edges = graph.?value.?edges.orValue([]).map(e, {from=e.to_sid, to=e.from_sid})
+    Column gap=2
+        LoadError of=graph title="Could not load the graph" method="hero_proc.jobs.job_graph_for" retry=true
+            on retry: reload graph
+        DagGraph nodes edges=edges selected=sid focus=sid height=height
+            on select
+                if key != sid: go job(sid=key)
+            legend
+                PhaseLegend
+            empty
+                Note "This job waits on nothing and nothing waits on it"
+
+# One service, picked by typing its name; empty is every service. The names
+# come from service_list and are narrowed here: hero_proc's service_find
+# answers only an exact name.
+component ServicePick(placeholder: string = "Every service", width: string = "260px")
+    bind service: string = ""
+    event change(service: string)
+    state find: string = ""
+    fn tone(p: string) -> string = p == "running" ? "success" : p == "failed" ? "danger" : p == "retrying" || p == "blocked" || p == "waiting_deps" ? "warning" : p == "starting" || p == "stopping" ? "info" : "neutral"
+    query names = hero_proc.jobs.service_list()
+        remote
+    query states = hero_proc.jobs.service_status_all()
+        remote
+        refresh every 15s
+    let all = names.?value.orValue([])
+    let st = states.?value.orValue([])
+    let word = find.trim().lowerAscii()
+    let found = all.filter(n, word == "" || n.lowerAscii().contains(word)).map(n, {key=n, state=st.filter(s, s.name == n).map(s, string(s.state)).first().orValue(""), tone=tone(st.filter(s, s.name == n).map(s, string(s.state)).first().orValue(""))})
+    SearchSelect found value=(service == "" ? [] : [service]) text<=>find multi=false total=size(all) loading=names.loading error=names.?error.?message.orValue("") placeholder=placeholder width=width
+        on change
+            set service = value.first().orValue("")
+            emit change(service=value.first().orValue(""))
+        on retry: reload names

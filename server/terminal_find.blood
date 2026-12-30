@@ -1,0 +1,157 @@
+/// Which sessions there are, and what each of them does now.
+namespace proc.terminal
+
+/// Before its program starts, a session is there for so long.
+priv const STARTING_MS: i64 = 15000
+const START_MS: i64 = 8000
+
+/// One session, or a job with a terminal: `session` is none then.
+pub struct Target { pub name: str, pub id: i64, pub session: Option<proc.jobs.Session>, pub runs: bool }
+
+pub fn no_session(name: str) -> rpcbin.Fault { rpcbin.Fault { status: 1, code: -32002, text: "terminal session '$name' not found" } }
+
+/// All of them, by name.
+pub fn targets() -> Vec<Target> needs { sql.Db, proc.jobs.Ttys, std.sys.Clock } fails { rpcbin.Fault } {
+    let out: Vec<Target> = []
+    let waiting: Vec<(i64, proc.jobs.Session)> = []
+    proc.jobs.Ttys.hall() { mut h =>
+        for id in h.all.keys() {
+            if h.all.get_view(id) is .Some(t) && t.gone is .None { let s = h.sessions.lookup(id); out.push(Target { name: if s is .Some(x) { x.name.clone() } else { "$JOBS/${proc.jobs.sid_of(id)}" }, id, session: s, runs: true }) }
+        }
+        for id in h.sessions.keys() { if !h.all.contains(id) && h.sessions.lookup(id) is .Some(s) { waiting.push((id, s.clone())) } }
+    }
+    let now = proc.jobs.now_ms()
+    for (id, s) in waiting {
+        let active = if proc.jobs.job_row(id)? is .Some(j) { !proc.jobs.is_final(proc.jobs.status_of(j.phase)) } else { false }
+        if active && now - s.made < STARTING_MS { out.push(Target { name: s.name.clone(), id, session: .Some(s.clone()), runs: false }) } else { proc.jobs.Ttys.hall() { mut h => if !h.all.contains(id) { let _ = h.sessions.remove(id) } } }
+    }
+    out.sort_by_key { t => t.name.clone() }
+    out
+}
+
+pub fn find(name: str) -> Target needs { sql.Db, proc.jobs.Ttys, std.sys.Clock } fails { rpcbin.Fault } {
+    check_name(name)?
+    for t in targets()? { if t.name == name { return t.clone() } }
+    fail no_session(name)
+}
+
+/// The same, when its program runs. One that starts is waited for.
+pub fn running(name: str) -> Target needs { sql.Db, proc.jobs.Ttys, std.sys.Clock, std.tasks.Tasks } fails { rpcbin.Fault } {
+    let until = proc.jobs.now_ms() + START_MS
+    while true {
+        let t = find(name)?
+        if t.runs { return t }
+        if proc.jobs.now_ms() >= until { break }
+        std.tasks.sleep(std.time.millis(20)) catch { _ => break }
+    }
+    fail store.refused("terminal session '$name' has not started within ${START_MS / 1000}s")
+}
+
+pub fn pid_of(id: i64) -> i32 needs { proc.jobs.Ttys } { let pid: i32 = 0; let _ = proc.jobs.Ttys.tty(id) { mut t => pid = t.pid }; pid }
+
+/// What a session and all it started use. The processor time is that since the look before.
+pub struct Used { pub cpu: f64, pub memory: u64, pub all: Vec<process.Member>, pub each: Vec<f64>, pub front: Option<i32> }
+
+pub fn used(l: process.Look, id: i64) -> Used needs { proc.jobs.Ttys, std.sys.Fs } {
+    let u = Used { cpu: 0.0, memory: 0, all: l.tree(pid_of(id)), each: [], front: proc.jobs.Ttys.front(id) }
+    let before: Map<i32, u64> = Map.new()
+    let at: u64 = 0
+    let _ = proc.jobs.Ttys.tty(id) { mut t => before = t.ticks.clone(); at = t.ticks_at }
+    let now: Map<i32, u64> = Map.new()
+    for m in u.all {
+        let p = if before.lookup(m.pid) is .Some(b) { process.percent(b, m.ticks, l.at - std.num.min(at, l.at)) } else { 0.0 }
+        u.cpu += p
+        u.memory += m.memory
+        u.each.push(p)
+        let _ = now.insert(m.pid, m.ticks)
+    }
+    // Two looks right after each other say nothing.
+    if l.at - std.num.min(at, l.at) >= 25 { let _ = proc.jobs.Ttys.tty(id) { mut t => t.ticks = now.clone(); t.ticks_at = l.at } }
+    u
+}
+
+/// The program that has the keyboard, and the folder it is in; else those of the shell.
+pub fn Used.now(u: Used) -> (str, str) {
+    if u.all.is_empty() { return ("", "") }
+    let name = u.all[0].name.clone()
+    let dir = u.all[0].dir.clone()
+    for m in u.all { if u.front == .Some(m.pid) { name = m.name.clone(); if m.dir != "" { dir = m.dir.clone() } } }
+    (name, dir)
+}
+
+/// As hero_proc writes a moment: `2026-12-30T17:12:59.206+00:00`; "" for never.
+pub fn moment(ms: i64) -> str {
+    if ms == 0 { return "" }
+    let s = std.time.format_rfc3339(std.time.Timestamp { ns: ms / 1000 * 1000000000 })
+    let part = ms % 1000
+    let fraction = if part == 0 { "" } else if part < 10 { ".00$part" } else if part < 100 { ".0$part" } else { ".$part" }
+    "${s[0..19]}$fraction+00:00"
+}
+
+pub fn shown(t: Target, l: process.Look) -> TerminalSession needs { sql.Db, proc.jobs.Ttys, proc.jobs.Audience, std.sys.Fs } fails { rpcbin.Fault } {
+    let s = TerminalSession {
+        name: t.name.clone(), leaf: leaf_of(t.name), parent: parent_of(t.name), depth: t.name.split("/").len().to_u32(), kind: "job", state: if t.runs { .Running } else { .Starting }, job_sid: proc.jobs.sid_of(t.id), cols: COLS, rows: ROWS,
+    }
+    if t.session is .Some(x) {
+        s = TerminalSession { kind: "session", shell: x.shell.clone(), command: x.command.clone(), cwd: x.dir.clone(), created_at: moment(x.made), split_of: x.split_of.clone(), split_dir: x.split_dir.clone(), ..s }
+    } else if proc.jobs.job_row(t.id)? is .Some(j) {
+        s = TerminalSession { command: j.action.clone(), cwd: proc.jobs.spec_of(j.spec_json).dir, created_at: moment(j.created_at), ..s }
+    }
+    if !t.runs { return s }
+    let u = used(l, t.id)
+    let (front, dir) = u.now()
+    let seats: u32 = if proc.jobs.Audience.hears(proc.jobs.terminal_topic(t.id)) { 1 } else { 0 }
+    let _ = proc.jobs.Ttys.tty(t.id) { mut x =>
+        s = TerminalSession {
+            pid: x.pid.to_u32(), cols: x.cols, rows: x.rows, title: x.screen.title(), last_output_at: moment(x.output_at), last_input_at: moment(x.input_at), clients: seats, cpu_percent: u.cpu.to_f32(), memory_bytes: u.memory,
+            process_count: u.all.len().to_u32(), foreground: front.clone(), cwd_now: dir.clone(), created_at: if s.created_at == "" { moment(x.began) } else { s.created_at.clone() }, ..s.clone()
+        }
+    }
+    s
+}
+
+pub fn list(prefix: str) -> Vec<TerminalSession> needs { sql.Db, proc.jobs.Ttys, proc.jobs.Audience, std.sys.Fs, std.sys.Clock } fails { rpcbin.Fault } {
+    if prefix != "" { check_name(prefix)? }
+    let l = process.look()
+    let out: Vec<TerminalSession> = []
+    for t in targets()? { if prefix == "" || is_under(t.name, prefix) { out.push(shown(t, l)?) } }
+    out
+}
+
+/// Every session and every branch above it, with what the sessions in it use.
+pub fn tree(prefix: str) -> Vec<TerminalNode> needs { sql.Db, proc.jobs.Ttys, proc.jobs.Audience, std.sys.Fs, std.sys.Clock } fails { rpcbin.Fault } {
+    let nodes: Map<str, TerminalNode> = Map.new()
+    let from = if prefix == "" { 1 } else { prefix.split("/").len() }
+    for s in list(prefix)? {
+        let words = s.name.split("/")
+        for depth in from..words.len() + 1 {
+            let path = std.text.join([words[i].clone() for i in 0..depth], "/")
+            let n = nodes.lookup(path) ?? TerminalNode { leaf: leaf_of(path), parent: parent_of(path), depth: depth.to_u32(), path: path.clone() }
+            n.sessions += 1
+            n.cpu_percent += s.cpu_percent
+            n.memory_bytes += s.memory_bytes
+            if path == s.name { n.is_session = true; n.session = .Some(s.clone()) }
+            let _ = nodes.insert(path, n)
+        }
+    }
+    let out = nodes.values()
+    // By word, not by letter: `a/b` comes before `a-b`.
+    out.sort_by_key { n => n.path.replace("/", "\u{1}") }
+    out
+}
+
+pub fn stats(name: str) -> TerminalStats needs { sql.Db, proc.jobs.Ttys, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { rpcbin.Fault } {
+    let t = running(name)?
+    let u = used(process.look(), t.id)
+    let (front, dir) = u.now()
+    let all: Vec<TerminalProcess> = []
+    for i in 0..u.all.len() {
+        let m = u.all[i].clone()
+        all.push(TerminalProcess { pid: m.pid.to_u32(), ppid: m.parent.to_u32(), depth: m.depth, name: m.name.clone(), cmd: m.command.clone(), cpu_percent: u.each[i].to_f32(), memory_bytes: m.memory, foreground: u.front == .Some(m.group) })
+    }
+    let began: i64 = 0
+    let _ = proc.jobs.Ttys.tty(t.id) { mut x => began = x.began }
+    TerminalStats {
+        name: t.name.clone(), pid: pid_of(t.id).to_u32(), cpu_percent: u.cpu.to_f32(), memory_bytes: u.memory, process_count: all.len().to_u32(), uptime_secs: (std.num.max(proc.jobs.now_ms() - began, 0) / 1000).to_u64(), cwd_now: dir, foreground: front, processes: all,
+    }
+}

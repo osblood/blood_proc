@@ -1,0 +1,19 @@
+namespace process
+
+test "a bell wakes, however often it rang, and then is quiet" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc } {
+        let b = Bell.new()?
+        // More than fits in the pipe: the last ones are lost, and nobody waits.
+        for _ in 0..70000 { b.ring() }
+        let p = std.sys.Poll.open()?
+        std.sys.Poll.register(mut p, b.hears, std.sys.Token { raw: 5 }, std.sys.Interest.of(.Readable))?
+        let events: Vec<std.sys.PollEvent> = []
+        assert std.sys.Poll.wait(mut p, mut events, .Some(0))? == 1 && events[0].token.raw == 5
+        b.quiet()
+        assert std.sys.Poll.wait(mut p, mut events, .Some(0))? == 0
+        b.ring()
+        assert std.sys.Poll.wait(mut p, mut events, .Some(1000000000))? == 1
+        std.sys.Poll.close(mut p)?
+        b.close()
+    }
+}

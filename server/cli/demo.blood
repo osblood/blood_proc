@@ -1,0 +1,19 @@
+/// `system demo`: services that need each other, and jobs that end well and badly. They run anywhere: each is a small shell script.
+namespace proc.cli
+
+priv fn small(name: str, script: str, what: str) -> proc.jobs.ExecSpec { proc.jobs.ExecSpec { name: name.clone(), script: script.clone(), interpreter: .Bash, description: what.clone(), tags: ["demo"], stop_signal: "SIGTERM", stop_timeout_ms: 10000, log_level_max: 5 } }
+
+priv fn demo() needs { proc.jobs.JobsApi, proc.jobs.JobsRows, Term } fails { Trouble } {
+    Term.say("Populating demo environment via RPC...")
+    let all: Vec<(str, Vec<str>, str)> = [("demo-network", [], "The network is up"), ("demo-database", ["demo-network"], "The database answers"), ("demo-api", ["demo-database"], "The API answers"), ("demo-web", ["demo-api"], "The web page is there")]
+    for (name, needs_, says) in all {
+        let p = small(name, "while true; do echo '$says'; sleep 5; done", says)
+        p.is_process = true
+        let _ = proc.jobs.JobsRows.service_set(proc.jobs.Service { name: name.clone(), description: "$says (demo)", status: .Start, restart: .OnFailure, class: .User, processes: [p], dependency_names: needs_.clone(), tags: ["demo"] }) catch { f => fail because("Failed to populate demo", f) }
+    }
+    // The last one brings up all that it requires.
+    let _ = proc.jobs.JobsApi.service_start("demo-web") catch { f => fail because("Failed to populate demo", f) }
+    let jobs: Vec<proc.jobs.ExecSpec> = [small("demo-report", "for i in 1 2 3; do echo \"page $$i\"; sleep 1; done", "It ends well"), small("demo-check", "echo 'nobody answers' >&2; exit 3", "It fails"), small("demo-backup", "echo 'copied 12 files'", "It ends well, at once")]
+    let _ = proc.jobs.JobsApi.run_quick_submit(proc.jobs.RunSpec { name: "demo", jobs: jobs.clone(), max_concurrency: 5, tags: ["demo"] }) catch { f => fail because("Failed to populate demo", f) }
+    Term.say("  Services created: ${all.len()}\n  Jobs created: ${jobs.len()}\n\nDemo environment ready. `service list` shows the services, `run list` the jobs. `service remove demo-network` takes all services away again.")
+}

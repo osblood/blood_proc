@@ -1,0 +1,90 @@
+/// Who may open, see and use which terminal. Without a rule, an admin may use his own sessions, and this box all.
+namespace proc.jobs
+
+pub const RIGHTS_SECRET: str = "HERO_PROC_PTY_ACL"
+pub const POLICY_SECRET: str = "HERO_PROC_PTY_POLICY"
+const ALL_RIGHTS: Vec<str> = ["open", "list", "view", "write", "takeover", "signal", "close", "admin"]
+/// Who this box itself is, as an owner of sessions.
+pub const LOCAL: str = "local"
+
+/// `sessions`: `own`, `*`, or a pattern for their names.
+@derive(std.Json) pub struct Rule { pub principal: str, pub rights: Vec<str> = [], pub sessions: str = "own" }
+/// What somebody else than this box may start.
+@derive(std.Json) pub struct Policy { pub allowed_programs: Vec<str> = [], pub allowed_cwd_roots: Vec<str> = [], pub allowed_env: Vec<str> = [] }
+pub struct Rights { pub rules: Vec<Rule> = [], pub policy: Policy = Policy {} }
+
+/// Who asks for a terminal.
+pub struct Asker { pub who: str, pub admin: bool }
+
+/// Rules that cannot be read, or name a right that there is not, keep out everybody but this box. (In Rust they count as no
+/// rules, and then each administrator may do all that one rule was there to forbid.)
+pub fn rights_of(rules: str, policy: str) -> Rights {
+    let all: Vec<Rule> = if rules.trim() == "" { [] } else { std.json.decode<Vec<Rule>>(rules) catch { _ => return only_us() } }
+    let known = true
+    for x in all { for w in x.rights { if !ALL_RIGHTS.contains(w) { known = false } } }
+    let p = if policy.trim() == "" { Policy {} } else { std.json.decode<Policy>(policy) catch { _ => return only_us() } }
+    if known { Rights { rules: all, policy: p } } else { only_us() }
+}
+
+/// When the rules cannot be read: nobody but this box.
+pub fn only_us() -> Rights { Rights { rules: [Rule { principal: "peer:*" }] } }
+
+priv fn holds(x: Rule, right: str) -> bool { x.rights.contains(right) || x.rights.contains("admin") }
+
+/// Whether somebody has a right at all.
+pub fn Rights.has(r: Rights, a: Asker, right: str) -> bool {
+    let listed = false
+    for x in r.rules { if tty.fits(x.principal, a.who) { listed = true; if holds(x, right) { return true } } }
+    !listed && a.admin
+}
+
+/// Whether somebody has it for this session.
+pub fn Rights.allows(r: Rights, a: Asker, right: str, name: str, owner: str) -> bool {
+    let listed = false
+    for x in r.rules {
+        if !tty.fits(x.principal, a.who) { continue }
+        listed = true
+        if holds(x, right) && (if x.sessions == "own" { owner == a.who } else { tty.fits(x.sessions, name) }) { return true }
+    }
+    !listed && a.admin && (a.who == LOCAL || owner == a.who)
+}
+
+pub fn Rights.need(r: Rights, a: Asker, right: str) fails { tty.Trouble } { if !r.has(a, right) { fail tty.Trouble.Unauthorized { text: "${a.who} may not $right" } } }
+pub fn Rights.need_for(r: Rights, a: Asker, right: str, name: str, owner: str) fails { tty.Trouble } { if !r.allows(a, right, name, owner) { fail tty.Trouble.Unauthorized { text: "${a.who} may not $right session '$name'" } } }
+
+/// Checks what a caller from outside wants to start. `dir` is a real path, without links.
+pub fn Policy.check(p: Policy, shells: Vec<str>, home: str, program: str, dir: str, env: Map<str, str>) fails { tty.Trouble } {
+    let base = std.path.file_name(program) ?? program
+    let fits = false
+    for x in shells { if tty.fits(x, program) || tty.fits(x, base) { fits = true } }
+    for x in p.allowed_programs { if tty.fits(x, program) || tty.fits(x, base) { fits = true } }
+    if !fits { fail tty.Trouble.Unauthorized { text: "program '$program' is not in the allowed programs for remote peers" } }
+    if dir != "" {
+        let inside = false
+        let roots: Vec<str> = if p.allowed_cwd_roots.is_empty() { [home.clone()] } else { [in_home(x, home) for x in p.allowed_cwd_roots] }
+        for root in roots { if root != "" && (dir == root || dir.starts_with("$root/")) { inside = true } }
+        if !inside { fail tty.Trouble.Unauthorized { text: "working directory '$dir' is outside the allowed roots" } }
+    }
+    let names: Vec<str> = if p.allowed_env.is_empty() { ["LANG", "LC_*"] } else { p.allowed_env.clone() }
+    for k in env.keys() {
+        let known = false
+        for n in names { if tty.fits(n, k) { known = true } }
+        if !known { fail tty.Trouble.Unauthorized { text: "environment variable '$k' is not allowed for remote peers" } }
+    }
+}
+
+/// `~` and `~/x`.
+pub fn in_home(path: str, home: str) -> str { if path == "~" || path.starts_with("~/") { "$home${path[1..path.len()]}" } else { path.clone() } }
+
+/// The shells that people may log in with, from /etc/shells.
+pub fn shells_in(text: str) -> Vec<str> {
+    let out = [l.trim().clone() for l in text.split("\n") if l.trim().starts_with("/")]
+    if !out.contains("/bin/sh") { out.push("/bin/sh") }
+    out
+}
+
+/// The shell of a user in /etc/passwd.
+pub fn shell_in(passwd: str, uid: str) -> str {
+    for line in passwd.split("\n") { let f = line.split(":"); if f.len() >= 7 && f[2] == uid { return f[6].trim().clone() } }
+    ""
+}

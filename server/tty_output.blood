@@ -1,0 +1,150 @@
+/// What comes out of a terminal: kept, shown to who follows, and written in the log line by line.
+namespace proc.jobs
+
+pub fn pty_topic(id: i64) -> str { "pty/$id" }
+pub fn terminal_topic(id: i64) -> str { "terminal/$id" }
+
+@derive(std.Json) priv struct OutputEvent { priv incarnation: str, priv r#from: str, priv data_b64: str }
+@derive(std.Json) priv struct ModesEvent { priv icanon: bool, priv echo: bool, priv isig: bool, priv iexten: bool, priv at_offset: str }
+@derive(std.Json) priv struct ResizeEvent { priv cols: u16, priv rows: u16, priv geometry_gen: str, priv at_offset: str }
+@derive(std.Json) priv struct LeaseEvent { priv writer_epoch: str, priv attachment_id: Option<str>, priv principal: Option<str> }
+@derive(std.Json) priv struct StateEvent { priv state: str, priv reason: str }
+@derive(std.Json) priv struct ExitEvent { priv code: i64, priv final_offset: str }
+@derive(std.Json) priv struct TextEvent { priv name: str, priv text: str }
+@derive(std.Json) priv struct NameEvent { priv name: str }
+
+/// Keeps a part of the output, and gives back what of it belongs in the log.
+pub fn hear_tty(id: i64, part: [u8], now: i64) -> Vec<u8> needs { Ttys, Audience, rpcbin.Live } {
+    let modes = Ttys.modes(id)
+    let clean: Vec<u8> = []
+    let at: u64 = 0
+    let number: u64 = 0
+    let changed: Option<Sampled> = .None
+    let bytes = part.to_vec()
+    let wants_text = Audience.hears(terminal_topic(id))
+    let text = ""
+    let _ = Ttys.tty(id) { mut t =>
+        let asked = t.questions.answers(bytes)
+        // Whoever types has a terminal that answers for itself.
+        if !t.seats.has_writer(now.to_u64()) { for a in asked { if t.push(std.bytes.of_str(a), now) { t.counted.answers += 1 } } }
+        clean = t.echoes.without(bytes)
+        at = t.ring.end()
+        number = t.number
+        t.ring.push(clean)
+        t.screen.feed(clean)
+        let events: Vec<vt.Event> = []
+        t.screen.drain_events(mut events)
+        t.output_at = now
+        if wants_text { text = t.letters.take(clean) }
+        if modes is .Some(m) {
+            let same = if t.modes is .Some(s) { s.modes == m } else { false }
+            if !same { let s = Sampled { modes: m, at: t.ring.end() }; t.modes = .Some(s); changed = .Some(s) }
+        }
+    }
+    let _ = Ttys.flush(id)
+    let topic = pty_topic(id)
+    if Audience.hears(topic) {
+        if changed is .Some(s) { rpcbin.Live.publish(topic, "pty.termios", std.json.encode(ModesEvent { icanon: s.modes.icanon, echo: s.modes.echo, isig: s.modes.isig, iexten: s.modes.iexten, at_offset: "${s.at}" })) }
+        if !clean.is_empty() { rpcbin.Live.publish(topic, "pty.output", std.json.encode(OutputEvent { incarnation: "$number", r#from: "$at", data_b64: std.enc.base64_str(clean, .Standard) })) }
+    }
+    if text != "" { rpcbin.Live.publish(terminal_topic(id), "term.output", std.json.encode(TextEvent { name: name_of_tty(id), text })) }
+    clean
+}
+
+/// Lines as the log has them: a terminal ends them with `\r\n`, and empty ones say nothing.
+pub fn tty_lines(lines: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for l in lines { let x = if l.ends_with("\r") { l[0..l.len() - 1].clone() } else { l.clone() }; if x != "" { out.push(x) } }
+    out
+}
+
+/// A job with a terminal, that is no session, is `jobs/<sid>` in the tree.
+pub fn name_of_tty(id: i64) -> str needs { Ttys } {
+    let name = "jobs/${sid_of(id)}"
+    Ttys.hall() { mut h => if h.sessions.lookup(id) is .Some(s) { name = s.name.clone() } }
+    name
+}
+
+pub fn end_tty(id: i64, code: i64, now: i64) needs { Ttys, Audience, rpcbin.Live } {
+    Ttys.close(id)
+    let end: u64 = 0
+    let _ = Ttys.tty(id) { mut t => end = t.ring.end(); t.gone = .Some(Gone { code, at: now, end }) }
+    if Audience.hears(pty_topic(id)) {
+        rpcbin.Live.publish(pty_topic(id), "pty.state", std.json.encode(StateEvent { state: "exited", reason: "exit code $code" }))
+        rpcbin.Live.finish(pty_topic(id), "pty.exit", std.json.encode(ExitEvent { code, final_offset: "$end" }))
+    }
+    if Audience.hears(terminal_topic(id)) { rpcbin.Live.finish(terminal_topic(id), "term.exit", std.json.encode(NameEvent { name: name_of_tty(id) })) }
+    Ttys.hall() { mut h => let _ = h.sessions.remove(id) }
+}
+
+/// For who starts to follow a terminal that is over.
+pub fn tell_tty_over(id: i64) needs { Ttys, Audience, rpcbin.Live, std.tasks.Tasks } {
+    std.tasks.sleep(std.time.millis(300)) catch { _ => return }
+    let gone: Option<Gone> = .None
+    let _ = Ttys.tty(id) { mut t => gone = t.gone }
+    if gone is .Some(g) && Audience.hears(pty_topic(id)) { rpcbin.Live.finish(pty_topic(id), "pty.exit", std.json.encode(ExitEvent { code: g.code, final_offset: "${g.end}" })) }
+}
+
+/// Another size: the program gets a signal, and all who look see from which byte on. None: there is no terminal.
+pub fn resize_live(id: i64, cols: u16, rows: u16) -> Option<Resized> needs { Ttys, Audience, rpcbin.Live } {
+    let c = cols_of(cols)
+    let r = rows_of(rows)
+    if !Ttys.resize(id, c, r) { return .None }
+    let done: Option<Resized> = .None
+    let _ = Ttys.tty(id) { mut t =>
+        t.geometry += 1
+        let x = Resized { number: t.geometry, cols: c, rows: r, cols_before: t.cols, rows_before: t.rows, at: t.ring.end() }
+        t.cols = c
+        t.rows = r
+        t.screen.resize(r.to_u64(), c.to_u64())
+        if t.resizes.len() >= RESIZES_MOST { let _ = t.resizes.remove(0) ?? x }
+        t.resizes.push(x)
+        done = .Some(x)
+    }
+    if done is .Some(x) && Audience.hears(pty_topic(id)) { rpcbin.Live.publish(pty_topic(id), "pty.resize", std.json.encode(ResizeEvent { cols: x.cols, rows: x.rows, geometry_gen: "${x.number}", at_offset: "${x.at}" })) }
+    done
+}
+
+pub fn tell_lease(id: i64, now: i64) needs { Ttys, Audience, rpcbin.Live } {
+    if !Audience.hears(pty_topic(id)) { return }
+    let e = LeaseEvent { writer_epoch: "0", attachment_id: .None, principal: .None }
+    let _ = Ttys.tty(id) { mut t =>
+        e.writer_epoch = "${t.seats.epoch()}"
+        if t.seats.lease(now.to_u64()) is .Some(l) { e.attachment_id = .Some(l.seat.clone()); e.principal = .Some(l.who.clone()) }
+    }
+    rpcbin.Live.publish(pty_topic(id), "pty.lease", std.json.encode(e))
+}
+
+pub fn tidy_ttys(now: i64) needs { Ttys, Keeper } {
+    let alone: Vec<i64> = []
+    let busy: Vec<i64> = []
+    Ttys.hall() { mut h =>
+        if h.all.is_empty() { return }
+        h.tidy(now)
+        alone = h.left_alone(now)
+        for id in h.all.keys() { if h.all.get_view(id) is .Some(t) && t.waiting.len() > 0 { busy.push(id) } }
+    }
+    for id in busy { let _ = Ttys.flush(id) }
+    for id in alone { Keeper.later(.HangUp { id }) }
+}
+
+/// Tells programs that their terminal is gone, and gives them a second to end. A shell does not listen to SIGTERM.
+pub fn hang_up(pids: Vec<i32>) needs { std.sys.Fs, std.sys.Clock, std.sys.ProcSys } {
+    let all: Vec<i32> = []
+    for pid in pids { if pid > 1 { for x in process.below(pid) { all.push(x) }; all.push(pid) } }
+    for pid in all { let _ = process.signal(pid, 1, false) }
+    let until = now_ms() + 1000
+    while now_ms() < until {
+        let left = false
+        for pid in all { if process.is_live(pid, .None) { left = true } }
+        if !left { return }
+        std.sys.Clock.sleep(std.time.millis(20))
+    }
+}
+
+pub fn hang_up_job(id: i64) needs { sql.Db, Ttys, Keeper, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.ProcSys } {
+    let pid: i32 = 0
+    let _ = Ttys.tty(id) { mut t => if t.gone is .None { pid = t.pid } }
+    hang_up([pid])
+    try { if job_row(id)? is .Some(j) && !is_final(status_of(j.phase)) { stop_job(j, true)? } } catch { rpcbin.Fault { text, .. } => say("job $id: $text") }
+}

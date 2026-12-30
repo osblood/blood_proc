@@ -1,0 +1,51 @@
+/// The filters of `_find` and `_page`: every field that is given must fit. Of a list one item must fit.
+namespace proc.jobs
+
+priv fn text(f: Option<rpcbin.TextFilter>, x: str) -> bool { if f is .Some(t) { t.passes(x) } else { true } }
+priv fn some(f: Option<rpcbin.TextFilter>, x: Option<str>) -> bool { text(f, x ?? "") }
+priv fn item(f: Option<rpcbin.TextFilter>, xs: Vec<str>) -> bool {
+    let .Some(t) = f else { return true }
+    for x in xs { if t.passes(x) { return true } }
+    false
+}
+priv fn word(f: Option<rpcbin.WordFilter>, x: str) -> bool { if f is .Some(t) { t.passes(x) } else { true } }
+priv fn number(f: Option<rpcbin.NumFilter>, x: f64) -> bool { if f is .Some(t) { t.passes(x) } else { true } }
+/// A number that is not there fits no filter.
+priv fn known(f: Option<rpcbin.NumFilter>, x: Option<f64>) -> bool { let .Some(t) = f else { return true }; if x is .Some(n) { t.passes(n) } else { false } }
+priv fn port(f: Option<rpcbin.NumFilter>, xs: Vec<u16>) -> bool {
+    let .Some(t) = f else { return true }
+    for x in xs { if t.passes(x.to_f64()) { return true } }
+    false
+}
+priv fn flag(f: Option<rpcbin.FlagFilter>, x: bool) -> bool { if f is .Some(t) { t.passes(x) } else { true } }
+
+pub fn job_fits(f: JobFindParams, x: Job) -> bool {
+    let code: Option<f64> = if x.exit_code is .Some(n) { .Some(n.to_f64()) } else { .None }
+    let pid: Option<f64> = if x.pid is .Some(n) { .Some(n.to_f64()) } else { .None }
+    let generation: Option<f64> = if x.generation is .Some(n) { .Some(n.to_f64()) } else { .None }
+    let cpu: Option<f64> = if x.cpu_time_ms is .Some(n) { .Some(n.to_f64()) } else { .None }
+    let rss: Option<f64> = if x.max_rss_kb is .Some(n) { .Some(n.to_f64()) } else { .None }
+    let owner = if x.owner is .Some(o) { store.word(o) } else { "" }
+    text(f.name, x.name) && text(f.description, x.description) && text(f.target, x.target) && some(f.remote_sid, x.remote_sid) && word(f.status, store.word(x.status)) && number(f.attempt, x.attempt.to_f64())
+        && known(f.exit_code, code) && text(f.error, x.error) && item(f.tags, x.tags) && known(f.pid, pid) && some(f.service_sid, x.service_sid) && some(f.run_sid, x.run_sid) && word(f.owner, owner)
+        && known(f.generation, generation) && some(f.submitter, x.submitter) && flag(f.is_process, x.is_process) && flag(f.tty, x.tty) && flag(f.archived, x.archived) && text(f.step, x.step)
+        && number(f.steps_done, x.steps_done.to_f64()) && number(f.steps_total, x.steps_total.to_f64()) && known(f.cpu_time_ms, cpu) && known(f.max_rss_kb, rss) && number(f.run_count, x.run_count.to_f64())
+}
+
+pub fn stats_fit(f: JobStatsFindParams, x: JobStats) -> bool {
+    text(f.job_sid, x.job_sid) && number(f.cpu_percent, x.cpu_percent.to_f64()) && number(f.memory_bytes, x.memory_bytes.to_f64()) && number(f.uptime_secs, x.uptime_secs.to_f64()) && number(f.stats_samples, x.stats_samples.to_f64())
+}
+
+pub fn run_fits(f: RunFindParams, x: Run) -> bool {
+    // A run has no service: who asks for those of one gets none.
+    f.service_sid is .None && text(f.name, x.name) && word(f.status, store.word(x.status)) && item(f.job_sequence, x.job_sequence) && item(f.dependencies, x.dependencies) && flag(f.archived, x.archived) && item(f.tags, x.tags)
+        && number(f.max_concurrency, x.max_concurrency.to_f64()) && flag(f.cleanup_on_success, x.cleanup_on_success) && flag(f.archive_on_finish, x.archive_on_finish) && some(f.submitter, x.submitter)
+}
+
+pub fn schedule_fits(f: ScheduleFindParams, x: Schedule) -> bool { text(f.name, x.name) && flag(f.enabled, x.enabled) && number(f.active_jobs, x.active_jobs.to_f64()) && item(f.tags, x.tags) }
+
+pub fn service_fits(f: ServiceFindParams, x: Service) -> bool {
+    text(f.name, x.name) && text(f.description, x.description) && word(f.status, store.word(x.status)) && word(f.restart, store.word(x.restart)) && word(f.class, store.word(x.class)) && flag(f.critical, x.critical)
+        && item(f.dependency_names, x.dependency_names) && item(f.after, x.after ?? []) && item(f.wants, x.wants ?? []) && item(f.conflicts, x.conflicts ?? []) && item(f.sockets, x.sockets)
+        && port(f.ipv6_ports, x.ipv6_ports) && port(f.ipv4_ports, x.ipv4_ports) && flag(f.require_ready, x.require_ready) && flag(f.handover, x.handover ?? false) && item(f.tags, x.tags) && item(f.secrets, x.secrets ?? [])
+}

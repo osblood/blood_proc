@@ -1,0 +1,118 @@
+/// What the admins of this Hero are told: a service crashed or is down, a run is over, a job took too long.
+/// hero_communicator keeps the notices. Nothing here waits for it, and the text never quotes what a process wrote: that can hold a secret.
+namespace proc.notices
+
+priv const SOURCE: str = "hero_proc"
+priv const COMMUNICATOR: str = "hero_communicator"
+
+/// The same notice again within this time is dropped: a crash loop is one notice.
+priv const AGAIN_MS: i64 = 300000
+/// At most so many within `WINDOW_MS`, whatever they are about.
+priv const MOST: u64 = 30
+priv const WINDOW_MS: i64 = 60000
+
+/// Whoever follows a run with this tag sees its end there.
+pub const QUIET: str = "quiet"
+
+@derive(Copy) pub enum Weight { High, Normal, Low }
+
+/// `about` is the name of a service, or the sid of a run or job.
+pub struct Notice { pub kind: str, pub weight: Weight, pub title: str, pub text: str, pub href: str, pub about: str }
+
+/// A name as it may stand in a text: no marks of a link, and no address.
+fn plain(name: str) -> str {
+    let clean: Vec<u8> = []
+    for b in std.bytes.of_str(name) { clean.push(if b < 32 || b == 127 || "[]()<>\"`".contains(std.text.from_utf8_lossy([b])) { ' ' } else { b }) }
+    let out: Vec<str> = []
+    for w in std.text.from_utf8_lossy(clean).split(" ") {
+        if w == "" || w.contains("://") || std.text.lower(w).starts_with("www.") { continue }
+        out.push(w.clone())
+    }
+    std.text.join(out, " ")
+}
+
+/// A value in an address.
+fn escaped(v: str) -> str {
+    let digits = "0123456789ABCDEF"
+    let out: Vec<u8> = []
+    for b in std.bytes.of_str(v) {
+        let free = (b >= '0' && b <= '9') || (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || b == '_' || b == '-' || b == '.' || b == '~'
+        if free { out.push(b) } else { out.push('%'); out.push(digits.byte((b >> 4).to_u64())); out.push(digits.byte((b & 15).to_u64())) }
+    }
+    std.text.from_utf8_lossy(out)
+}
+
+priv fn service(kind: str, weight: Weight, name: str, title: str, text: str) -> Notice {
+    Notice { kind: "service.$kind", weight: weight, title: "${plain(name)} $title", text: text.clone(), href: "hero.proc/service?name=${escaped(name)}", about: name.clone() }
+}
+
+pub fn crashed(name: str, attempt: i64, most: i64) -> Notice { service("crashed", .Low, name, "stopped and is being restarted", "It stopped on its own. Your Hero restarts it, try $attempt of $most.") }
+
+/// Nobody saw how it ended.
+pub fn found_dead(name: str) -> Notice { service("crashed", .Normal, name, "was found stopped", "Its process was no longer running. Open it to see what it last wrote.") }
+
+pub fn failed(name: str) -> Notice { service("failed", .High, name, "is down", "It kept stopping and was restarted as often as allowed. It stays down until you start it again.") }
+
+pub fn critical_down(name: str) -> Notice { service("critical_down", .High, name, "is down, and your Hero needs it", "It is marked critical and kept stopping. Start it again once the cause is fixed.") }
+
+pub fn down(name: str) -> Notice { service("down", .High, name, "stopped and stays down", "Its restart setting says not to restart it. Start it again when you need it.") }
+
+pub fn unhealthy(name: str) -> Notice { service("unhealthy", .Normal, name, "stopped answering", "It was running but did not answer its health check, so it is being restarted.") }
+
+priv fn counted(n: u64, what: str) -> str { if n == 1 { "1 $what" } else { "$n ${what}s" } }
+
+pub fn run_done(sid: str, name: str, total: u64) -> Notice {
+    Notice { kind: "job.done", weight: .Normal, title: "${plain(name)} finished", text: "All ${counted(total, "step")} of the run went through.", href: "hero.proc/run?sid=${escaped(sid)}", about: sid.clone() }
+}
+
+pub fn run_failed(sid: str, name: str, bad: u64, total: u64) -> Notice {
+    Notice { kind: "job.failed", weight: .High, title: "${plain(name)} failed", text: "$bad of its ${counted(total, "step")} did not go through.", href: "hero.proc/run?sid=${escaped(sid)}", about: sid.clone() }
+}
+
+pub fn job_failed(sid: str, name: str) -> Notice {
+    Notice { kind: "job.failed", weight: .High, title: "${plain(name)} failed", text: "It was tried as often as allowed and did not go through.", href: "hero.proc/job?sid=${escaped(sid)}", about: sid.clone() }
+}
+
+/// 90 seconds, 5 minutes, 2 hours.
+fn span(ms: u64) -> str {
+    let s = std.num.max((ms + 999) / 1000, 1)
+    if s % 3600 == 0 { counted(s / 3600, "hour") } else if s % 60 == 0 { counted(s / 60, "minute") } else { counted(s, "second") }
+}
+
+pub fn timed_out(sid: str, name: str, limit_ms: u64) -> Notice {
+    Notice { kind: "job.timeout", weight: .Normal, title: "${plain(name)} ran out of time", text: "It ran longer than its ${span(limit_ms)} limit and was stopped.", href: "hero.proc/job?sid=${escaped(sid)}", about: sid.clone() }
+}
+
+/// Which notices go out. Closed until [[Gate.open]]: a server beside another one tells nobody.
+pub struct Gate { priv is_open: bool = false, priv last: Map<str, i64> = Map.new(), priv sent: Vec<i64> = [] }
+
+pub fn Gate.new() -> Gate { Gate {} }
+pub fn Gate.open(mut g: Gate) { g.is_open = true }
+
+pub fn Gate.admits(mut g: Gate, n: Notice, now: i64) -> bool {
+    // Its own trouble cannot be told through itself.
+    if !g.is_open || (n.kind.starts_with("service.") && n.about == COMMUNICATOR) { return false }
+    g.sent = [t for t in g.sent if now - t < WINDOW_MS]
+    let key = "${n.kind}\n${n.about}\n${n.title}"
+    if g.sent.len() >= MOST || (g.last.lookup(key) is .Some(t) && now - t < AGAIN_MS) { return false }
+    if g.last.len() > 1024 {
+        let kept: Map<str, i64> = Map.new()
+        for (k, t) in g.last.entries() { if now - t < AGAIN_MS { let _ = kept.insert(k.clone(), t) } }
+        g.last = kept
+    }
+    let _ = g.last.insert(key, now)
+    g.sent.push(now)
+    true
+}
+
+/// Hands it to hero_communicator, for every admin of this Hero. What goes wrong is one line in our log.
+pub fn send(n: Notice) needs { proc.jobs.Router, std.sys.Net, std.sys.Stdio } {
+    let weight: proc.communicator.NotifyPriority = match n.weight { .High => .High, .Normal => .Normal, .Low => .Low }
+    let req = proc.communicator.NotifyRaiseReq { kind: n.kind.clone(), priority: weight, title: n.title.clone(), text: n.text.clone(), source: SOURCE, href: n.href.clone(), ref_sid: n.about.clone() }
+    try {
+        let peer = proc.jobs.enter(COMMUNICATOR)?
+        let said = try { provide { proc.communicator.NotifyCalls.Remote(peer) } { proc.communicator.NotifyCalls.notify_raise(req)? } }
+        proc.jobs.leave(peer)
+        if said is .Err(e) { fail e }
+    } catch { rpcbin.Fault { text, .. } => proc.jobs.say("the notice ${n.kind} about ${n.about} is not sent: $text") }
+}

@@ -1,0 +1,62 @@
+# hero_proc.logs — structured log storage, queries & live SSE
+
+# ascending order: debug(0)..error(5)
+LogLevel = "debug" | "info" | "notice" | "warning" | "critical" | "error"
+
+# one stored log line
+LogEntry = {
+  logid:     u32      # store-assigned id; ignored on insert
+  src:       str      # dotted path, e.g. "svc.job"
+  tags:      [str]
+  epoch:     otime    # entry time
+  level:     LogLevel
+  loglevel?: u8       # DEPRECATED 0..5 mirror of level
+  error:     bool     # true marks an error line (stderr or error-level)
+  content:   str
+  job_sid:   str      # ""=not from job
+}
+
+# fields ANDed; ?=unconstrained
+LogFilter = {
+  src?:          str      # dotted prefix; trailing * wildcard allowed
+  tags?:         [str]    # all required
+  epoch_from?:   otime
+  epoch_to?:     otime
+  level_max?:    LogLevel
+  level_min?:    LogLevel # applied before limit/offset
+  loglevel_max?: u8       # DEPRECATED 0..5 fallback
+  loglevel_min?: u8       # DEPRECATED 0..5 fallback
+  error_only?:   bool
+  limit?:        u32      # ?=1000; 0=server cap
+  offset?:       u32
+  job_sids?:     [str]
+  service?:      str      # expands <name> + <name>_*
+  contains?:     str      # case-insensitive; refused by log_delete
+}
+
+# SSE query params (?service=, ?job=); neither=all lines
+LogStreamArgs = {
+  service?: str # <name> + <name>_*
+  job?:     str # job sid
+}
+
+service LogService {
+  version:     "0.6.0"
+  description: "Query, insert, and manage hero_proc log entries."
+
+  log_find(filter: LogFilter)           -> [LogEntry] # log entries matching a filter, full records (src, level, tags, epoch, job_sid); limit default 1000
+  log_find_content(filter: LogFilter)   -> [str]      # only the content text of entries matching a filter; use log_find when metadata is needed
+  log_tail(filter: LogFilter)           -> [str]      # content lines of the filter, bounded by filter.limit (same query as log_find_content)
+  log_insert(entry: LogEntry)           -> str        # write one entry; returns assigned id
+  log_insert_batch(entries: [LogEntry]) -> [str]      # returns assigned ids
+  log_count(filter: LogFilter)          -> u64        # number of entries matching a filter
+  log_sources(force_refresh: bool)      -> [str]      # cached 5s; force_refresh flushes pending
+  log_sources_children(prefix: str)     -> [str]      # immediate child segments
+  log_delete(filter: LogFilter)         -> u32        # delete whole sources (src/service/job_sids, optional epoch_to cutoff); returns count; refuses level, tags, contains, offset filters
+
+  # SSE GET /events?job_sid=<sid>; events: log.line, log.lagged, log.done
+  log_stream_job(job_sid: str) @sse(emits = ["log.line", "log.lagged", "log.done"], filter = "job_sid", done = "log.done")
+
+  # SSE GET /api/logs/events?service=|job=; events: log.entry, log.lagged, log.done
+  log_stream(req: LogStreamArgs) @sse(emits = ["log.entry", "log.lagged", "log.done"], filter = "service", done = "log.done")
+}

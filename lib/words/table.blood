@@ -1,0 +1,89 @@
+/// The commands of a program as a table. From the table comes what was typed, what is wrong with it, the help and the completion.
+namespace words
+
+/// A word that stands by itself: `service status NAME`.
+pub struct Place {
+    pub name: str,
+    pub line: str = "",
+    pub must: bool = true,
+    /// It takes all that follows, also what begins with `-`.
+    pub rest: bool = false,
+    /// It must not be there when this option is, and must be when it is not.
+    pub unless: str = "",
+}
+
+/// An option. Without `value` it is only there or not.
+pub struct Mark {
+    pub long: str = "",
+    pub short: str = "",
+    /// How the help calls what follows it.
+    pub value: str = "",
+    pub line: str = "",
+    /// Only one of these.
+    pub among: Vec<str> = [],
+    pub usual: str = "",
+    /// It is a whole number, up to this.
+    pub most: Option<u64> = .None,
+    pub many: bool = false,
+    /// Commas separate more than one.
+    pub commas: bool = false,
+    pub must: bool = false,
+    /// It must be there when this option is not.
+    pub unless: str = "",
+    pub needs: str = "",
+    pub not_with: Vec<str> = [],
+    /// It works, and the help does not have it.
+    pub hidden: bool = false,
+}
+
+pub struct Command {
+    /// All its words: `ssh key list`.
+    pub path: str,
+    pub line: str,
+    /// Another last word for the same: `ls`.
+    pub also: str = "",
+    pub hidden: bool = false,
+    /// The program decides what it means.
+    pub tag: bool = false,
+    pub places: Vec<Place> = [],
+    pub marks: Vec<Mark> = [],
+}
+
+pub struct Group { pub path: str, pub line: str, pub also: str = "" }
+
+pub struct Program {
+    pub name: str,
+    pub groups: Vec<Group>,
+    pub commands: Vec<Command>,
+    /// For every command, and also before it.
+    pub marks: Vec<Mark> = [],
+}
+
+/// The name in `Got`: `sort` of `--sort`, `L` of `-L`.
+pub fn Mark.key(m: Mark) -> str { if m.long == "" { m.short.clone() } else { m.long.clone() } }
+pub fn Mark.shown(m: Mark) -> str { "${if m.long == "" { "-${m.short}" } else { "--${m.long}" }}${if m.value == "" { "" } else { " <${m.value}>" }}" }
+
+/// The command that is called this, with the names that groups and commands have beside their own.
+pub fn Program.command(p: Program, path: str) -> Option<Command> {
+    for c in p.commands { if c.path == path || (c.also != "" && other_name(c.path, c.also) == path) { return .Some(c.clone()) } }
+    .None
+}
+
+pub fn Program.group(p: Program, path: str) -> Option<Group> {
+    for g in p.groups { if g.path == path || (g.also != "" && other_name(g.path, g.also) == path) { return .Some(g.clone()) } }
+    .None
+}
+
+priv fn other_name(path: str, last: str) -> str { let before = above(path); if before == "" { last.clone() } else { "$before $last" } }
+
+/// `ssh key` of `ssh key list`.
+pub fn above(path: str) -> str { let parts = std.text.split(path, " "); std.text.join([parts[i].clone() for i in 0..parts.len() - 1], " ") }
+pub fn last(path: str) -> str { let parts = std.text.split(path, " "); parts[parts.len() - 1].clone() }
+
+/// What can follow `path`, each with its line. What is hidden is not there.
+pub fn Program.below(p: Program, path: str) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    for g in p.groups { if above(g.path) == path { out.push((last(g.path), g.line.clone())) } }
+    for c in p.commands { if above(c.path) == path && !c.hidden { out.push((last(c.path), c.line.clone())) } }
+    out
+}

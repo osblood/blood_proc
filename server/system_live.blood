@@ -1,0 +1,21 @@
+/// What the domain `system` does: the machine, and the supervisor itself.
+namespace proc.system
+
+pub layer SystemApi.Live: SystemApi
+    needs { sql.Db, proc.jobs.Keeper, proc.jobs.Healths, proc.jobs.Places, rpcbin.Live, process.Volumes, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Stdio, std.sys.Process, std.sys.ProcSys, std.os.Libc }
+{
+    fn ping() -> bool fails { rpcbin.Fault } { true }
+    fn info() -> SystemInfo fails { rpcbin.Fault } { about_us() }
+    fn shutdown(force: std.Option<bool>) -> bool fails { rpcbin.Fault } { end(if force ?? false { .Kill } else { .Stop }); true }
+    fn reboot() -> bool fails { rpcbin.Fault } { end(.Again); true }
+    fn stats() -> SystemStats fails { rpcbin.Fault } { box_stats()? }
+    fn performance() -> Performance fails { rpcbin.Fault } { proc.system.performance()? }
+    fn upgrade() -> UpgradeResult fails { rpcbin.Fault } { take_new()? }
+    fn prepare_restart() -> PrepareRestartResult fails { rpcbin.Fault } { all_on_disk()? }
+    fn wipe_all() -> WipeAllResult fails { rpcbin.Fault } { wipe()? }
+    fn state() -> str fails { rpcbin.Fault } { state_text()? }
+    fn process_tree(name: std.Option<str>) -> str fails { rpcbin.Fault } { tree_text(name ?? "")? }
+    fn job_counts() -> SystemJobStats fails { rpcbin.Fault } { counts()? }
+    fn system_job_stats() -> SystemJobStats fails { rpcbin.Fault } { counts()? }
+    fn wipe_all_stream() -> rpcbin.Follow fails { rpcbin.Fault } { rpcbin.Follow { topic: WIPE } }
+}

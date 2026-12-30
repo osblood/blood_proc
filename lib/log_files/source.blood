@@ -1,0 +1,45 @@
+/// Names of sources: `core.<job>.<number>`, at most three parts, each a folder.
+namespace log_files
+
+/// Small letters and digits; all else becomes one `_`, and none at the ends.
+pub fn name_fix(name: str) -> str {
+    let out = ""
+    let low = name.lower()
+    let gap = false
+    for i in 0..low.len() {
+        let c = low.byte(i)
+        if (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') {
+            if gap && out != "" { out.push("_") }
+            gap = false
+            out.push(low[i..i + 1])
+        } else { gap = true }
+    }
+    out
+}
+
+/// Where the lines of a job are.
+pub fn job_src(name: str, id: i64) -> str {
+    let part = name_fix(name)
+    if part == "" { "core.$id" } else { "core.$part.$id" }
+}
+
+/// A source as a caller types it: `*` or a dot at the end is no part of it.
+pub fn prefix_of(typed: str) -> str {
+    let end = typed.len()
+    while end > 0 && typed.byte(end - 1) == '*' { end -= 1 }
+    while end > 0 && typed.byte(end - 1) == '.' { end -= 1 }
+    let parts: Vec<str> = []
+    for p in std.text.split(typed[0..end].clone(), ".") { let f = name_fix(p); if f != "" { parts.push(f) } }
+    std.text.join(parts, ".")
+}
+
+/// Whether a source is `prefix`, or below it. Every source is below nothing.
+pub fn is_under(src: str, prefix: str) -> bool { prefix == "" || src == prefix || src.starts_with("$prefix.") }
+
+/// The parts of a source, or none when it cannot be a folder here. So no source leads out of the folder of the logs.
+pub fn folder_of(root: str, src: str) -> Option<str> {
+    let parts = std.text.split(src, ".")
+    if parts.len() > 3 { return .None }
+    for p in parts { if p == "" || p.contains("/") { return .None } }
+    .Some("$root/${std.text.join(parts, "/")}")
+}

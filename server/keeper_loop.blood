@@ -1,0 +1,349 @@
+/// The loop of the keeper: a poll over all pipes, and after each wake the processes that need something.
+namespace proc.jobs
+
+/// How much is read of one pipe before another one has its turn.
+priv const PART: u64 = 65536
+/// How long the output of a process is still read after its end: a child that lives on can hold the pipe open.
+priv const DRAIN_MS: i64 = 3000
+priv const CAUSE_LINES: u64 = 8
+priv const CAUSE_CHARS: u64 = 200
+/// Between two looks at the processes, when nothing happens and when something is about to.
+/// Runs and schedules are looked at once a second.
+priv const SECOND_MS: i64 = 1000
+priv const LOOK_MS: i64 = 200
+priv const SOON_MS: i64 = 50
+priv const NOW_MS: i64 = 2
+
+/// A process that we have. A pipe is -1 when it is closed.
+pub struct Kept {
+    priv f: Fresh, priv child: bool, priv out: i32, priv err: i32, priv out_lines: process.Lines, priv err_lines: process.Lines,
+    /// The last lines of stderr: the cause, when it fails.
+    priv last: Vec<str>,
+    /// Its time is over then; 0: it has all the time it wants.
+    priv kill_at: i64,
+    priv killing: Option<process.Stop>,
+    priv closed_at: i64,
+    priv exit: Option<std.sys.Exit>,
+    priv ended_at: i64,
+    /// What is left of the group of a service, after its first process is gone.
+    priv rest: Option<process.Stop>,
+    priv rest_done: bool,
+    priv drain_until: i64,
+    /// It said already which job it is on the other node.
+    priv signed: bool,
+}
+
+priv fn kept_of(f: Fresh, child: bool) -> Kept {
+    let limit = f.spec.timeout_ms.to_i64()
+    Kept {
+        child, out: f.started.out, err: f.started.err, out_lines: process.Lines.new(), err_lines: process.Lines.new(), last: [],
+        kill_at: if limit > 0 { f.job.started_at + limit } else { 0 }, killing: .None, closed_at: 0, exit: .None, ended_at: 0, rest: .None, rest_done: false, drain_until: 0, signed: f.job.remote_sid is .Some(_) && f.started.out < 0, f: f.clone(),
+    }
+}
+
+/// No job has number 0.
+priv const BELL: u64 = 0
+
+/// The pipes of job 7 have the numbers 14 and 15.
+priv fn token(id: i64, err: bool) -> std.sys.Token { std.sys.Token { raw: id.to_u64() * 2 + if err { 1 } else { 0 } } }
+
+/// One pipe is done.
+priv fn Kept.close(mut k: Kept, err: bool, mut p: std.sys.Poller) needs { Ttys, std.sys.Poll, std.os.Libc } {
+    let fd = if err { k.err } else { k.out }
+    if fd < 0 { return }
+    std.sys.Poll.deregister(mut p, fd) ?? ()
+    if k.f.spec.tty { Ttys.close(k.f.job.id) } else { std.sys.close_raw(fd) }
+    if err { k.err = -1 } else { k.out = -1 }
+}
+
+/// What the helper of a remote job tells us is not for the log.
+priv fn Kept.without_signs(mut k: Kept, lines: Vec<str>, now: i64) -> Vec<str> needs { sql.Db, Keeper, std.sys.Stdio } {
+    let id = k.f.job.id
+    let tunnel = k.f.spec.ssh_tunnel is .Some(_)
+    let out: Vec<str> = []
+    for l in lines {
+        if tunnel && l == proc.trip.UP { proc.trip.link_up(id, now); continue }
+        if !tunnel && !k.signed && l.starts_with(proc.trip.FAR_SID) {
+            k.signed = true
+            let sid = l[proc.trip.FAR_SID.len()..l.len()].clone()
+            note_elsewhere(id, sid) catch { e => say("job $id: its number elsewhere, $sid, is not kept: ${e.text}") }
+            continue
+        }
+        out.push(l.clone())
+    }
+    out
+}
+
+/// Lines go to the log and to who follows this job.
+priv fn Kept.put(mut k: Kept, given: Vec<str>, err: bool, now: i64) needs { sql.Db, Keeper, Places, Audience, rpcbin.Live, std.sys.Fs, std.sys.Stdio } {
+    let lines = if !err && is_far(k.f.spec) && !k.f.spec.tty { k.without_signs(given, now) } else { given.clone() }
+    if lines.is_empty() { return }
+    let id = k.f.job.id
+    let stream = if err { "stderr" } else { "stdout" }
+    let tags: Vec<str> = ["job:$id"]
+    if k.f.job.attempt > 1 { tags.push("attempt:${k.f.job.attempt}") }
+    tags.push("stream:$stream")
+    for t in texts_of(k.f.job.tags_json) { if t.starts_with("flow:") || t.starts_with("run:") || t.starts_with("step:") { tags.push(t.clone()) } }
+    let src = log_files.job_src(k.f.job.action, id)
+    let rows: Vec<log_files.Line> = []
+    for line in lines {
+        rows.push(log_files.Line { src: src.clone(), at: now / 1000, level: if err { job_rules.level_of(line) } else { job_rules.INFO }, tags: tags.clone(), text: line.clone() })
+        rpcbin.Live.publish("job/$id", "log.line", std.json.encode(LineEvent { job_id: id, stream: stream.clone(), line: line.clone() }))
+        if err && line.trim() != "" { k.last.push(line.clone()) }
+    }
+    if k.last.len() > CAUSE_LINES { k.last = k.last.slice(k.last.len() - CAUSE_LINES, k.last.len()) }
+    publish_lines(rows, id, service_of(k.f.job))
+    log_files.append(logs_folder(), rows) catch { e => say("log of job $id: ${e.kind}") }
+    Keeper.copy(rows)
+}
+
+@derive(std.Json) priv struct LineEvent { priv job_id: i64, priv stream: str, priv line: str }
+@derive(std.Json, Copy) priv struct DoneEvent { priv job_id: i64 }
+
+/// Takes in what a pipe has. The poll said there is something, so this does not wait.
+priv fn Kept.read(mut k: Kept, err: bool, mut p: std.sys.Poller, now: i64) needs { sql.Db, Keeper, Places, Audience, Ttys, rpcbin.Live, std.sys.Poll, std.sys.Fs, std.sys.Stdio, std.os.Libc } {
+    let fd = if err { k.err } else { k.out }
+    if fd < 0 { return }
+    let part = std.bytes.Bytes.zeroed(PART)
+    if k.f.spec.tty {
+        let got = process.read_tty(fd, mut part.slice_mut(0, PART))
+        if got is .Some(n) {
+            if n == 0 { return }
+            let shown = hear_tty(k.f.job.id, part.view_range(0, n), now)
+            k.put(tty_lines(k.out_lines.take(shown)), false, now)
+            return
+        }
+        k.close(false, mut p)
+        k.finish_line(false, now)
+        k.closed_at = now
+        return
+    }
+    let n = std.sys.read_raw(fd, mut part.slice_mut(0, PART)) catch { _ => 0 }
+    if n > 0 {
+        let lines = if err { k.err_lines.take(part.view_range(0, n)) } else { k.out_lines.take(part.view_range(0, n)) }
+        k.put(lines, err, now)
+        return
+    }
+    k.close(err, mut p)
+    k.finish_line(err, now)
+    if k.out < 0 && k.err < 0 { k.closed_at = now }
+}
+
+priv fn Kept.finish_line(mut k: Kept, err: bool, now: i64) needs { sql.Db, Keeper, Places, Audience, Ttys, rpcbin.Live, std.sys.Fs, std.sys.Stdio } {
+    let last = if err { k.err_lines.last() } else { k.out_lines.last() }
+    if last is .Some(line) { k.put(if k.f.spec.tty { tty_lines([line.clone()]) } else { [line.clone()] }, err, now) }
+}
+
+/// Brings one process a step further. True: it is over, and its row says how.
+priv fn Kept.step(mut k: Kept, mut p: std.sys.Poller, now: i64) -> bool
+    needs { sql.Db, Keeper, Healths, Places, Audience, Ttys, rpcbin.Live, std.sys.Poll, std.sys.Fs, std.sys.Stdio, std.sys.ProcSys, std.os.Libc }
+{
+    let pid = k.f.started.pid
+    if k.exit is .None {
+        let end: Option<std.sys.Exit> = if k.child { process.ended(pid) } else if process.is_live(pid, k.f.since) { .None } else { .Some(std.sys.Exit.Unknown) }
+        if end is .Some(e) {
+            k.exit = .Some(e)
+            // Before all the waiting that follows: that is not time it ran.
+            k.ended_at = now
+            if k.f.spec.singleton { std.sys.Fs.remove(pid_file(service_of(k.f.job) ?? k.f.job.action, k.f.job.action)) ?? () }
+        } else {
+            if k.kill_at > 0 && now >= k.kill_at && k.killing is .None {
+                Keeper.mark(pid, out_of_time(k.f.spec))
+                // The end of a service is told as such, and nobody waits for a terminal.
+                if service_of(k.f.job) is .None && !k.f.spec.tty { Keeper.tell(proc.notices.timed_out(sid_of(k.f.job.id), k.f.job.action, k.f.spec.timeout_ms), now) }
+                say("job ${k.f.job.id} (${k.f.job.action}): ran longer than ${k.f.spec.timeout_ms} ms and is killed")
+                k.killing = .Some(process.begin_stop(pid, process.SIGTERM, how_to_stop(k.f.spec, false).1, false, now))
+            }
+            let killing = k.killing.clone()
+            if killing is .Some(s) { let t = s.clone(); let _ = t.is_over(now); k.killing = .Some(t) }
+            return false
+        }
+    }
+    // Whoever stops it sees to the rest of its group.
+    if Keeper.is_stopping(pid) { return false }
+    if !k.rest_done {
+        let rest = k.rest.clone()
+        if service_of(k.f.job) is .None { k.rest_done = true } else if rest is .Some(s) {
+            let t = s.clone()
+            if !t.is_over(now) { k.rest = .Some(t); return false }
+            if t.failed() { say("job ${k.f.job.id} (${k.f.job.action}): processes of its group do not stop") }
+            k.rest_done = true
+        } else if process.group_members(pid).is_empty() { k.rest_done = true } else {
+            let (signal, wait) = how_to_stop(k.f.spec, true)
+            k.rest = .Some(process.begin_stop(pid, signal, wait, true, now))
+            return false
+        }
+    }
+    if k.out >= 0 || k.err >= 0 {
+        if k.drain_until == 0 { k.drain_until = now + DRAIN_MS }
+        if now < k.drain_until { return false }
+        for err in [false, true] { if (if err { k.err } else { k.out }) >= 0 { k.close(err, mut p); k.finish_line(err, now) } }
+    }
+    k.write_end()
+    if k.f.spec.tty { end_tty(k.f.job.id, k.code(), now) }
+    rpcbin.Live.finish("job/${k.f.job.id}", "log.done", std.json.encode(DoneEvent { job_id: k.f.job.id }))
+    true
+}
+
+priv fn out_of_time(s: ExecSpec) -> str {
+    let text = "killed by the supervisor after exceeding its ${s.timeout_ms}ms run budget (timeout_ms)"
+    if s.is_process { "$text. A --process job is long-running by definition and should normally carry no run budget — see hero_proc#269" } else { text }
+}
+
+/// What stderr said last: the last line that is an error, or else the last one.
+priv fn cause_of(last: Vec<str>) -> Option<str> {
+    if last.is_empty() { return .None }
+    let pick = last[last.len() - 1].trim().clone()
+    for line in last { if job_rules.is_error(job_rules.level_of(line)) { pick = line.trim().clone() } }
+    let end: u64 = 0
+    let count: u64 = 0
+    while end < pick.len() && count < CAUSE_CHARS { end += 1; while end < pick.len() && !pick.is_char_boundary(end) { end += 1 }; count += 1 }
+    if pick == "" { return .None }
+    .Some(if end < pick.len() { "${pick[0..end]}…" } else { pick })
+}
+
+/// Its exit code; -1 when there is none. A terminal whose program was killed says 1, as hero_proc does.
+priv fn Kept.code(k: Kept) -> i64 { match k.exit { .Some(.Code { code }) => code.to_i64(), .Some(.Signal { .. }) => if k.f.spec.tty { 1 } else { -1 }, _ => -1 } }
+
+/// The row after the end: done, once more, or failed.
+priv fn Kept.write_end(mut k: Kept) needs { sql.Db, Keeper, Healths, std.sys.Stdio } {
+    let j = k.f.job
+    let code = k.code()
+    let killed = Keeper.reason(k.f.started.pid)
+    let end = Ending { id: j.id, ran: j.attempt, phase: .Succeeded, code, at: k.ended_at }
+    if code != 0 || j.is_process || killed is .Some(_) {
+        let ran = std.num.max(k.ended_at - j.started_at, 0).to_u64()
+        let stable: u64 = if k.f.spec.retry_policy is .Some(r) { r.stability_period_ms } else { 0 }
+        let spent = job_rules.spent(j.attempt.to_u32(), j.is_process, ran, stable, killed is .Some(_)).to_i64()
+        let again = !Keeper.is_draining() && budget_left(k.f.spec, spent) && may_restart(j)
+        let seen = if code == 0 { "process exited unexpectedly (exit 0)" } else { "exited with code $code" }
+        if !k.child { seen = "it ended while its supervisor started anew, so how is not known" }
+        let why = if killed is .Some(r) { r.clone() } else if cause_of(k.last) is .Some(c) { "$seen: $c" } else { seen }
+        end = Ending { phase: if again { .Retrying } else { .Failed }, error: why, next: if again { .Some(spent + 1) } else { .None }, ..end }
+    }
+    if k.f.spec.ssh_tunnel is .Some(_) { let own = "exited with code ${end.code}: "; proc.trip.link_ended(j.id, if end.error.starts_with(own) { end.error[own.len()..end.error.len()].clone() } else { end.error.clone() }) }
+    keep_last_usage(j.id, k.f.started.pid.to_i64()) catch { e => say("job ${j.id}: ${e.text}") }
+    let noted = note_ended(end) catch { e => { say("job ${j.id}: ${e.text}"); false } }
+    if !noted || end.phase == .Succeeded { return }
+    // A process that did not answer is told already.
+    let sick = killed is .Some(r) && r != out_of_time(k.f.spec)
+    if notice_of(k, end, sick) is .Some(n) { Keeper.tell(n, k.ended_at) }
+}
+
+/// What the admins hear about a process that did not end well.
+priv fn notice_of(k: Kept, end: Ending, sick: bool) -> Option<proc.notices.Notice> needs { sql.Db } {
+    let j = k.f.job
+    let most: i64 = if k.f.spec.retry_policy is .Some(r) { r.max_attempts.to_i64() } else { 1 }
+    let .Some(name) = service_of(j) else {
+        // The jobs of a run are told with it.
+        return if end.phase == .Failed && j.run_id is .None && most > 1 { .Some(proc.notices.job_failed(sid_of(j.id), j.action)) } else { .None }
+    }
+    if end.phase == .Retrying { return if sick { .None } else if !k.child { .Some(proc.notices.found_dead(name)) } else { .Some(proc.notices.crashed(name, end.next ?? 1, most)) } }
+    let row = service_row(name) catch { _ => .None }
+    if row is .Some(s) && s.critical { return .Some(proc.notices.critical_down(name)) }
+    .Some(if row is .Some(s) && s.restart == ServiceRestartPolicy.Never { proc.notices.down(name) } else { proc.notices.failed(name) })
+}
+
+/// `restart = never` of a service holds, whatever the retry policy of its process says.
+priv fn may_restart(j: JobRow) -> bool needs { sql.Db } {
+    let .Some(name) = service_of(j) else { return true }
+    let row = service_row(name) catch { _ => return true }
+    if row is .Some(s) { s.restart != ServiceRestartPolicy.Never } else { true }
+}
+
+/// Runs until `over` is set. What still runs then lives on. For an upgrade it gives the processes as text, else "".
+pub fn keep(bell: process.Bell, over: std.sync.Atomic<bool>, begin: Begins) -> str
+    needs { sql.Db, Keeper, Healths, Places, Audience, Ttys, rpcbin.Live, std.sys.Poll, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Stdio, std.sys.ProcSys, std.os.Libc, std.tasks.Tasks } fails { std.sys.IoError }
+{
+    let own = Places.own_env()
+    Ttys.hall() { mut h => h.limits = limits_in(own) }
+    let p = std.sys.Poll.open()?
+    defer { std.sys.Poll.close(mut p) ?? () }
+    std.sys.Poll.register(mut p, bell.hears, std.sys.Token { raw: BELL }, std.sys.Interest.of(.Readable))?
+    let all: Map<i64, Kept> = Map.new()
+    let starting: Map<i64, bool> = Map.new()
+    let events: Vec<std.sys.PollEvent> = Vec.with_capacity(256)
+    if begin.tell_admins { Keeper.tell_admins() }
+    start_pass(begin, mut all, mut p)
+    let look_at: i64 = 0
+    let step_at: i64 = 0
+    let clock: Map<str, Seen> = Map.new()
+    let second_at: i64 = 0
+    while !over.load(.Acquire) {
+        let now = now_ms()
+        while Keeper.next_begun() is .Some(b) {
+            let _ = starting.remove(b.id)
+            if b.kept is .Some(f) { take_in(f, mut all, mut p) }
+        }
+        if now >= second_at {
+            second_at = now + SECOND_MS
+            tidy_ttys(now)
+            try { settle_runs(now)?; if !Keeper.is_draining() && fire_schedules(mut clock, now)? { look_at = now } } catch { rpcbin.Fault { text, .. } => say("runs and schedules: $text") }
+        }
+        if now >= look_at && !Keeper.is_draining() { look_at = start_waiting(mut all, mut starting, mut p, now) }
+        if now >= step_at {
+            step_at = now + LOOK_MS
+            for id in [k for k in all.keys()] {
+                let .Some(k) = all.remove(id) else { continue }
+                if k.step(mut p, now) { look_at = now; continue }
+                step_at = std.num.min(step_at, now + k.patience(now))
+                let _ = all.insert(id, k)
+            }
+        }
+        let until = std.num.max(std.num.min(std.num.min(step_at, look_at), second_at) - now_ms(), 0)
+        let _: u64 = std.sys.Poll.wait(mut p, mut events, .Some(until.to_u64() * 1000000)) catch { e => { say("poll: ${e.kind}"); std.sys.Clock.sleep(std.time.millis(100)); 0 } }
+        now = now_ms()
+        for e in events {
+            if e.token.raw == BELL { bell.quiet(); look_at = 0; step_at = 0; continue }
+            let id = (e.token.raw / 2).to_i64()
+            let .Some(k) = all.remove(id) else { continue }
+            k.read(e.token.raw % 2 == 1, mut p, now)
+            if k.closed_at == now { step_at = 0 }
+            let _ = all.insert(id, k)
+        }
+    }
+    if Keeper.leaving() == Leave.Upgrade { hand_on(all) } else { "" }
+}
+
+/// A process of before we started: with its pipes when they were given to us, else only to see when it ends.
+pub fn take_back(j: JobRow, h: Option<process.Handed>, mut all: Map<i64, Kept>, mut p: std.sys.Poller) needs { Keeper, Ttys, std.sys.Poll, std.sys.Stdio } {
+    let pid = (j.pid ?? 0).to_i32()
+    let f = Fresh { job: j.clone(), spec: spec_of(j.spec_json), started: process.Started { pid, out: -1, err: -1 }, since: if j.pid_start is .Some(t) { .Some(t.to_u64()) } else { .None } }
+    let .Some(x) = h else { let _ = all.insert(j.id, kept_of(f, false)); return }
+    f.started = process.Started { pid, out: x.out, err: x.err }
+    take_in(f, mut all, mut p)
+    let .Some(k) = all.remove(j.id) else { return }
+    k.child = x.child
+    if k.f.spec.ssh_tunnel is .Some(_) { proc.trip.link_begins(j.id, j.attempt); proc.trip.link_up(j.id, j.started_at) }
+    k.out_lines = process.Lines.with(x.out_rest)
+    k.err_lines = process.Lines.with(x.err_rest)
+    let _ = all.insert(j.id, k)
+}
+
+/// All that run, for the program that takes our place.
+priv fn hand_on(all: Map<i64, Kept>) -> str needs { std.sys.Fs, std.os.Libc } {
+    let out: Vec<process.Handed> = []
+    for id in [k for k in all.keys()] {
+        let .Some(k) = all.lookup(id) else { continue }
+        if k.exit is .Some(_) || k.out < 0 || k.err < 0 || !process.stays_open(k.out, true) || !process.stays_open(k.err, true) { continue }
+        out.push(process.Handed { pid: k.f.started.pid, pid_start: process.began(k.f.started.pid), out: k.out, err: k.err, child: k.child, out_rest: k.out_lines.rest(), err_rest: k.err_lines.rest() })
+    }
+    std.json.encode(out)
+}
+
+/// How long this one can do without a look.
+priv fn Kept.patience(k: Kept, now: i64) -> i64 {
+    if k.exit is .Some(_) || k.killing is .Some(_) { return SOON_MS }
+    // Its pipes just closed: it is about to end.
+    if k.closed_at > 0 { return if now - k.closed_at < 100 { NOW_MS } else { SOON_MS } }
+    if k.kill_at > 0 { std.num.max(std.num.min(k.kill_at - now, LOOK_MS), 1) } else { LOOK_MS }
+}
+
+pub fn take_in(f: Fresh, mut all: Map<i64, Kept>, mut p: std.sys.Poller) needs { Keeper, Ttys, std.sys.Poll, std.sys.Stdio } {
+    let readable = std.sys.Interest.of(.Readable)
+    std.sys.Poll.register(mut p, f.started.out, token(f.job.id, false), readable) catch { e => say("job ${f.job.id}: ${e.kind}") }
+    if f.spec.tty { let id = f.job.id; let of = f.clone(); Ttys.hall() { mut h => let _ = h.all.insert(id, tty_of(id, of.started, of.job.started_at, of.launch, h.limits)); let _ = h.open.remove(id) } }
+    if f.started.err >= 0 { std.sys.Poll.register(mut p, f.started.err, token(f.job.id, true), readable) catch { e => say("job ${f.job.id}: ${e.kind}") } }
+    let _ = all.insert(f.job.id, kept_of(f, true))
+    if !f.spec.health_checks.is_empty() { Keeper.watch(f.job.id, f.started.pid) }
+}

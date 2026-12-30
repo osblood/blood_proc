@@ -1,0 +1,243 @@
+# Overview (PROC-ACT-S01): is anything wrong on this node? Wanted services
+# that do not run come first, then runs in flight and failed jobs (at most
+# ten each, paged by the server), then every service, failed first, each
+# opening to its process jobs, with a menu that offers only what its state
+# allows and asks before Stop, Restart and Kill.
+view main "Processes"
+
+import "widgets/frame"
+import "widgets/proc"
+import "widgets/services"
+
+use hero_proc.jobs
+use hero_proc.system
+
+# Services are a bounded list (UI-R04): loaded whole, every 5 s, and joined
+# here (PROC-ACT-R07). The job counters are job_counts, as on Jobs (UI-R06).
+query statuses = hero_proc.jobs.service_status_all()
+    remote
+    refresh every 5s
+query counts = hero_proc.system.job_counts()
+    remote
+    refresh every 5s
+query runs = hero_proc.jobs.run_list_full()
+    remote
+    refresh every 5s
+# At most ten failed and ten busy standalone jobs (PROC-ACT-R06).
+query failed_jobs = hero_proc.jobs.job_query(filter={phase="failed", owner="standalone", include_archived=false, archived_only=false, tags=[], offset=0, limit=10})
+    remote
+    refresh every 10s
+query failed_count = hero_proc.jobs.job_query_count(filter={phase="failed", owner="standalone", include_archived=false, archived_only=false, tags=[], offset=0, limit=0})
+    remote
+    refresh every 10s
+query busy_jobs = hero_proc.jobs.job_query(filter={phase="running", owner="standalone", include_archived=false, archived_only=false, tags=[], offset=0, limit=10})
+    remote
+    refresh every 10s
+
+# The open service rows and the ticked ones, kept through refreshes
+# (PROC-ACT-R09).
+state open: [string] = []
+state sel: [string] = []
+# The question open now: which service, and which verb.
+state ask_name: string = ""
+state ask_verb: string = ""
+# The service a call is out for: its row shows it (PROC-ACT-R12).
+state busy: string = ""
+state ask_deps: [string] = []
+
+# What depends on the service asked about, for the question (PROC-ACT-R11).
+action lookup(sid: string) = call hero_proc.jobs.service_running_dependents(sid=sid)
+    remote
+    on ok: set ask_deps = result
+    on err: set ask_deps = []
+
+# Start from a row menu acts at once: it stops nothing.
+action start_svc(sid: string) = call hero_proc.jobs.service_start(sid=sid)
+    remote
+    on ok
+        toast ok ("Starting " + sid) action "Open the service": go service(name=sid)
+        reload statuses
+    on err: toast error ("Start " + sid + " refused (service_start): " + err.message)
+action start_one(sid: string) = call hero_proc.jobs.service_start(sid=sid)
+    remote
+    on ok
+        set sel = sel.filter(k, k != sid)
+        reload statuses
+    on err: toast error ("Start " + sid + " refused (service_start): " + err.message)
+action restart_one(sid: string) = call hero_proc.jobs.service_restart(sid=sid)
+    remote
+    on ok
+        set sel = sel.filter(k, k != sid)
+        reload statuses
+    on err: toast error ("Restart " + sid + ": " + err.message)
+action stop_one(sid: string) = call hero_proc.jobs.service_stop(sid=sid)
+    remote
+    on ok
+        set sel = sel.filter(k, k != sid)
+        reload statuses
+    on err: toast error ("Stop " + sid + ": " + err.message)
+
+let loaded = statuses.?value.hasValue()
+# The Navigator's own "too many calls at once" (-33003) says nothing
+# of the service (UX 17 Dec re-test 2, as Proc).
+let down_proc = (statuses.?error.hasValue() && statuses.?error.?code.orValue(0) != -33003) || ui.node_state == "down"
+let all_services = statuses.?value.orValue([])
+let wants = all_services.filter(s, string(s.?wanted.orValue("ignore")) == "start")
+let down = wants.filter(s, !(string(s.state) in ["running", "starting"]))
+let running = all_services.filter(s, string(s.state) == "running")
+# Failed first, then what is not running, then by name.
+let ordered = all_services.sortBy(s, (string(s.state) == "failed" ? "0" : string(s.state) == "running" ? "2" : "1") + s.name)
+let active_runs = runs.?value.orValue([]).filter(r, !(string(r.status) in ["succeeded", "failed", "cancelled", "inactive"]))
+let failed_rows = failed_jobs.?value.orValue([])
+let n_failed = failed_count.?value.orValue(0)
+let picked = sel.size() > 6 ? sel.slice(0, 6).join(", ") + " and " + string(sel.size() - 6) + " more" : sel.join(", ")
+
+# One run in flight: its phase and how many of its jobs are done, from
+# run_status (PROC-ACT-S01.5).
+component RunInFlight(sid: string, name: string)
+    query st = hero_proc.jobs.run_status(sid=sid)
+        remote
+        refresh every 5s
+    let jobs = st.?value.?jobs.orValue([])
+    let done = jobs.filter(i, string(i.job.status) in ["succeeded", "failed", "cancelled"]).size()
+    Column gap=1
+        Link name
+            on click: go run(sid=sid)
+        Row gap=2 align=center
+            PhasePill string(st.?value.?state.orValue("pending"))
+            Progress done max=(jobs.size() > 0 ? double(jobs.size()) : 1.0)
+            Text (string(done) + " of " + string(jobs.size()) + " jobs") tone=mut
+
+ProcFrame "main"
+    on retry
+        reload statuses
+        reload counts
+        reload runs
+        reload failed_jobs
+        reload failed_count
+        reload busy_jobs
+    PageHead "Overview" sub=(loaded ? "Node " + (ui.node == "" ? "local" : ui.node) + " · " + string(all_services.size()) + (all_services.size() == 1 ? " service · " : " services · ") + string(counts.?value.?total.orValue(0)) + (counts.?value.?total.orValue(0) == 1 ? " job" : " jobs") : "Loading…")
+        Button "New job" tone=primary disabled=down_proc
+            on click: go job_new
+    Dashboard columns=4
+        StatCard label="Services running" value=(string(running.size()) + " of " + string(all_services.size())) tone=(down.size() > 0 ? "warning" : "success") word=(down.size() > 0 ? "not all" : "ok") href="services" loading=(!loaded)
+        StatCard label="Services down" value=string(down.size()) tone=(down.size() > 0 ? "danger" : "success") word=(down.size() > 0 ? "down" : "ok") hint="wanted start" href="services?show=down" loading=(!loaded)
+        StatCard label="Jobs running" value=string(counts.?value.?running.orValue(0)) hint=(string(counts.?value.?waiting.orValue(0)) + " waiting") href="jobs?filters=%7B%22phase%22%3A%22running%22%7D" loading=(!counts.?value.hasValue())
+        StatCard label="Jobs failed" value=string(counts.?value.?failed.orValue(0)) tone=(counts.?value.?failed.orValue(0) > 0 ? "warning" : "") word=(counts.?value.?failed.orValue(0) > 0 ? "failed" : "") hint="not cleaned" href="jobs?filters=%7B%22phase%22%3A%22failed%22%7D" loading=(!counts.?value.hasValue())
+    LoadError of=statuses title="Could not load the service states" method="hero_proc.jobs.service_status_all" node=ui.node stale=loaded retry=true
+        on retry: reload statuses
+    Card title=("Needs a look" + (loaded ? " · " + string(down.size()) + (down.size() == 1 ? " service down" : " services down") : ""))
+        if !loaded
+            Skeleton rows=2
+        elif down.size() == 0
+            Row gap=2 align=center
+                Pill "ok" tone=success
+                Text ("All " + string(wants.size()) + " services that should run are running") tone=ok
+        else
+            Table down as s key=s.name page_size=0 search=false
+                on select: go service(name=key)
+                Col "Service"
+                    El s.name tag="b"
+                Col "State" width="110px"
+                    PhasePill string(s.state)
+                Col "Restarts" width="80px"
+                    Text string(s.?restarts.orValue(0)) tone=mut
+                Col "Last error"
+                    Text ((s.?exit_code.hasValue() ? "exit " + string(s.?exit_code.orValue(0)) + (s.?error.orValue("") != "" ? " · " : "") : "") + s.?error.orValue("")) tone=danger
+                Col "" width="170px" sort=false
+                    Row gap=1
+                        Button "Why?" size=sm
+                            on click: go service(name=s.name, why=true)
+                        ServiceStart s.name primary=true disabled=down_proc
+                            on done: reload statuses
+    Grid columns=2 gap=4 min=320
+        Card title=("Runs in flight · " + string(active_runs.size()))
+            Column gap=3
+                LoadError of=runs title="Could not load the runs" method="hero_proc.jobs.run_list_full" retry=true
+                    on retry: reload runs
+                if !runs.?value.hasValue() && runs.loading
+                    Skeleton rows=2
+                for r in active_runs key r.?sid.orValue("0000") max 10
+                    RunInFlight r.?sid.orValue("0000") name=r.?name.orValue("")
+                empty
+                    Note "No run in flight. A finished run leaves this list within 5 s."
+                Link "All runs →"
+                    on click: go runs
+        Card title=("Failed jobs · " + string(n_failed) + " · newest first")
+            Column gap=2
+                LoadError of=failed_jobs title="Could not load the failed jobs" method="hero_proc.jobs.job_query" retry=true
+                    on retry: reload failed_jobs
+                if !failed_jobs.?value.hasValue() && failed_jobs.loading
+                    Skeleton rows=3
+                for j in failed_rows key j.?sid.orValue("0000") max 10
+                    Row gap=2 align=center
+                        Link j.name
+                            on click: go job(sid=j.?sid.orValue("0000"))
+                        Spacer
+                        Text ("exit " + string(j.?exit_code.orValue(0))) tone=danger
+                        Time j.?finished_at.orValue(0)
+                empty
+                    Note "No failed job."
+                Link ("All " + string(n_failed) + " failed jobs →")
+                    on click: browse "jobs?filters=%7B%22phase%22%3A%22failed%22%7D"
+    if busy_jobs.?value.orValue([]).size() > 0
+        Card title="Jobs at work"
+            Column gap=2
+                for j in busy_jobs.?value.orValue([]) key j.?sid.orValue("0000") max 10
+                    Row gap=2 align=center
+                        Link j.name
+                            on click: go job(sid=j.?sid.orValue("0000"))
+                        Spacer
+                        PhasePill string(j.status)
+                        Time j.?started_at.orValue(0)
+                Link "All jobs →"
+                    on click: go jobs
+    Card title=("All services · " + string(all_services.size()) + " · failed first")
+        if !loaded
+            Skeleton rows=6
+        else
+            Table ordered as s key=s.name page_size=10 placeholder="Find a service" multi=true selection<=>sel expanded<=>open
+                on select: go service(name=key)
+                detail d
+                    ProcessRows d.?jobs.orValue([])
+                Col "Service" by=s.name
+                    El s.name tag="b" title=s.name
+                Col "State" width="120px" by=string(s.state)
+                    if busy == s.name
+                        Spinner "working"
+                    else
+                        PhasePill string(s.state)
+                Col "Wanted" width="80px" by=string(s.?wanted.orValue("ignore"))
+                    Text string(s.?wanted.orValue("ignore")) tone=mut
+                Col "Processes" width="90px" by=s.?jobs.orValue([]).size()
+                    Text (string(s.?jobs.orValue([]).size()) + " running") tone=mut
+                Col "Restarts" width="80px" by=s.?restarts.orValue(0)
+                    Text string(s.?restarts.orValue(0)) tone=mut
+                Col "" width="60px" sort=false
+                    ServiceMenu s.name state=string(s.state) disabled=down_proc
+                        on ask
+                            set ask_deps = []
+                            set ask_name = s.name
+                            set ask_verb = verb
+                            lookup(sid=s.name)
+                        on start: start_svc(sid=s.name)
+                BulkAction "Restart" icon="refresh" disabled=down_proc confirm={title="Restart {n} services?", effect="Restart " + picked + ". They drop their connections while they come back.", verb="Restart", tone="primary"}
+                    on run: restart_one(sid=key)
+                BulkAction "Stop" icon="x" tone=danger disabled=down_proc confirm={title="Stop {n} services?", effect="Stop " + picked + ". What depends on them stops too.", verb="Stop"}
+                    on run: stop_one(sid=key)
+                BulkAction "Start" icon="play" disabled=down_proc confirm={title="Start {n} services?", effect="Start " + picked + ".", verb="Start", tone="primary"}
+                    on run: start_one(sid=key)
+                empty
+                    EmptyState "hero_proc supervises no service"
+            Link (string(all_services.size()) + " services · Show all in Services →")
+                on click: go services
+    ServiceAsk ask_name verb=ask_verb deps=ask_deps looking=lookup.running
+        on working: set busy = name
+        on done
+            set busy = ""
+            set ask_name = ""
+            set ask_verb = ""
+            reload statuses
+        on cancel
+            set ask_name = ""
+            set ask_verb = ""

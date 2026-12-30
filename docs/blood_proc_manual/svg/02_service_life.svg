@@ -1,0 +1,49 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 430" width="960" height="430" font-family="ui-monospace, Menlo, Consolas, 'DejaVu Sans Mono', monospace" role="img" aria-label="The life of a service">
+<defs><marker id="r" markerWidth="9" markerHeight="8" refX="8" refY="4" orient="auto"><path d="M0 0L9 4L0 8z" fill="#ff4258"/></marker><marker id="d" markerWidth="9" markerHeight="8" refX="8" refY="4" orient="auto"><path d="M0 0L9 4L0 8z" fill="#c9c3bc"/></marker></defs>
+<rect width="960" height="430" fill="#0a0a0a"/>
+<rect x="20" y="60" width="206" height="96" rx="6" fill="#161413" stroke="#3a3431" stroke-width="1.5"/>
+<text x="34" y="86" font-size="15" fill="#f4f1ee" font-weight="600">Start is asked</text>
+<text x="34" y="109" font-size="13" fill="#c9c3bc">what it requires</text>
+<text x="34" y="129" font-size="13" fill="#c9c3bc">starts first</text>
+<rect x="262" y="60" width="206" height="96" rx="6" fill="#161413" stroke="#3a3431" stroke-width="1.5"/>
+<text x="276" y="86" font-size="15" fill="#f4f1ee" font-weight="600">Starting</text>
+<text x="276" y="109" font-size="13" fill="#c9c3bc">secrets, room on the</text>
+<text x="276" y="129" font-size="13" fill="#c9c3bc">port, old sockets</text>
+<rect x="504" y="60" width="206" height="96" rx="6" fill="#161413" stroke="#ff4258" stroke-width="2"/>
+<text x="518" y="86" font-size="15" fill="#f4f1ee" font-weight="600">Running</text>
+<text x="518" y="109" font-size="13" fill="#c9c3bc">its proof is there:</text>
+<text x="518" y="129" font-size="13" fill="#c9c3bc">file, probe, socket</text>
+<rect x="20" y="16" width="33" height="24" fill="#ff4258"/>
+<text x="28" y="33" font-size="14" fill="#0a0a0a" font-weight="600">UP</text>
+<polyline points="226,108 260,108" fill="none" stroke="#ff4258" stroke-width="2" marker-end="url(#r)"/>
+<polyline points="468,108 502,108" fill="none" stroke="#ff4258" stroke-width="2" marker-end="url(#r)"/>
+<rect x="746" y="60" width="194" height="96" rx="6" fill="#161413" stroke="#3a3431" stroke-width="1.5"/>
+<text x="760" y="86" font-size="15" fill="#f4f1ee" font-weight="600">Who needs it</text>
+<text x="760" y="109" font-size="13" fill="#c9c3bc">may start now</text>
+<polyline points="710,108 744,108" fill="none" stroke="#ff4258" stroke-width="2" marker-end="url(#r)"/>
+<rect x="20" y="200" width="214" height="24" fill="#ff4258"/>
+<text x="28" y="217" font-size="14" fill="#0a0a0a" font-weight="600">IT ENDS OR FALLS SILENT</text>
+<rect x="262" y="240" width="206" height="96" rx="6" fill="#161413" stroke="#3a3431" stroke-width="1.5"/>
+<text x="276" y="266" font-size="15" fill="#f4f1ee" font-weight="600">Retrying</text>
+<text x="276" y="289" font-size="13" fill="#c9c3bc">waits a moment, longer</text>
+<text x="276" y="309" font-size="13" fill="#c9c3bc">each time if you want</text>
+<rect x="504" y="240" width="206" height="96" rx="6" fill="#161413" stroke="#3a3431" stroke-width="1.5"/>
+<text x="518" y="266" font-size="15" fill="#f4f1ee" font-weight="600">It ended</text>
+<text x="518" y="289" font-size="13" fill="#c9c3bc">with any exit code, or</text>
+<text x="518" y="309" font-size="13" fill="#c9c3bc">three probes failed</text>
+<rect x="20" y="240" width="206" height="96" rx="6" fill="#161413" stroke="#3a3431" stroke-width="1.5"/>
+<text x="34" y="266" font-size="15" fill="#f4f1ee" font-weight="600">Failed</text>
+<text x="34" y="289" font-size="13" fill="#c9c3bc">all attempts are used:</text>
+<text x="34" y="309" font-size="13" fill="#c9c3bc">it stays down</text>
+<polyline points="607,156 607,238" fill="none" stroke="#ff4258" stroke-width="2" marker-end="url(#r)"/>
+<polyline points="504,288 470,288" fill="none" stroke="#ff4258" stroke-width="2" marker-end="url(#r)"/>
+<polyline points="262,288 228,288" fill="none" stroke="#c9c3bc" stroke-width="2" marker-end="url(#d)"/>
+<polyline points="365,240 365,158" fill="none" stroke="#ff4258" stroke-width="2" marker-end="url(#r)"/>
+<rect x="746" y="240" width="194" height="96" rx="6" fill="#161413" stroke="#3a3431" stroke-width="1.5"/>
+<text x="760" y="266" font-size="15" fill="#f4f1ee" font-weight="600">Stopped</text>
+<text x="760" y="289" font-size="13" fill="#c9c3bc">you asked for it; who</text>
+<text x="760" y="309" font-size="13" fill="#c9c3bc">needs it goes first</text>
+<polyline points="710,130 728,130 728,288 744,288" fill="none" stroke="#c9c3bc" stroke-width="2" marker-end="url(#d)"/>
+<text x="20" y="380" font-size="14" fill="#c9c3bc">A process that ran longer than its stable time (30 seconds, if you say nothing)</text>
+<text x="20" y="402" font-size="14" fill="#c9c3bc">starts to count its attempts from one again.</text>
+</svg>
