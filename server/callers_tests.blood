@@ -15,6 +15,16 @@ test "the service in a call is found" {
     assert named_in("hero_proc/jobs/service_stop", [1, 2, 3]) == "?"
 }
 
+test "the router says for whom it asks" {
+    let c = proc.router_sessions.SessionCaller { known: true, pid: 7 }
+    assert router_text(c, "`x` (pid 7)") == "`x` (pid 7), through hero_router"
+    c.user_key = .Some("ab")
+    assert router_text(c, "`x` (pid 7)") == "`x` (pid 7), for the user ab, through hero_router"
+    c.pid = 0
+    assert router_text(c, "not seen") == "somebody, for the user ab, through hero_router"
+    assert router_text(proc.router_sessions.SessionCaller { known: true }, "not seen") == "not seen, through hero_router"
+}
+
 test "the door says for whom it asks" {
     for pid in [1i32, 255, 70000, 4194304] { assert pid_in(door_session(pid)) == .Some(pid) }
     assert door_session(5).len() == 16

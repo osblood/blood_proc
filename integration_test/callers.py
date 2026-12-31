@@ -68,8 +68,8 @@ def main():
         check("a stop by a job names the job", len(got) == 1 and got[0].startswith(f"stop {NAME}: ") and "[job " in got[0] and "test_callers_job]" in got[0], (sid, got))
         ask("jobs", "job_delete", {"sid": sid})
 
-        said, got = new_lines(lambda: post("service_start", {"sid": NAME}, door=ROUTER, path="/local/blood_proc")[1])
-        check("a start through hero_router names the router", said.get("result") is True and len(got) == 1 and "/hrouter --server` (pid " in got[0], (said, got))
+        (pid, said), got = new_lines(lambda: post("service_start", {"sid": NAME}, door=ROUTER, path="/local/blood_proc"))
+        check("a start through hero_router names who asked it", said.get("result") is True and len(got) == 1 and f"(pid {pid}, " in got[0] and ", through hero_router, user " in got[0], (said, got))
 
         said = subprocess.run([repo / "target/hproc", "log", "query", "proc.asked"], capture_output=True, text=True).stdout
         check("the command line shows them", f"stop {NAME}: asked by" in said, said[-500:])

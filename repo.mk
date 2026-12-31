@@ -13,6 +13,7 @@ clients: ## The calls that we make to hero_router and hero_communicator, from th
 	@python3 ../blood_lib/scripts/calls.py server/clients/secrets.blood proc.router_secrets hero_router/services/hero_router/oschemas hero_router secrets:secret_get_by_key,secret_query
 	@python3 ../blood_lib/scripts/calls.py server/clients/notify.blood proc.communicator hero_communicator/services/hero_communicator/oschemas hero_communicator notify:notify_raise
 	@python3 ../blood_lib/scripts/calls.py server/clients/users.blood proc.router_users hero_router/services/hero_router/oschemas hero_router users:user_caller_take
+	@python3 ../blood_lib/scripts/calls.py server/clients/sessions.blood proc.router_sessions blood_router/services/hero_router/oschemas hero_router sessions:session_caller
 
 RUST_KEPT = $(HOME)/hero/var/hero_proc_rust
 WAS = $(BIN)/hero_proc

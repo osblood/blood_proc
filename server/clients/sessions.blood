@@ -1,0 +1,26 @@
+/// The calls to hero_router that we make. Written by `blood_lib/scripts/calls.py`. Do not edit: it is written again.
+namespace proc.router_sessions
+
+/// The program on this Hero whose call the router passed on
+@derive(rpcbin.Wire, std.Json)
+pub struct SessionCaller {
+    /// false=the session is not for one program
+    pub known: bool = false,
+    /// 0=the router cannot see which process it is
+    pub pid: u64 = 0,
+    /// the number of its user on this machine; ?=not known
+    pub account: std.Option<u64> = .None,
+    /// 40 hex: the person who asked the router for it; ?=nobody
+    pub user_key: std.Option<str> = .None,
+    /// 64 hex: the other Hero that asked for it; ?=this Hero
+    pub router_key: std.Option<str> = .None,
+}
+
+@derive(rpcbin.Api)
+@rpcbin.Api(domain: "sessions")
+pub shareable service SessionsCalls {
+    fn session_caller(rpc_session: rpcbin.Bin) -> SessionCaller fails { rpcbin.Fault }
+}
+
+/// What each call is known by at a service named `hero_router`: a test holds ours against it.
+pub const IDS: [(str, str, str); 1] = [("sessions", "session_caller", "4d1ded8105f25dd4")]

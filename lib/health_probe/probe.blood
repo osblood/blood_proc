@@ -10,14 +10,14 @@ pub enum Trouble { No { why: str } }
 
 priv const MOST_HEAD: u64 = 8192
 
-pub fn ask(p: Probe) needs { std.sys.Net, std.tasks.Tasks } fails { Trouble } {
+pub fn ask(p: Probe) needs { std.os.Libc, std.sys.Net, std.tasks.Tasks } fails { Trouble } {
     with_timeout(std.time.millis(p.timeout_ms.to_i64())) { ask_now(p)? } catch {
         std.tasks.Timeout { .. } => fail Trouble.No { why: "timeout" },
         Trouble.No { why } => fail Trouble.No { why },
     }
 }
 
-priv fn ask_now(p: Probe) needs { std.sys.Net } fails { Trouble } {
+priv fn ask_now(p: Probe) needs { std.os.Libc, std.sys.Net } fails { Trouble } {
     match p.kind {
         .Socket => ask_socket(p.at)?,
         .Tcp => std.sys.Net.close_quiet(tcp(host_and_port(p.at))?),
@@ -64,7 +64,7 @@ priv fn named(at: str) -> std.os.Fd needs { std.sys.Net } fails { Trouble } {
     fail Trouble.No { why: "connect: nobody listens on $at" }
 }
 
-priv fn ask_http(move fd: std.os.Fd, host: str, path: str, expect: u16) needs { std.sys.Net } fails { Trouble } {
+priv fn ask_http(move fd: std.os.Fd, host: str, path: str, expect: u16) needs { std.os.Libc, std.sys.Net } fails { Trouble } {
     let raw = std.os.into_raw(move fd)
     defer std.sys.Net.close_quiet(std.os.from_raw(raw))
     let line = first_line(raw, "GET $path HTTP/1.1\r\nHost: $host\r\nUser-Agent: hero_proc-health\r\nAccept: */*\r\nConnection: close\r\n\r\n")?
@@ -72,7 +72,7 @@ priv fn ask_http(move fd: std.os.Fd, host: str, path: str, expect: u16) needs { 
     if !is_wanted(status, expect) { fail Trouble.No { why: "http status $status (${if expect == 0 { "expected any status below 500" } else { "expected $expect" }})" } }
 }
 
-priv fn first_line(raw: i32, question: str) -> str needs { std.sys.Net } fails { Trouble } {
+priv fn first_line(raw: i32, question: str) -> str needs { std.os.Libc, std.sys.Net } fails { Trouble } {
     let fd = std.os.from_raw(raw)
     defer { let _ = std.os.into_raw(move fd) }
     let rx = std.bytes.Bytes.new()

@@ -44,7 +44,8 @@ stop weather: asked by `hproc service stop weather` (pid 4168551, in /home/me/wo
 
 A line has the command that asked, its folder, the programs that started it, the job when it is one of ours, and the user number. `log_find` has the time too. Secrets in a command are hidden.
 
-- **Through `hero_router`** the line names the router, and the user when the session has one. A program on this machine that asks the router without a user is not named.
+- **Through `hero_router`** the line names the app that asked the router, and ends with `through hero_router`. That also holds for a start or stop in the router's service directory, with the user who asked for it.
+- **Only the router is named** when it acts by itself, such as waking a service that sleeps, when a user is known (then the line has that user), and when the router is an older one or does not answer within a second.
 - **On macOS** the process is not named: only that somebody asked.
 - **A refused call** is not here: it goes to the error output of the supervisor.
 - **What the supervisor does by itself** is not here either, such as a start after a crash. Nor is a `kill` from a shell: nobody asks us for that.

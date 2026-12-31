@@ -105,13 +105,35 @@ pub fn person_text(who: rpcbin.SessionInfo) -> str {
     out
 }
 
+/// The router gets so long to say for whom it asks: a stop does not wait for a router that hangs.
+priv const ROUTER_MS: i64 = 1000
+
+/// For whom hero_router asks, when it passes the call of a program on. None: it cannot say, or it asks for itself.
+priv fn behind_router(session: Vec<u8>) -> Option<proc.router_sessions.SessionCaller> needs { proc.jobs.Router, std.sys.Net, std.tasks.Tasks } {
+    if session == rpcbin.no_session() { return .None }
+    let said: Option<proc.router_sessions.SessionCaller> = try { with_timeout(std.time.millis(ROUTER_MS)) {
+        provide { proc.router_sessions.SessionsCalls.Remote(proc.jobs.Router.peer()) } { proc.router_sessions.SessionsCalls.session_caller(rpcbin.Bin { bytes: session.clone() })? }
+    } }
+    if said is .Some(c) && c.known { said } else { .None }
+}
+
+/// The one that the router names, as text: its process, and the user or the other Hero it was for.
+pub fn router_text(c: proc.router_sessions.SessionCaller, process: str) -> str {
+    let who = if c.pid > 0 || (c.user_key is .None && c.router_key is .None) { process.clone() } else { "somebody" }
+    let whom = if c.user_key is .Some(k) { ", for the user $k" } else if c.router_key is .Some(k) { ", for the router $k" } else { "" }
+    "$who$whom, through hero_router"
+}
+
 /// Notes who asks, when this method is one that is noted. What goes wrong here never stops the call.
 pub fn note(m: rpcbin.Method, who: rpcbin.SessionInfo, params: Vec<u8>, conn: i32)
-    needs { sql.Db, proc.jobs.Keeper, proc.jobs.Places, proc.jobs.Audience, rpcbin.Live, process.Volumes, std.sys.Fs, std.sys.Clock, std.sys.Stdio }
+    needs { sql.Db, proc.jobs.Keeper, proc.jobs.Places, proc.jobs.Audience, proc.jobs.Router, rpcbin.Live, process.Volumes, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks }
 {
     let .Some(word) = word_for(m.full) else { return }
     let us = process.own_pid()
     let .Some(peer) = process.peer_of(conn) else { return write(m, params, word, "a caller that the system does not name${person_text(who)}", "") }
+    if peer.pid != us { if behind_router(who.rpc_session.bytes) is .Some(c) {
+        return write(m, params, word, "${router_text(c, process_text(c.pid.to_i32(), us))}${person_text(who)}", if c.account is .Some(n) { "$n" } else { "" })
+    } }
     let door = if peer.pid == us { pid_in(who.rpc_session.bytes) } else { Option<i32>.None }
     let pid = door ?? peer.pid
     // The door is ourselves, so the user of its caller comes from that process.

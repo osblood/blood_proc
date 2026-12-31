@@ -236,7 +236,7 @@ priv fn turn(d: Door, fd: std.os.Fd, known: view std.sync.Mutex<Vec<json_wire.In
     } catch { _ => return }
 }
 
-priv fn work(d: Door, turns: std.sync.Channel<i32>, known: view std.sync.Mutex<Vec<json_wire.Interface>>) needs { Forms, process.Volumes, std.sys.Net, std.tasks.Tasks } {
+priv fn work(d: Door, turns: std.sync.Channel<i32>, known: view std.sync.Mutex<Vec<json_wire.Interface>>) needs { std.os.Libc, Forms, process.Volumes, std.sys.Net, std.tasks.Tasks } {
     while true {
         let raw = turns.recv() catch { _ => return }
         let fd = std.os.from_raw(raw)
@@ -260,7 +260,7 @@ priv fn accept(listener: std.os.Fd, turns: std.sync.Channel<i32>) needs { std.sy
 }
 
 /// Serves until its task is cancelled. Another program that answers there keeps its socket.
-pub fn keep(d: Door) needs { process.Volumes, std.sys.Net, std.sys.Fs, std.sys.Poll, std.sys.Stdio, std.tasks.Tasks } {
+pub fn keep(d: Door) needs { std.os.Libc, process.Volumes, std.sys.Net, std.sys.Fs, std.sys.Poll, std.sys.Stdio, std.tasks.Tasks } {
     try {
         std.sys.Fs.make_dir_all(std.path.parent(d.path) ?? "/")?
         if std.sys.Fs.exists(d.path)? {
@@ -280,7 +280,7 @@ pub fn keep(d: Door) needs { process.Volumes, std.sys.Net, std.sys.Fs, std.sys.P
 }
 
 /// A layer can only lend what came in as a param.
-priv fn serve(d: Door, listener: std.os.Fd, turns: std.sync.Channel<i32>, known: view std.sync.Mutex<Vec<json_wire.Interface>>) needs { process.Volumes, std.sys.Net, std.sys.Poll, std.tasks.Tasks } fails { std.sys.IoError } {
+priv fn serve(d: Door, listener: std.os.Fd, turns: std.sync.Channel<i32>, known: view std.sync.Mutex<Vec<json_wire.Interface>>) needs { std.os.Libc, process.Volumes, std.sys.Net, std.sys.Poll, std.tasks.Tasks } fails { std.sys.IoError } {
     provide { Forms.Of(known) } {
         scope {
             let tasks = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()

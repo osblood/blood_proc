@@ -7,7 +7,7 @@ priv const ROUND_MS: u64 = 5000
 priv const PROBE_MARGIN_MS: u64 = 500
 
 pub fn watch_services(over: std.sync.Atomic<bool>)
-    needs { sql.Db, Keeper, Healths, Places, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Stdio, std.sys.ProcSys, std.tasks.Tasks }
+    needs { std.os.Libc, sql.Db, Keeper, Healths, Places, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Stdio, std.sys.ProcSys, std.tasks.Tasks }
 {
     let known: Map<str, Build> = Map.new()
     let round: u64 = 0
@@ -22,7 +22,7 @@ pub fn watch_services(over: std.sync.Atomic<bool>)
 priv struct Due { priv of: Service, priv jobs: Vec<JobRow>, priv since: i64 }
 
 priv fn look_at_all(mut known: Map<str, Build>)
-    needs { sql.Db, Keeper, Healths, Places, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Stdio, std.sys.ProcSys, std.tasks.Tasks } fails { rpcbin.Fault }
+    needs { std.os.Libc, sql.Db, Keeper, Healths, Places, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Stdio, std.sys.ProcSys, std.tasks.Tasks } fails { rpcbin.Fault }
 {
     let builds: Map<i64, Build> = Map.new()
     let now_known: Map<str, Build> = Map.new()
@@ -61,7 +61,7 @@ priv fn build_in(pid: i64) -> Build needs { std.sys.Fs } {
 }
 
 priv fn look_at(s: Service, jobs: Vec<JobRow>, since: i64)
-    needs { Keeper, Healths, Places, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Stdio, std.sys.ProcSys, std.tasks.Tasks }
+    needs { std.os.Libc, Keeper, Healths, Places, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Stdio, std.sys.ProcSys, std.tasks.Tasks }
 {
     let live: Option<JobRow> = .None
     for j in jobs { if j.is_process && j.pid is .Some(_) && runs(j) { live = .Some(j.clone()); break } }
@@ -100,13 +100,13 @@ priv fn end_sick(j: JobRow, pid: i32, why: str) needs { Keeper, std.sys.Clock, s
     let _ = process.signal(pid, process.signal_number(spec_of(j.spec_json).stop_signal) ?? process.SIGTERM, false)
 }
 
-priv fn probe_says(p: ServiceProbe) -> str needs { std.sys.Net, std.tasks.Tasks } {
+priv fn probe_says(p: ServiceProbe) -> str needs { std.os.Libc, std.sys.Net, std.tasks.Tasks } {
     let kind = match p.kind { .Tcp | .OpenRpcHttp => health_probe.Kind.Tcp, .Http => health_probe.Kind.Http, .OpenRpcSocket => health_probe.Kind.Socket }
     ask(health_probe.Probe { kind, at: p.endpoint.clone(), expect: p.expect_status ?? 0, timeout_ms: (if p.timeout_ms == 0 { 1000 } else { p.timeout_ms }) + PROBE_MARGIN_MS })
 }
 
 /// "" when it answers.
-priv fn ask(p: health_probe.Probe) -> str needs { std.sys.Net, std.tasks.Tasks } { try { health_probe.ask(p)?; "" } catch { health_probe.Trouble.No { why } => why } }
+priv fn ask(p: health_probe.Probe) -> str needs { std.os.Libc, std.sys.Net, std.tasks.Tasks } { try { health_probe.ask(p)?; "" } catch { health_probe.Trouble.No { why } => why } }
 
 /// A program that never answered yet gets this long before that counts.
 priv const FIRST_ANSWER_MS: i64 = 600000
@@ -125,7 +125,7 @@ priv fn check_of(c: HealthCheck) -> Option<Check> {
 }
 
 /// The health checks of one job, as long as this process runs.
-pub fn watch_job(id: i64, pid: i32) needs { sql.Db, Keeper, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Stdio, std.sys.ProcSys, std.tasks.Tasks } {
+pub fn watch_job(id: i64, pid: i32) needs { std.os.Libc, sql.Db, Keeper, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Stdio, std.sys.ProcSys, std.tasks.Tasks } {
     let .Some(j) = (job_row(id) catch { f => { say("job $id has no health checks, its row cannot be read: ${f.text}"); return } }) else { return }
     let began = now_ms()
     let checks: Vec<Check> = []
