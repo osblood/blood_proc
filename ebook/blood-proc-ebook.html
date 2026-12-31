@@ -865,7 +865,7 @@ html,body{-webkit-font-smoothing:antialiased}
 <h1 id="sec-4">First start</h1>
 <p><strong>It is safe to try beside the Rust one: it has another name, another socket and another folder.</strong></p>
 <h2 id="sec-5">Build it</h2>
-<p>You need Linux, <code>git</code>, and a checkout of the shared libraries <code>blood_lib</code> next to this one. Blood itself must have version 0.0.28; <code>make setup</code> installs what is missing.</p>
+<p>You need Linux or macOS, <code>git</code>, and a checkout of the shared libraries <code>blood_lib</code> next to this one. Blood itself must have version 0.0.28; <code>make setup</code> installs what is missing.</p>
 <pre><code class="language-bash"><span class="hl" style="--l:#323232;--d:#c0c5ce">make setup        </span><span class="hl" style="--l:#969896;--d:#65737e"># looks for Blood, the libraries and the tools, and installs what is missing</span>
 <span class="hl" style="--l:#323232;--d:#c0c5ce">make build        </span><span class="hl" style="--l:#969896;--d:#65737e"># target/hproc, for debug</span>
 <span class="hl" style="--l:#323232;--d:#c0c5ce">make test         </span><span class="hl" style="--l:#969896;--d:#65737e"># the unit tests: they need no running service</span></code></pre>
@@ -1482,7 +1482,7 @@ html,body{-webkit-font-smoothing:antialiased}
 <h2 id="sec-36">When is it sick?</h2>
 <p>Every five seconds it is looked at. When its probe fails three times in a row (you can say another number), or a socket that was there is gone for three looks, it gets its stop signal, and its <code>retry_policy</code> starts it again. In the first 15 seconds nothing counts against it; <code>start_period_ms</code> changes that.</p>
 <h2 id="sec-37">Who is that process?</h2>
-<p>Linux gives a pid out again. So with each pid stands the moment at which the process began, in ticks since the boot. Only when both are right is it the same process. A clock that is set does not change that.</p>
+<p>A system gives a pid out again. So with each pid stands the moment at which the process began, in ticks since the boot (on macOS, in seconds since 1970, as hero_proc keeps it there too). Only when both are right is it the same process. A clock that is set does not change that.</p>
 <h2 id="sec-38">An upgrade in place</h2>
 <p><img src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA5NjAgMzYwIiB3aWR0aD0iOTYwIiBoZWlnaHQ9IjM2MCIgZm9udC1mYW1pbHk9InVpLW1vbm9zcGFjZSwgTWVubG8sIENvbnNvbGFzLCAnRGVqYVZ1IFNhbnMgTW9ubycsIG1vbm9zcGFjZSIgcm9sZT0iaW1nIiBhcmlhLWxhYmVsPSJBbiB1cGdyYWRlIGluIHBsYWNlOiB0aGUgcGlkIHN0YXlzLCB0aGUgc2VydmljZXMgcnVuIG9uIj4KPGRlZnM+PG1hcmtlciBpZD0iciIgbWFya2VyV2lkdGg9IjkiIG1hcmtlckhlaWdodD0iOCIgcmVmWD0iOCIgcmVmWT0iNCIgb3JpZW50PSJhdXRvIj48cGF0aCBkPSJNMCAwTDkgNEwwIDh6IiBmaWxsPSIjZmY0MjU4Ii8+PC9tYXJrZXI+PG1hcmtlciBpZD0iZCIgbWFya2VyV2lkdGg9IjkiIG1hcmtlckhlaWdodD0iOCIgcmVmWD0iOCIgcmVmWT0iNCIgb3JpZW50PSJhdXRvIj48cGF0aCBkPSJNMCAwTDkgNEwwIDh6IiBmaWxsPSIjYzljM2JjIi8+PC9tYXJrZXI+PC9kZWZzPgo8cmVjdCB3aWR0aD0iOTYwIiBoZWlnaHQ9IjM2MCIgZmlsbD0iIzBhMGEwYSIvPgo8cmVjdCB4PSIyMCIgeT0iNjAiIHdpZHRoPSIyMDkiIGhlaWdodD0iMTE2IiByeD0iNiIgZmlsbD0iIzE2MTQxMyIgc3Ryb2tlPSIjM2EzNDMxIiBzdHJva2Utd2lkdGg9IjEuNSIvPgo8dGV4dCB4PSIzNCIgeT0iODYiIGZvbnQtc2l6ZT0iMTUiIGZpbGw9IiNmNGYxZWUiIGZvbnQtd2VpZ2h0PSI2MDAiPjEuIEFzayBpdDwvdGV4dD4KPHRleHQgeD0iMzQiIHk9IjEwOSIgZm9udC1zaXplPSIxMyIgZmlsbD0iI2M5YzNiYyI+dGhlIG5ldyBmaWxlIG11c3Qgc2F5PC90ZXh0Pgo8dGV4dCB4PSIzNCIgeT0iMTI5IiBmb250LXNpemU9IjEzIiBmaWxsPSIjYzljM2JjIj5pdHMgdmVyc2lvbiwgb3I8L3RleHQ+Cjx0ZXh0IHg9IjM0IiB5PSIxNDkiIGZvbnQtc2l6ZT0iMTMiIGZpbGw9IiNjOWMzYmMiPm5vdGhpbmcgaGFwcGVuczwvdGV4dD4KPHJlY3QgeD0iMjU3IiB5PSI2MCIgd2lkdGg9IjIwOSIgaGVpZ2h0PSIxMTYiIHJ4PSI2IiBmaWxsPSIjMTYxNDEzIiBzdHJva2U9IiMzYTM0MzEiIHN0cm9rZS13aWR0aD0iMS41Ii8+Cjx0ZXh0IHg9IjI3MSIgeT0iODYiIGZvbnQtc2l6ZT0iMTUiIGZpbGw9IiNmNGYxZWUiIGZvbnQtd2VpZ2h0PSI2MDAiPjIuIExldCBnbzwvdGV4dD4KPHRleHQgeD0iMjcxIiB5PSIxMDkiIGZvbnQtc2l6ZT0iMTMiIGZpbGw9IiNjOWMzYmMiPm5vIG5ldyBzdGFydHMsIGFsbDwvdGV4dD4KPHRleHQgeD0iMjcxIiB5PSIxMjkiIGZvbnQtc2l6ZT0iMTMiIGZpbGw9IiNjOWMzYmMiPnJvd3MgdG8gdGhlIGRpc2s8L3RleHQ+Cjxwb2x5bGluZSBwb2ludHM9IjIyOSwxMTggMjU1LDExOCIgZmlsbD0ibm9uZSIgc3Ryb2tlPSIjZmY0MjU4IiBzdHJva2Utd2lkdGg9IjIiIG1hcmtlci1lbmQ9InVybCgjcikiLz4KPHJlY3QgeD0iNDk0IiB5PSI2MCIgd2lkdGg9IjIwOSIgaGVpZ2h0PSIxMTYiIHJ4PSI2IiBmaWxsPSIjMTYxNDEzIiBzdHJva2U9IiNmZjQyNTgiIHN0cm9rZS13aWR0aD0iMiIvPgo8dGV4dCB4PSI1MDgiIHk9Ijg2IiBmb250LXNpemU9IjE1IiBmaWxsPSIjZjRmMWVlIiBmb250LXdlaWdodD0iNjAwIj4zLiBUYWtlIG92ZXI8L3RleHQ+Cjx0ZXh0IHg9IjUwOCIgeT0iMTA5IiBmb250LXNpemU9IjEzIiBmaWxsPSIjYzljM2JjIj50aGUgbmV3IHByb2dyYW0gY29tZXM8L3RleHQ+Cjx0ZXh0IHg9IjUwOCIgeT0iMTI5IiBmb250LXNpemU9IjEzIiBmaWxsPSIjYzljM2JjIj5pbiB0aGUgc2FtZSBwcm9jZXNzLDwvdGV4dD4KPHRleHQgeD0iNTA4IiB5PSIxNDkiIGZvbnQtc2l6ZT0iMTMiIGZpbGw9IiNjOWMzYmMiPndpdGggdGhlIHNhbWUgcGlkPC90ZXh0Pgo8cG9seWxpbmUgcG9pbnRzPSI0NjYsMTE4IDQ5MiwxMTgiIGZpbGw9Im5vbmUiIHN0cm9rZT0iI2ZmNDI1OCIgc3Ryb2tlLXdpZHRoPSIyIiBtYXJrZXItZW5kPSJ1cmwoI3IpIi8+CjxyZWN0IHg9IjczMSIgeT0iNjAiIHdpZHRoPSIyMDkiIGhlaWdodD0iMTE2IiByeD0iNiIgZmlsbD0iIzE2MTQxMyIgc3Ryb2tlPSIjM2EzNDMxIiBzdHJva2Utd2lkdGg9IjEuNSIvPgo8dGV4dCB4PSI3NDUiIHk9Ijg2IiBmb250LXNpemU9IjE1IiBmaWxsPSIjZjRmMWVlIiBmb250LXdlaWdodD0iNjAwIj40LiBHbyBvbjwvdGV4dD4KPHRleHQgeD0iNzQ1IiB5PSIxMDkiIGZvbnQtc2l6ZT0iMTMiIGZpbGw9IiNjOWMzYmMiPml0IHRha2VzIHRoZSBwaXBlcyBhbmQ8L3RleHQ+Cjx0ZXh0IHg9Ijc0NSIgeT0iMTI5IiBmb250LXNpemU9IjEzIiBmaWxsPSIjYzljM2JjIj50aGUgcHJvY2Vzc2VzIGJhY2s8L3RleHQ+Cjxwb2x5bGluZSBwb2ludHM9IjcwMywxMTggNzI5LDExOCIgZmlsbD0ibm9uZSIgc3Ryb2tlPSIjZmY0MjU4IiBzdHJva2Utd2lkdGg9IjIiIG1hcmtlci1lbmQ9InVybCgjcikiLz4KPHJlY3QgeD0iMjAiIHk9IjE2IiB3aWR0aD0iMTM2IiBoZWlnaHQ9IjI0IiBmaWxsPSIjZmY0MjU4Ii8+Cjx0ZXh0IHg9IjI4IiB5PSIzMyIgZm9udC1zaXplPSIxNCIgZmlsbD0iIzBhMGEwYSIgZm9udC13ZWlnaHQ9IjYwMCI+VEhFIFNVUEVSVklTT1I8L3RleHQ+CjxyZWN0IHg9IjIwIiB5PSIyMjAiIHdpZHRoPSIxMTkiIGhlaWdodD0iMjQiIGZpbGw9IiNmZjQyNTgiLz4KPHRleHQgeD0iMjgiIHk9IjIzNyIgZm9udC1zaXplPSIxNCIgZmlsbD0iIzBhMGEwYSIgZm9udC13ZWlnaHQ9IjYwMCI+VEhFIFNFUlZJQ0VTPC90ZXh0Pgo8cmVjdCB4PSIyMCIgeT0iMjYyIiB3aWR0aD0iOTIwIiBoZWlnaHQ9IjQ2IiByeD0iNiIgZmlsbD0iIzE2MTQxMyIgc3Ryb2tlPSIjM2EzNDMxIiBzdHJva2Utd2lkdGg9IjEuNSIvPgo8dGV4dCB4PSI0ODAiIHk9IjI5MSIgZm9udC1zaXplPSIxNSIgZmlsbD0iI2Y0ZjFlZSIgdGV4dC1hbmNob3I9Im1pZGRsZSI+cnVuIG9uLCBhbGwgdGhlIHRpbWUuIFdoYXQgdGhleSBwcmludCBtZWFud2hpbGUgd2FpdHMgaW4gdGhlIHBpcGU8L3RleHQ+Cjx0ZXh0IHg9IjIwIiB5PSIzNDIiIGZvbnQtc2l6ZT0iMTQiIGZpbGw9IiNjOWMzYmMiPk5vdCB0ZXJtaW5hbHM6IGFuIG9wZW4gb25lIGVuZHMsIGFzIHdpdGggdGhlIFJ1c3QgcHJvZ3JhbS48L3RleHQ+Cjwvc3ZnPgo=" alt="An upgrade in place" /></p>
 <p><code>system.upgrade</code> lets the program that is installed now take the place of the one that runs. The pid stays, the services run on, and their pipes are handed over, so their lines go on in the log. Terminals that are open do end.</p>
@@ -1640,12 +1640,14 @@ html,body{-webkit-font-smoothing:antialiased}
 <blockquote>
 <p><strong>Open point, 30 December 2026.</strong> The database file itself is made with the normal rights of the account, often readable for others on the machine; the Rust program makes it <code>0600</code>. Until that is changed, close the folder yourself before you store a key: <code>chmod 700 ~/hero/var/blood_proc</code>.</p>
 </blockquote>
+<h2 id="sec-54">Who asked</h2>
+<p>Who asks for a service to stop, start or restart is in the log, under <code>proc.asked</code>: see <a href="#page-13">When it does not work</a>. The number of the process comes from the kernel, so a caller cannot give another one&#39;s. The command is what that process says of itself.</p>
 
 </section>
 <section class="doc-page" id="page-10" data-title="In the place of the Rust one">
-<h1 id="sec-54">In the place of the Rust one</h1>
+<h1 id="sec-55">In the place of the Rust one</h1>
 <p><strong>It can take over from <code>hero_proc</code> while all services run on, and give back the same way.</strong> On the first Hero that was done on 30 December 2026: 20 services ran on, each under its own pid.</p>
-<h2 id="sec-55">Two ways to stand</h2>
+<h2 id="sec-56">Two ways to stand</h2>
 <div class="mdbooklet-table-scroll"><table>
 <thead>
 <tr>
@@ -1668,17 +1670,17 @@ html,body{-webkit-font-smoothing:antialiased}
 </tbody>
 </table></div>
 <p>The tables, the log files and the text with which running processes are handed over have the same form. So one can follow the other.</p>
-<h2 id="sec-56">Change places</h2>
+<h2 id="sec-57">Change places</h2>
 <pre><code class="language-bash"><span class="hl" style="--l:#323232;--d:#c0c5ce">make take</span><span class="hl" style="--l:#323232;--d:#c0c5ce">-</span><span class="hl" style="--l:#323232;--d:#c0c5ce">over      </span><span class="hl" style="--l:#969896;--d:#65737e"># ours becomes hero_proc</span>
 <span class="hl" style="--l:#323232;--d:#c0c5ce">make give</span><span class="hl" style="--l:#323232;--d:#c0c5ce">-</span><span class="hl" style="--l:#323232;--d:#c0c5ce">back      </span><span class="hl" style="--l:#969896;--d:#65737e"># the Rust program comes back</span></code></pre>
 <p><code>take-over</code> first puts the Rust program and a copy of its database in <code>~/hero/var/hero_proc_rust/</code>. Then ours must read a copy of the rows; when it cannot, nothing changes. Then it puts ours in <code>~/hero/bin/hero_proc</code>, and asks the running supervisor to go on as the program that is installed now. The process keeps its pid and all services run on. Terminals that are open end.</p>
 <p><code>give-back</code> does the same the other way, on the rows as they are then. The copy of the database is only for when something is broken.</p>
-<h2 id="sec-57">What was tried</h2>
+<h2 id="sec-58">What was tried</h2>
 <ul>
 <li>In a container, Rust to Blood, Blood to Blood, and back to Rust. Each time all processes kept their pid, their output was heard, and a job that ran went on. <code>lab</code> could ask ours, and so could a program over HTTP.</li>
 <li>A copy of a real database of 31 services, read by both. Runs, jobs, keys, hosts and schedules were the same, byte for byte. The services were the same but for their state, because their programs were not in the container.</li>
 </ul>
-<h2 id="sec-58">What to know before</h2>
+<h2 id="sec-59">What to know before</h2>
 <ul>
 <li><strong>Programs that call <code>hero_proc</code> over HTTP on <code>rpc.sock</code> go on working</strong>, such as <code>lab</code>, <code>hlab</code> and <code>hero_system_sal</code>. Each answer closes its connection. Older forms of a call are understood as in Rust: <code>name</code> for <code>sid</code>, actions, times in milliseconds, fields it does not know. Live streams are not there: <code>hero_router</code> has them.</li>
 <li>A supervisor in Rust from before <code>system.upgrade</code> cannot be asked to change. Stop it and start ours.</li>
@@ -1688,10 +1690,10 @@ html,body{-webkit-font-smoothing:antialiased}
 
 </section>
 <section class="doc-page" id="page-11" data-title="Compared with Rust, part by part">
-<h1 id="sec-59">Compared with Rust, part by part</h1>
+<h1 id="sec-60">Compared with Rust, part by part</h1>
 <p><strong>All that the Rust <code>hero_proc</code> does for a Hero is there. What was left out on purpose stands at the end.</strong></p>
 <p>&quot;Compared&quot; is: the same work given to both programs, and the answers put side by side by <code>compatibility_test/run.sh</code>. &quot;Tested&quot; is: tried with ours alone or in a container.</p>
-<h2 id="sec-60">Services</h2>
+<h2 id="sec-61">Services</h2>
 <div class="mdbooklet-table-scroll"><table>
 <thead>
 <tr>
@@ -1746,7 +1748,7 @@ html,body{-webkit-font-smoothing:antialiased}
 </tr>
 </tbody>
 </table></div>
-<h2 id="sec-61">Jobs, runs and schedules</h2>
+<h2 id="sec-62">Jobs, runs and schedules</h2>
 <div class="mdbooklet-table-scroll"><table>
 <thead>
 <tr>
@@ -1795,7 +1797,7 @@ html,body{-webkit-font-smoothing:antialiased}
 </tr>
 </tbody>
 </table></div>
-<h2 id="sec-62">Logs</h2>
+<h2 id="sec-63">Logs</h2>
 <div class="mdbooklet-table-scroll"><table>
 <thead>
 <tr>
@@ -1844,7 +1846,7 @@ html,body{-webkit-font-smoothing:antialiased}
 </tr>
 </tbody>
 </table></div>
-<h2 id="sec-63">Terminals</h2>
+<h2 id="sec-64">Terminals</h2>
 <div class="mdbooklet-table-scroll"><table>
 <thead>
 <tr>
@@ -1881,7 +1883,7 @@ html,body{-webkit-font-smoothing:antialiased}
 </tr>
 </tbody>
 </table></div>
-<h2 id="sec-64">Other machines</h2>
+<h2 id="sec-65">Other machines</h2>
 <div class="mdbooklet-table-scroll"><table>
 <thead>
 <tr>
@@ -1912,7 +1914,7 @@ html,body{-webkit-font-smoothing:antialiased}
 </tr>
 </tbody>
 </table></div>
-<h2 id="sec-65">The supervisor itself</h2>
+<h2 id="sec-66">The supervisor itself</h2>
 <div class="mdbooklet-table-scroll"><table>
 <thead>
 <tr>
@@ -1967,7 +1969,7 @@ html,body{-webkit-font-smoothing:antialiased}
 </tr>
 </tbody>
 </table></div>
-<h2 id="sec-66">The comparison in numbers</h2>
+<h2 id="sec-67">The comparison in numbers</h2>
 <div class="mdbooklet-table-scroll"><table>
 <thead>
 <tr>
@@ -2030,7 +2032,7 @@ html,body{-webkit-font-smoothing:antialiased}
 </tbody>
 </table></div>
 <p>Numbers, times and pids are left out of a comparison, for they differ by nature. Three differences are known and are not counted: the code for a sid that cannot exist (-32002, in Rust -32603), the words for a program that is not there, and a script elsewhere that reads its input: it finds nothing and goes on, in Rust it waits for ever.</p>
-<h2 id="sec-67">Other small differences</h2>
+<h2 id="sec-68">Other small differences</h2>
 <ul>
 <li>A follower of a terminal begins at the end of the output.</li>
 <li>After a stop, the last output of a far job can be missing.</li>
@@ -2038,7 +2040,7 @@ html,body{-webkit-font-smoothing:antialiased}
 <li>A folder copy that is broken off leaves no half files. A path with a line end cannot be copied.</li>
 <li><code>service_start_all</code> leaves alone what runs already. Rust starts it again.</li>
 </ul>
-<h2 id="sec-68">Left out on purpose</h2>
+<h2 id="sec-69">Left out on purpose</h2>
 <ul>
 <li><code>tui</code>: the screens take its place.</li>
 <li><code>--public</code>, a port in the network. A caller there can only <code>ping</code>, and <code>hero_router</code> is the door.</li>
@@ -2049,10 +2051,10 @@ html,body{-webkit-font-smoothing:antialiased}
 
 </section>
 <section class="doc-page" id="page-12" data-title="How fast it is">
-<h1 id="sec-69">How fast it is</h1>
+<h1 id="sec-70">How fast it is</h1>
 <p><strong>Faster than the Rust one with lists, logs and many jobs at once. Slower when one job is read, and it uses more memory.</strong></p>
 <p>Measured on 30 December 2026, Rust and Blood in turn (Rust, Blood, Blood, Rust), each in a container of its own on the same four processors. Each had 30 services and at first 500 old jobs. All calls went through the same <code>hero_router</code>. Not one of the answers was wrong.</p>
-<h2 id="sec-70">Calls and jobs</h2>
+<h2 id="sec-71">Calls and jobs</h2>
 <div class="mdbooklet-table-scroll"><table>
 <thead>
 <tr>
@@ -2140,7 +2142,7 @@ html,body{-webkit-font-smoothing:antialiased}
 </tbody>
 </table></div>
 <p>The numbers are the middle of two rounds. Other work on the machine disturbs them: in a measurement half an hour before, Rust did 242 and 226 jobs a second in place of 167 and 170, and Blood 238 and 688. So one job at a time is about the same in both.</p>
-<h2 id="sec-71">The program itself</h2>
+<h2 id="sec-72">The program itself</h2>
 <div class="mdbooklet-table-scroll"><table>
 <thead>
 <tr>
@@ -2187,19 +2189,19 @@ html,body{-webkit-font-smoothing:antialiased}
 </tr>
 </tbody>
 </table></div>
-<h2 id="sec-72">What to make of it</h2>
+<h2 id="sec-73">What to make of it</h2>
 <ul>
 <li><strong>The Rust program is built for size</strong> (<code>opt-level = &quot;z&quot;</code>), as it is published. Built for speed it would be quicker than here; how much was not measured.</li>
 <li><strong>Reading one job</strong> also counts how often a job of that name ran. In this test nearly all of the 2,000 jobs have the same few names, the worst case for that. Both spend the same processor time on it, but ours does less of it at the same time.</li>
 <li><strong>Memory</strong>: the C library keeps what a program gave free, spread between small pieces that live on, and each of the five connections to the database keeps its own pages. It grows in the first minutes of heavy work and then stays. Every minute the free pages go back to the machine; that brought it from 64 to 52 MB. On a Hero that is used, the Rust one had 68 MB after two and a half days.</li>
 <li>The faster one runs more jobs in the same time, so at the end it also holds more.</li>
 </ul>
-<h2 id="sec-73">Again</h2>
+<h2 id="sec-74">Again</h2>
 <pre><code class="language-bash"><span class="hl" style="--l:#323232;--d:#c0c5ce">make performance      </span><span class="hl" style="--l:#969896;--d:#65737e"># about five minutes, needs podman; writes target/performance.json</span></code></pre>
 
 </section>
 <section class="doc-page" id="page-13" data-title="When it does not work">
-<h1 id="sec-74">When it does not work</h1>
+<h1 id="sec-75">When it does not work</h1>
 <p><strong>Ask the service first why it does not start: it mostly knows.</strong></p>
 <div class="mdbooklet-table-scroll"><table>
 <thead>
@@ -2277,26 +2279,39 @@ html,body{-webkit-font-smoothing:antialiased}
 </tr>
 </tbody>
 </table></div>
-<h2 id="sec-75">Where to look</h2>
+<h2 id="sec-76">Where to look</h2>
 <pre><code class="language-bash"><span class="hl" style="--l:#323232;--d:#c0c5ce">hrouter call blood_proc jobs service_why_blocked </span><span class="hl" style="--l:#183691;--d:#a3be8c">&#39;{&quot;sid&quot;:&quot;weather&quot;}&#39;</span>
 <span class="hl" style="--l:#323232;--d:#c0c5ce">hrouter call blood_proc jobs service_status_full </span><span class="hl" style="--l:#183691;--d:#a3be8c">&#39;{&quot;sid&quot;:&quot;weather&quot;}&#39;</span>
 <span class="hl" style="--l:#323232;--d:#c0c5ce">hrouter call blood_proc jobs service_logs </span><span class="hl" style="--l:#183691;--d:#a3be8c">&#39;{&quot;req&quot;:{&quot;sid&quot;:&quot;weather&quot;,&quot;lines&quot;:50}}&#39;</span>
 <span class="hl" style="--l:#323232;--d:#c0c5ce">hrouter call blood_proc system state </span><span class="hl" style="--l:#183691;--d:#a3be8c">&#39;{}&#39;</span></code></pre>
 <p>What the supervisor itself says goes to its error output: in the terminal with <code>hproc --server</code>, and with <code>hproc --logs</code> when it was started with <code>--start</code>.</p>
-<h2 id="sec-76">After a crash of the supervisor</h2>
+<h2 id="sec-77">Who stopped my service?</h2>
+<p>Each request to start, stop, restart, kill or delete a service is written down before it is done, and so is each request to end, restart, upgrade or wipe the supervisor.</p>
+<pre><code class="language-bash"><span class="hl" style="--l:#323232;--d:#c0c5ce">hproc log query proc</span><span class="hl" style="--l:#323232;--d:#c0c5ce">.</span><span class="hl" style="--l:#63a35c;--d:#bf616a">asked</span>
+<span class="hl" style="--l:#323232;--d:#c0c5ce">hrouter call blood_proc logs log_find </span><span class="hl" style="--l:#183691;--d:#a3be8c">&#39;{&quot;filter&quot;:{&quot;src&quot;:&quot;proc.asked&quot;,&quot;tags&quot;:[&quot;service:weather&quot;]}}&#39;</span></code></pre>
+<pre><code class="language-text">stop weather: asked by `hproc service stop weather` (pid 4168551, in /home/me/work) &lt; bash (4168549) [job 2628 nightly], user 1002
+</code></pre>
+<p>A line has the command that asked, its folder, the programs that started it, the job when it is one of ours, and the user number. <code>log_find</code> has the time too. Secrets in a command are hidden.</p>
+<ul>
+<li><strong>Through <code>hero_router</code></strong> the line names the router, and the user when the session has one. A program on this machine that asks the router without a user is not named.</li>
+<li><strong>On macOS</strong> the process is not named: only that somebody asked.</li>
+<li><strong>A refused call</strong> is not here: it goes to the error output of the supervisor.</li>
+<li><strong>What the supervisor does by itself</strong> is not here either, such as a start after a crash. Nor is a <code>kill</code> from a shell: nobody asks us for that.</li>
+</ul>
+<h2 id="sec-78">After a crash of the supervisor</h2>
 <p>Services that ran on are ended and started anew, because nobody hears them any more. A job that is done once is not run twice: it is watched until it ends, and its row says that its exit code is not known.</p>
-<h2 id="sec-77">What not to do</h2>
+<h2 id="sec-79">What not to do</h2>
 <p><code>system.wipe_all</code> ends every job and deletes services, jobs, runs, schedules and logs. Only the router stays. There is no way back.</p>
 
 </section>
 <section class="doc-page" id="page-14" data-title="Licence">
-<h1 id="sec-78">Licence</h1>
+<h1 id="sec-80">Licence</h1>
 <p><strong>Apache License 2.0. Copyright 2026 Incubaid NV, Belgium.</strong></p>
 <p>The whole text is in <code>LICENSE</code>. You may use, change and sell it, also in a product of your own, when you keep the licence and the notice.</p>
-<h2 id="sec-79">What comes from others</h2>
+<h2 id="sec-81">What comes from others</h2>
 <p>Blood Proc has no code of others in its own folders. In the program that you build are also the standard library of Blood and its packages <code>sql</code>, <code>sql.sqlite</code>, <code>bsqlite</code>, <code>brotli</code>, <code>toml</code>, <code>vt</code> and <code>ui.tokens</code>. They are under the MIT License, copyright 2026 Anomaly. Parts of those come from others again: <code>THIRD_PARTY.md</code> names them.</p>
 <p><code>ssh</code>, <code>sftp</code> and <code>ssh-keygen</code> are programs of your system. They are called, and are not in this one.</p>
-<h2 id="sec-80">Where to go</h2>
+<h2 id="sec-82">Where to go</h2>
 <ul>
 <li>The website: <a href="https://bloodos.twin.tf/" target="_blank" rel="noopener noreferrer">bloodos.twin.tf</a></li>
 <li>The shared libraries: <a href="https://forge.ourworld.tf/blood_code/blood_lib" target="_blank" rel="noopener noreferrer">blood_lib</a></li>
@@ -2363,33 +2378,35 @@ html,body{-webkit-font-smoothing:antialiased}
 <a class="toc-link toc-l2" href="#sec-51">Terminals</a>
 <a class="toc-link toc-l2" href="#sec-52">Secrets</a>
 <a class="toc-link toc-l2" href="#sec-53">SSH</a>
+<a class="toc-link toc-l2" href="#sec-54">Who asked</a>
 </nav>
-<nav class="page-toc" id="toc-10"><div class="toc-title">On this page</div><a class="toc-link toc-l2" href="#sec-55">Two ways to stand</a>
-<a class="toc-link toc-l2" href="#sec-56">Change places</a>
-<a class="toc-link toc-l2" href="#sec-57">What was tried</a>
-<a class="toc-link toc-l2" href="#sec-58">What to know before</a>
+<nav class="page-toc" id="toc-10"><div class="toc-title">On this page</div><a class="toc-link toc-l2" href="#sec-56">Two ways to stand</a>
+<a class="toc-link toc-l2" href="#sec-57">Change places</a>
+<a class="toc-link toc-l2" href="#sec-58">What was tried</a>
+<a class="toc-link toc-l2" href="#sec-59">What to know before</a>
 </nav>
-<nav class="page-toc" id="toc-11"><div class="toc-title">On this page</div><a class="toc-link toc-l2" href="#sec-60">Services</a>
-<a class="toc-link toc-l2" href="#sec-61">Jobs, runs and schedules</a>
-<a class="toc-link toc-l2" href="#sec-62">Logs</a>
-<a class="toc-link toc-l2" href="#sec-63">Terminals</a>
-<a class="toc-link toc-l2" href="#sec-64">Other machines</a>
-<a class="toc-link toc-l2" href="#sec-65">The supervisor itself</a>
-<a class="toc-link toc-l2" href="#sec-66">The comparison in numbers</a>
-<a class="toc-link toc-l2" href="#sec-67">Other small differences</a>
-<a class="toc-link toc-l2" href="#sec-68">Left out on purpose</a>
+<nav class="page-toc" id="toc-11"><div class="toc-title">On this page</div><a class="toc-link toc-l2" href="#sec-61">Services</a>
+<a class="toc-link toc-l2" href="#sec-62">Jobs, runs and schedules</a>
+<a class="toc-link toc-l2" href="#sec-63">Logs</a>
+<a class="toc-link toc-l2" href="#sec-64">Terminals</a>
+<a class="toc-link toc-l2" href="#sec-65">Other machines</a>
+<a class="toc-link toc-l2" href="#sec-66">The supervisor itself</a>
+<a class="toc-link toc-l2" href="#sec-67">The comparison in numbers</a>
+<a class="toc-link toc-l2" href="#sec-68">Other small differences</a>
+<a class="toc-link toc-l2" href="#sec-69">Left out on purpose</a>
 </nav>
-<nav class="page-toc" id="toc-12"><div class="toc-title">On this page</div><a class="toc-link toc-l2" href="#sec-70">Calls and jobs</a>
-<a class="toc-link toc-l2" href="#sec-71">The program itself</a>
-<a class="toc-link toc-l2" href="#sec-72">What to make of it</a>
-<a class="toc-link toc-l2" href="#sec-73">Again</a>
+<nav class="page-toc" id="toc-12"><div class="toc-title">On this page</div><a class="toc-link toc-l2" href="#sec-71">Calls and jobs</a>
+<a class="toc-link toc-l2" href="#sec-72">The program itself</a>
+<a class="toc-link toc-l2" href="#sec-73">What to make of it</a>
+<a class="toc-link toc-l2" href="#sec-74">Again</a>
 </nav>
-<nav class="page-toc" id="toc-13"><div class="toc-title">On this page</div><a class="toc-link toc-l2" href="#sec-75">Where to look</a>
-<a class="toc-link toc-l2" href="#sec-76">After a crash of the supervisor</a>
-<a class="toc-link toc-l2" href="#sec-77">What not to do</a>
+<nav class="page-toc" id="toc-13"><div class="toc-title">On this page</div><a class="toc-link toc-l2" href="#sec-76">Where to look</a>
+<a class="toc-link toc-l2" href="#sec-77">Who stopped my service?</a>
+<a class="toc-link toc-l2" href="#sec-78">After a crash of the supervisor</a>
+<a class="toc-link toc-l2" href="#sec-79">What not to do</a>
 </nav>
-<nav class="page-toc" id="toc-14"><div class="toc-title">On this page</div><a class="toc-link toc-l2" href="#sec-79">What comes from others</a>
-<a class="toc-link toc-l2" href="#sec-80">Where to go</a>
+<nav class="page-toc" id="toc-14"><div class="toc-title">On this page</div><a class="toc-link toc-l2" href="#sec-81">What comes from others</a>
+<a class="toc-link toc-l2" href="#sec-82">Where to go</a>
 </nav>
 
         </aside>
