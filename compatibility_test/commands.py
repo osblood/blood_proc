@@ -7,7 +7,7 @@ import os, re, subprocess, sys, concurrent.futures
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 HOME = os.path.expanduser("~")
-RUST = [f"{HOME}/hero/bin/hero_proc", "--socket", f"{HOME}/hero/var/sockets/local/blood_proc/rpc_bin.sock"]
+RUST = [f"{HOME}/hero/var/hero_proc_rust/hero_proc", "--socket", f"{HOME}/hero/var/sockets/local/blood_proc/rpc_bin.sock"]
 OURS = [f"{HERE}/target/hproc"]
 WHO = {"a": RUST, "b": OURS}
 

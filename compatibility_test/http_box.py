@@ -8,7 +8,7 @@ B = "test_blood_proc_http"
 RUST = os.environ.get("RUST_HERO_PROC", H / "hero/var/hero_proc_rust/hero_proc")
 f = R / "target/box_http"
 f.mkdir(parents=True, exist_ok=True)
-for n, p in (("hero_proc", RUST), ("hproc", R / "target/hproc"), ("hero_router", H / "hero/bin/hero_router")):
+for n, p in (("hero_proc", RUST), ("hproc", R / "target/hproc"), ("hero_router", H / "hero/bin/hrouter")):
     subprocess.run(["cp", str(p), str(f / n)], check=True)
 subprocess.run(["podman", "rm", "-f", "-t", "0", B], capture_output=True)
 subprocess.run(["podman", "run", "-d", "--rm", "--name", B, "--network", "none", "-v", f"{f}:/opt/box:ro", "--user", "hero", "localhost/test_communicator_box:1", "sleep", "300"], check=True, capture_output=True)

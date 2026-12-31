@@ -69,7 +69,7 @@ def main():
         ask("jobs", "job_delete", {"sid": sid})
 
         said, got = new_lines(lambda: post("service_start", {"sid": NAME}, door=ROUTER, path="/local/blood_proc")[1])
-        check("a start through hero_router names the router", said.get("result") is True and len(got) == 1 and "/hero_router --server` (pid " in got[0], (said, got))
+        check("a start through hero_router names the router", said.get("result") is True and len(got) == 1 and "/hrouter --server` (pid " in got[0], (said, got))
 
         said = subprocess.run([repo / "target/hproc", "log", "query", "proc.asked"], capture_output=True, text=True).stdout
         check("the command line shows them", f"stop {NAME}: asked by" in said, said[-500:])

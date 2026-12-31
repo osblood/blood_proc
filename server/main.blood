@@ -6,11 +6,20 @@ pub const NAME: str = "blood_proc"
 pub const VERSION: str = "0.1.0"
 /// Whose schemas these are.
 pub const CONTRACT: str = "hero_proc"
+/// The file name of the program.
+pub const PROGRAM: str = "hproc"
 priv const ABOUT: str = "Keeps services running, runs jobs and holds their logs: hero_proc, written in Blood"
 
 
-/// A program file with the name of the Rust service takes its place: its name, its rows, its logs. Else this is a service of its own beside it.
-priv fn stands_in() -> bool needs { std.sys.Fs } { proc.system.own_program().ends_with("/$CONTRACT") }
+/// Installed as `bin/hproc` this is the supervisor of the Hero: the service hero_proc, with its rows and its logs. So it is under the
+/// file name of before, `hero_proc`. From another folder, such as `target`, it is a service of its own beside it: for tests.
+priv fn stands_in() -> bool needs { std.sys.Fs } { is_installed(proc.system.own_program()) }
+priv fn is_installed(path: str) -> bool { path.ends_with("/bin/$PROGRAM") || path.ends_with("/$CONTRACT") }
+
+test "only the installed program is the supervisor of the Hero" {
+    assert is_installed("/home/me/hero/bin/hproc") && is_installed("/home/me/hero/bin/hero_proc")
+    assert !is_installed("/home/me/code/blood_proc/target/hproc") && !is_installed("/x/bin/hproc2") && !is_installed("")
+}
 priv fn name_here() -> str needs { std.sys.Fs } { if stands_in() { CONTRACT.clone() } else { NAME.clone() } }
 
 /// `COMMIT` is in `stamp.blood`, which `make` writes.

@@ -1,18 +1,21 @@
 #!/usr/bin/env python3
-"""The program is changed while its services run: hero_proc in Rust becomes ours, ours becomes ours again, and back to Rust.
+"""The program is changed while its services run: hero_proc in Rust becomes ours, ours gets its name hproc, ours becomes ours again, and back to Rust.
 Every process must keep its pid and be heard on both sides. All in a container without a network: no real Hero is touched."""
 import json, os, pathlib, subprocess, sys, time
 
 HERE = pathlib.Path(__file__).resolve().parent.parent
 BIN = pathlib.Path(os.environ.get("PATH_BIN", pathlib.Path.home() / "hero/bin"))
-RUST = pathlib.Path(os.environ.get("RUST_HERO_PROC", BIN / "hero_proc"))
+RUST = pathlib.Path(os.environ.get("RUST_HERO_PROC", pathlib.Path.home() / "hero/var/hero_proc_rust/hero_proc"))
+# What ours is before it gets the name hproc: OLD_HPROC=~/hero/bin/hero_proc tries the change of a Hero that still has that name.
+OLD = pathlib.Path(os.environ.get("OLD_HPROC", HERE / "target/hproc"))
+ROUTER = pathlib.Path(os.environ.get("ROUTER", BIN / "hrouter"))
 LAB = pathlib.Path.home() / ".local/bin/lab"
 BOX, IMAGE = "test_blood_proc_swap", "localhost/test_communicator_box:1"
 wrong = 0
 
 
 def sh(script, ok=True):
-    r = subprocess.run(["podman", "exec", BOX, "bash", "-c", "export PATH=~/hero/bin:$PATH; cd; " + script], capture_output=True, text=True, timeout=60)
+    r = subprocess.run(["podman", "exec", BOX, "bash", "-c", "export PATH=~/hero/bin:$PATH; hero_proc() { if [ -x ~/hero/bin/hproc ]; then hproc \"$@\"; else command hero_proc \"$@\"; fi; }; cd; " + script], capture_output=True, text=True, timeout=60)
     if ok and r.returncode:
         raise SystemExit(f"{script}\n{r.stdout}{r.stderr}")
     return (r.stdout + r.stderr).strip()
@@ -45,8 +48,8 @@ def heard(name):
     return max(n) if n else -1
 
 
-def put(program):
-    sh(f"cp /opt/box/{program} ~/hero/bin/new && mv -f ~/hero/bin/new ~/hero/bin/hero_proc")
+def put(program, name="hproc"):
+    sh(f"cp /opt/box/{program} ~/hero/bin/new && mv -f ~/hero/bin/new ~/hero/bin/{name}")
 
 
 def look(who, before):
@@ -68,7 +71,7 @@ def main():
     subprocess.run(["podman", "rm", "-f", "-t", "0", BOX], capture_output=True)
     folder = HERE / "target/swap"
     folder.mkdir(parents=True, exist_ok=True)
-    for name, file in (("ours", HERE / "target/hproc"), ("rust", RUST), ("router", BIN / "hero_router"), ("reflex", BIN / "hero_reflex")):
+    for name, file in (("ours", HERE / "target/hproc"), ("old", OLD), ("rust", RUST), ("router", ROUTER), ("reflex", BIN / "hero_reflex")):
         subprocess.run(["cp", str(file), str(folder / name)], check=True)
     if LAB.exists() and not (folder / "lab").exists():
         subprocess.run(["cp", str(LAB), str(folder / "lab")], check=True)
@@ -77,7 +80,7 @@ def main():
     subprocess.run(["podman", "run", "-d", "--rm", "--name", BOX, "--network", "none", "--cpus", "4", "--memory", "2g", "-v", f"{folder}:/opt/box:ro", "--user", "hero", IMAGE, "sleep", "600"], check=True, capture_output=True)
     try:
         sh("mkdir -p ~/hero/bin; cp /opt/box/router ~/hero/bin/hero_router")
-        put("rust")
+        put("rust", "hero_proc")
         sh("setsid ~/hero/bin/hero_proc --server > ~/proc.log 2>&1 < /dev/null &")
         until("hero_proc system ping", lambda o: "running" in o)
         sh("hero_proc -q service add hero_router && hero_proc -q service add-job hero_router hero_router --exec 'exec ~/hero/bin/hero_router --server' --restart always && hero_proc -q service start hero_router")
@@ -89,12 +92,18 @@ def main():
         time.sleep(1)
         before = pids()
         good("four processes run under Rust", len(before.split()) == 4, before)
-        put("ours")
+        put("old", "hero_proc")
         said = sh("hero_proc --upgrade=hero_proc", ok=False)
         good("Rust -> ours", "now" in said, said + "\n" + sh("tail -20 ~/proc.log"))
         good("it is ours, under the same pid", "written in Blood" in sh("$(readlink /proc/" + daemon + "/exe) --help"), daemon)
         look("ours", before)
-        said = sh("hero_proc --upgrade=hero_proc", ok=False)
+        # As `make take-over` does it: the server that runs follows its file.
+        sh("mv ~/hero/bin/hero_proc ~/hero/bin/hproc")
+        put("ours")
+        said = sh("hproc --upgrade=hero_proc", ok=False)
+        good("ours gets the name hproc", "now" in said and sh("readlink /proc/" + daemon + "/exe").endswith("/hero/bin/hproc") and "no" in sh("test -e ~/hero/bin/hero_proc || echo no", ok=False), said + "\n" + sh("tail -20 ~/proc.log"))
+        look("ours as hproc", before)
+        said = sh("hproc --upgrade=hero_proc", ok=False)
         good("ours -> ours", "now" in said, said)
         look("ours again", before)
         # A supervisor starts the router, so it must do without one. The command line of ours then has to work too.
@@ -117,7 +126,8 @@ def main():
             sh("mkdir -p ~/.local/bin; cp /opt/box/lab ~/.local/bin/lab")
             out = sh("timeout 30 ~/.local/bin/lab service list 2>&1", ok=False)
             good("lab can ask ours", "cannot query" not in out, out)
-        put("rust")
+        sh("mv ~/hero/bin/hproc ~/hero/bin/hero_proc")
+        put("rust", "hero_proc")
         said = sh("/opt/box/ours --upgrade=hero_proc", ok=False)
         good("ours -> Rust", "now" in said, said + "\n" + sh("tail -20 ~/proc.log"))
         look("Rust again", before)

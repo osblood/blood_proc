@@ -7,7 +7,7 @@ import json, os, pathlib, statistics, subprocess, sys, time
 HERE = pathlib.Path(__file__).resolve().parent
 REPO = HERE.parent.parent
 BIN = pathlib.Path(os.environ.get("PATH_BIN", pathlib.Path.home() / "hero/bin"))
-RUST = pathlib.Path(os.environ.get("RUST_HERO_PROC", BIN / "hero_proc"))
+RUST = pathlib.Path(os.environ.get("RUST_HERO_PROC", pathlib.Path.home() / "hero/var/hero_proc_rust/hero_proc"))
 IMAGE = "localhost/test_communicator_box:1"
 SECONDS = float(os.environ.get("SECONDS_EACH", "2"))
 PROC, ROUTER, LOAD = "2,3,10,11", "5,7,13,15", "6,14"
@@ -34,7 +34,7 @@ class Box:
         subprocess.run(["podman", "rm", "-f", "-t", "0", self.name], capture_output=True)
         folder = REPO / "target/performance" / who
         folder.mkdir(parents=True, exist_ok=True)
-        for name, file in (("hero_proc", program), ("hero_router", BIN / "hero_router"), ("load", REPO / "target/performance/load")):
+        for name, file in (("hero_proc", program), ("hero_router", BIN / "hrouter"), ("load", REPO / "target/performance/load")):
             subprocess.run(["cp", str(file), str(folder / name)], check=True)
         self.start["program_mb"] = round((folder / "hero_proc").stat().st_size / 1e6, 1)
         subprocess.run(["podman", "run", "-d", "--rm", "--name", self.name, "--network", "none", "--memory", "4g", "-v", f"{folder}:/opt/box:ro", "--user", "hero", IMAGE, "sleep", "1200"], check=True, capture_output=True)
