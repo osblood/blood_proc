@@ -31,8 +31,19 @@ server_args = ["--server"]
 description = "The server (--server) and the command line."
 
 [[content]]
-name = "blood_proc_manual"
-path = "docs/blood_proc_manual"
-display = "Blood Proc: the manual"
-description = "What it does, its commands, methods and screens, how it takes the place of hero_proc, and how it compares."
+name         = "blood_proc_docs"
+path         = "docs"
+display      = "Blood Proc Docs"
+description  = "Documentation collection for blood_proc."
+status       = "ok"
+content_type = "hero_collection"
+dependencies = []
+
+[[content]]
+name         = "blood_proc_manual"
+path         = "docs/blood_proc_manual"
+display      = "Blood Proc Manual"
+description  = "End-user and engineering manual for blood_proc: walkthrough, screens, commands, methods, comparisons, and OSchema diagrams."
+status       = "ok"
 content_type = "hero_doc"
+dependencies = []

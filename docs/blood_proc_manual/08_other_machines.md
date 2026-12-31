@@ -2,6 +2,7 @@
 
 **A job elsewhere is a job like any other: a log, a time limit, retries and an exit code.**
 
+<!-- mdbooklet:image width="100%" align="center" caption="Figure 13: Remote job execution over SSH using Blood Proc's isolated key and known-hosts store." -->
 ![A job on another box, over ssh](svg/05_remote.svg)
 
 Give a job a `target`, or use the short methods of the domain `ssh`. The program calls the `ssh` and `sftp` of the box, and hides nothing behind them: it reads no `~/.ssh`, uses no agent, and gives them only its own key and its own list of known hosts.

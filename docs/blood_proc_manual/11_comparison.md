@@ -27,6 +27,8 @@
 | A job that outlives a crash of its supervisor | stays "running" for ever | watched until it ends | tested |
 | A script with inputs and letters such as é | the letters are damaged | right | compared |
 
+<!-- mdbooklet:page-break -->
+
 ## Logs
 
 | Feature | Rust | Blood | How we know |

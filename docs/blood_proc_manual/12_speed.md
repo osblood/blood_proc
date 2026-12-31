@@ -20,6 +20,20 @@ Measured on 30 December 2026, Rust and Blood in turn (Rust, Blood, Blood, Rust),
 
 The numbers are the middle of two rounds. Other work on the machine disturbs them: in a measurement half an hour before, Rust did 242 and 226 jobs a second in place of 167 and 170, and Blood 238 and 688. So one job at a time is about the same in both.
 
+```chart
+type  = "bar"
+title = "Throughput comparison: Rust hero_proc vs Blood hproc (ops/sec, higher is better)"
+x     = ["List 100 jobs", "30-svc status", "1x job/sec", "16x jobs/sec"]
+
+[[series]]
+name = "Rust hero_proc"
+data = [345, 303, 167, 170]
+
+[[series]]
+name = "Blood hproc"
+data = [702, 574, 238, 697]
+```
+
 ## The program itself
 
 | | Rust | Blood |

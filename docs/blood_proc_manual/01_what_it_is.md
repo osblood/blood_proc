@@ -4,6 +4,7 @@
 
 A Hero is a machine, or an account on one, with many small services. Something has to start them in the right order, start them again when they fall over, run work at night, and keep what they all print. In Hero OS that is `hero_proc`, a program in Rust. Blood Proc does the same work, written in the language Blood. Its program is called `hproc`.
 
+<!-- mdbooklet:image width="100%" align="center" caption="Figure 1: Who calls Blood Proc, what it stores, and what runs under it." -->
 ![Who calls Blood Proc, and what it has under it](svg/01_overview.svg)
 
 ## The things it knows
@@ -20,6 +21,30 @@ A Hero is a machine, or an account on one, with many small services. Something h
 
 A service is made of processes, and each start of a process is a job. So there is one way to look at everything that runs: its state, its exit code, its log.
 
+```mindmap
+# Blood Proc
+- Services
+  - Ordered startup & stop
+  - Health probes & auto-restart
+  - Zero-downtime handover
+- Jobs & Runs
+  - One-shot & scheduled (cron)
+  - Multi-job DAG pipelines
+  - Retries & timeouts
+- Logs
+  - Per-source daily files
+  - Live streaming & search
+- Terminals & PTY
+  - Persistent named shells
+  - Remote multi-viewer PTY
+- SSH & Remote
+  - Managed keys & known hosts
+  - Remote exec, copy & tunnels
+- System
+  - In-place supervisor upgrade
+  - Machine CPU, RAM & disk health
+```
+
 ## What it is good for
 
 - **Order.** A service starts when what it requires is ready. When that stops, those that need it stop first.
@@ -29,6 +54,8 @@ A service is made of processes, and each start of a process is a job. So there i
 - **Upgrades without a stop.** A new version takes the place of the old one while the services run on.
 
 It is not a workflow engine: branches, loops and typed calls belong to `hero_reflex`. It keeps no secrets: `hero_router` has them, and Blood Proc asks for them when it starts a service that needs them.
+
+<!-- mdbooklet:page-break -->
 
 ## Where it stands
 

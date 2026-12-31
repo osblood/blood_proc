@@ -2,7 +2,7 @@
 
 **199 methods in 6 domains, the same as those of the Rust program: 194 give an answer, 5 are live streams.**
 
-The contract is in `services/hero_proc/oschemas`, a copy of the one of `hero_proc`. The types, the client and the list of methods are made from it. Names, parameters and method ids are the same, so a program that can talk to one can talk to the other.
+The contract is in `services/hero_proc/oschemas`, a copy of the one of `hero_proc`. The types, the client and the list of methods are made from it. Names, parameters and method ids are the same, so a program that can talk to one can talk to the other. Full auto-generated SVG diagrams for all six domains appear in the **OSchema Reference** chapter at the end of this manual.
 
 | Domain | Methods | What for |
 |---|---|---|

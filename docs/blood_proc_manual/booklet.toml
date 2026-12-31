@@ -1,9 +1,9 @@
-title    = "Blood Proc"
-subtitle = "The manual: services, jobs and logs of a Hero, in Blood"
+title    = "Blood Proc Manual"
+subtitle = "Services, jobs, logs, terminals, and remote execution for Hero OS"
 author   = "Incubaid NV, Belgium"
 date     = "December 2026"
-template = "blood_os"
-formats  = ["ebook"]
+template = "clean-eu"
+formats  = ["pdf", "ebook"]
 tags     = ["blood", "blood-proc", "manual"]
 
 [input]
@@ -17,7 +17,7 @@ number_depth = 2
 [toc]
 enabled = true
 depth   = 2
-title    = "Blood Proc"
+title   = "Contents"
 
 [images]
 default_width  = "100%"
@@ -32,6 +32,5 @@ keep_headings_with_next    = true
 avoid_break_inside_tables  = true
 avoid_break_inside_figures = true
 
-# The style of the ebook is in title/title.md: the look of a dark template does not reach it otherwise.
 [ebook]
 embeds = true

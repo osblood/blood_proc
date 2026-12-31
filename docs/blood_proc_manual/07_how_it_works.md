@@ -2,6 +2,7 @@
 
 **One task has all the processes. Everything else only changes a row, and rings a bell.**
 
+<!-- mdbooklet:image width="100%" align="center" caption="Figure 10: Internal task architecture of Blood Proc — one keeper task owns all processes while handlers mutate SQLite rows and signal it." -->
 ![The tasks inside the program](svg/03_inside.svg)
 
 A call that starts a job writes a row, and that is all. The keeper hears the bell, sees the row, and starts the process. When a job is over, the keeper writes how it ended. Because no other task touches a process that runs, except to send it a signal, two calls at the same moment cannot start the same thing twice.
@@ -10,6 +11,7 @@ A call that writes is one transaction: all of it happens, or nothing. Calls that
 
 ## The life of a service
 
+<!-- mdbooklet:image width="100%" align="center" caption="Figure 11: Service lifecycle from dependency resolution and secret fetch through health probes and restart policies." -->
 ![The life of a service](svg/02_service_life.svg)
 
 When you ask for a start, first all that it `requires` is started, and waited for. Then for each of its processes:
@@ -40,6 +42,7 @@ A system gives a pid out again. So with each pid stands the moment at which the 
 
 ## An upgrade in place
 
+<!-- mdbooklet:image width="100%" align="center" caption="Figure 12: Zero-downtime in-place supervisor upgrade verifying the new binary and database compatibility before exec handover." -->
 ![An upgrade in place](svg/04_upgrade.svg)
 
 `system.upgrade` lets the program that is installed now take the place of the one that runs. The pid stays, the services run on, and their pipes are handed over, so their lines go on in the log. Terminals that are open do end.
