@@ -1,0 +1,34 @@
+namespace proc.callers
+
+test "the calls that stop or start something are noted, and no others" {
+    assert word_for("hero_proc/jobs/service_stop") == .Some("stop")
+    assert word_for("hero_proc/jobs/service_restart") == .Some("restart")
+    assert word_for("hero_proc/jobs/services_stop_all") == .Some("stop all services")
+    assert word_for("hero_proc/system/shutdown") == .Some("end the supervisor")
+    for other in ["jobs/service_status", "jobs/service_list", "jobs/job_stop", "system/ping", "jobs/service_wait"] { assert word_for("hero_proc/$other") is .None }
+}
+
+test "the service in a call is found" {
+    assert named_in("hero_proc/jobs/service_stop", rpcbin.pack_param<str>("web")) == "web"
+    assert named_in("hero_proc/jobs/service_quick_submit", rpcbin.pack_param(proc.jobs.ServiceSpec { name: "web", status: .Start, restart: .Always, class: .User })) == "web"
+    assert named_in("hero_proc/jobs/service_stop_all", []) == ""
+    assert named_in("hero_proc/jobs/service_stop", [1, 2, 3]) == "?"
+}
+
+test "the door says for whom it asks" {
+    for pid in [1i32, 255, 70000, 4194304] { assert pid_in(door_session(pid)) == .Some(pid) }
+    assert door_session(5).len() == 16
+    assert pid_in(rpcbin.no_session()) is .None
+}
+
+test "a command is shown without its secrets, on one line" {
+    assert command_of("hproc\0service\0stop\0web\0") == "hproc service stop web"
+    let said = command_of("curl\0--token\0abcdefgh123\0--password=hunter22x\0API_KEY=qwertyuiop\0a\nb\0")
+    for secret in ["abcdefgh123", "hunter22x", "qwertyuiop", "\n"] { assert !said.contains(secret) }
+    assert command_of("x".repeat(1000)).len() < 400
+}
+
+test "the user of a process" {
+    assert user_in("Name:\tbash\nUid:\t1002\t1002\t1002\t1002\n") == "1002"
+    assert user_in("") == ""
+}

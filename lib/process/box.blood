@@ -9,12 +9,30 @@ pub struct Volume { priv words: [u64; 32] }
 @repr(C)
 @derive(Copy) pub struct Limit { priv now: u64, priv most: u64 }
 
+/// `struct ucred`: the process at the other end of a Unix socket, as the kernel noted it when that one connected.
+@repr(C)
+@derive(Copy) pub struct Peer { pub pid: i32, pub user: u32, pub group: u32 }
+@repr(C)
+@derive(Copy) pub struct Size { priv bytes: u32 }
+
 pub shareable extern service Volumes {
     fn fstatvfs(fd: i32, mut out: Volume) -> i32 = "fstatvfs"
     fn getrlimit(what: i32, mut out: Limit) -> i32 = "getrlimit"
     fn setrlimit(what: i32, limit: Limit) -> i32 = "setrlimit"
     fn mallopt(what: i32, value: i32) -> i32 = "mallopt"
     fn malloc_trim(keep: u64) -> i32 = "malloc_trim"
+    fn getsockopt(fd: i32, level: i32, name: i32, mut out: Peer, mut size: Size) -> i32 = "getsockopt"
+}
+
+/// SOL_SOCKET and SO_PEERCRED of Linux.
+priv const OF_SOCKET: i32 = 1
+priv const PEER: i32 = 17
+
+/// Who is at the other end of a Unix socket. The pid is 0 for a process that we cannot see, such as one in another container.
+pub fn peer_of(fd: i32) -> Option<Peer> needs { Volumes } {
+    let p = Peer { pid: 0, user: 0, group: 0 }
+    let size = Size { bytes: 12 }
+    if Volumes.getsockopt(fd, OF_SOCKET, PEER, mut p, mut size) == 0 && size.bytes == 12 { .Some(p) } else { .None }
 }
 
 /// M_ARENA_MAX of glibc.

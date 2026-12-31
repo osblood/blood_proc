@@ -38,3 +38,7 @@ Without the second one that is: the login shells of the box, folders in the home
 - Private keys are **not encrypted** on the disk. They are in the database, and those in use also in `ssh/`, in files that only the account can read.
 
 > **Open point, 30 December 2026.** The database file itself is made with the normal rights of the account, often readable for others on the machine; the Rust program makes it `0600`. Until that is changed, close the folder yourself before you store a key: `chmod 700 ~/hero/var/blood_proc`.
+
+## Who asked
+
+Who asks for a service to stop, start or restart is in the log, under `proc.asked`: see [When it does not work](13_trouble.md). The number of the process comes from the kernel, so a caller cannot give another one's. The command is what that process says of itself.

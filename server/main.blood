@@ -47,10 +47,11 @@ priv layer App(methods: Vec<rpcbin.Method>): rpcbin.Handler needs { sql.Db, sql.
             e => fail store.broken(e),
         }
     }
+    fn heard(index: u64, who: rpcbin.SessionInfo, params: Vec<u8>, conn: i32) { if who.box || who.admin { proc.callers.note(methods[index], who, params, conn) } }
     /// Without a session it is this Hero itself: a supervisor answers before there can be a router that gives one. Only who may
     /// open our socket comes here, and that one could get a session of the Hero at the router too.
     fn own_session(session: Vec<u8>) -> Option<rpcbin.SessionInfo> fails { rpcbin.Fault } {
-        if session == rpcbin.no_session() { .Some(rpcbin.SessionInfo { rpc_session: rpcbin.Bin { bytes: session.clone() }, box: true, ends_at: rpcbin.Time { secs: 0 } }) } else { .None }
+        if session == rpcbin.no_session() || proc.callers.pid_in(session) is .Some(_) { .Some(rpcbin.SessionInfo { rpc_session: rpcbin.Bin { bytes: session.clone() }, box: true, ends_at: rpcbin.Time { secs: 0 } }) } else { .None }
     }
     fn follow(index: u64, who: rpcbin.SessionInfo, query: rpcbin.Query) -> rpcbin.Follow fails { rpcbin.Fault, rpcbin.Malformed } { check_caller(methods[index], who)?; follow_it(index, who, query)? }
 }

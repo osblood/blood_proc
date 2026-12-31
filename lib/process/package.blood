@@ -1,2 +1,2 @@
 /// Programs that are kept: started in a group of their own, read through raw pipes, and known by more than their number.
-Package { name: "process", ffi: Ffi { symbols: ["fstatvfs", "getrlimit", "setrlimit", "mallopt", "malloc_trim"] } }
+Package { name: "process", ffi: Ffi { symbols: ["fstatvfs", "getrlimit", "setrlimit", "mallopt", "malloc_trim", "getsockopt"] } }

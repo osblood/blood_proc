@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Our own service against the real Hero: its commands, its life and end, its screens, and changing the program while
 # services run. First: make build. It only touches the service blood_proc, never the hero_proc of this Hero.
-# life.py leaves blood_proc without rows. Parts may be named: run.sh commands life happ swap
+# life.py leaves blood_proc without rows. Parts may be named: run.sh commands callers life happ swap
 set -uo pipefail
 cd "$(dirname "$0")"
 bin=../target/hproc
@@ -22,7 +22,7 @@ commands() {
 }
 part() { case $1 in commands) commands ;; *) python3 "$1.py" || bad=1 ;; esac; }
 
-parts=("$@"); [ $# -gt 0 ] || parts=(commands swap happ life)
+parts=("$@"); [ $# -gt 0 ] || parts=(commands callers swap happ life)
 for p in "${parts[@]}"; do echo "== $p"; part "$p"; done
 [ $bad = 0 ] && echo "all good" || echo "something is WRONG"
 exit $bad
