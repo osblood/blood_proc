@@ -65,7 +65,7 @@ State of 30 December 2026.
 
 ## The manual
 
-[As one file, for the browser](ebook/blood-proc-ebook.html), or [page by page](docs/blood_proc_manual/01_what_it_is.md). `make manual` builds it.
+[As one file, for the browser](ebook/blood-proc-manual-ebook.html), or [page by page](docs/blood_proc_manual/01_what_it_is.md). `make manual` builds it.
 
 ## The folders
 
