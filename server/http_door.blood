@@ -140,9 +140,10 @@ priv fn learn(d: Door, known: view std.sync.Mutex<Vec<json_wire.Interface>>) nee
     known.with { mut all => if all.is_empty() { all.push(x.clone()) } }
 }
 
-priv fn call(d: Door, domain: str, method: str, params: str) -> str needs { Forms, std.sys.Net } fails { rpcbin.Fault } {
+/// `pid`: the process that asks us.
+priv fn call(d: Door, pid: i32, domain: str, method: str, params: str) -> str needs { Forms, std.sys.Net } fails { rpcbin.Fault } {
     let p = Forms.pack(domain, method, params)?
-    let m = rpcbin.call_head(rpcbin.KIND_CALL, rpcbin.no_session(), p.id)
+    let m = rpcbin.call_head(rpcbin.KIND_CALL, proc.callers.door_session(pid), p.id)
     for b in p.params { m.push(b) }
     let r = rpcbin.exchange(d.inside, m) catch {
         std.sys.IoError { kind, .. } => fail rpcbin.Fault { status: 8, code: -32603, text: "${d.name} does not answer itself: $kind" },
@@ -157,7 +158,7 @@ priv fn call(d: Door, domain: str, method: str, params: str) -> str needs { Form
 }
 
 /// One question of JSON-RPC. "" when it has no id: nobody waits for the answer.
-priv fn one(d: Door, domain: str, q: std.json.DocNode, allowed: bool) -> str needs { Forms, std.sys.Net } {
+priv fn one(d: Door, pid: i32, domain: str, q: std.json.DocNode, allowed: bool) -> str needs { Forms, std.sys.Net } {
     let id = if q.get("id") is .Some(x) { x.encode() } else { "" }
     let method: str = if q.get("method") is .Some(x) { x.as_str() ?? "" } else { "" }
     if method == "" { return failed(if id == "" { "null" } else { id }, -32600, "invalid request: no method", "") }
@@ -166,7 +167,7 @@ priv fn one(d: Door, domain: str, q: std.json.DocNode, allowed: bool) -> str nee
         if !allowed && !(domain == "system" && method == "ping") {
             fail rpcbin.Fault { status: 4, code: -32001, text: "${d.title} refused $domain.$method: only this box itself and the administrators of this box may call ${d.title}. An administrator is a router key with an admin grant in this box's hero_router (remoting `access_grant_set`)" }
         }
-        "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":${call(d, domain, method, params)?}}"
+        "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":${call(d, pid, domain, method, params)?}}"
     } catch { rpcbin.Fault { code, text, data, .. } => failed(id, code, text, data ?? "") }
     if id == "" { "" } else { said }
 }
@@ -191,14 +192,14 @@ priv fn may_all(d: Door, a: Asked) -> Option<bool> needs { std.sys.Net } {
     }
 }
 
-priv fn rpc(d: Door, domain: str, a: Asked) -> Answer needs { Forms, std.sys.Net } {
+priv fn rpc(d: Door, pid: i32, domain: str, a: Asked) -> Answer needs { Forms, std.sys.Net } {
     let .Some(allowed) = may_all(d, a) else { return Answer { status: 503, text: "hero_router did not say who is behind this call" } }
     let doc = std.json.Doc.parse_bytes(a.body) catch { e => return Answer { status: 200, text: failed("null", -32700, "parse error: ${e.format()}", "{\"reason\":\"parse_error\"}") } }
     let root = doc.root()
-    if root.is_object() { let text = one(d, domain, root, allowed); return Answer { status: if text == "" { 204 } else { 200 }, text } }
+    if root.is_object() { let text = one(d, pid, domain, root, allowed); return Answer { status: if text == "" { 204 } else { 200 }, text } }
     if !root.is_array() || root.len() == 0 { return Answer { status: 200, text: failed("null", -32600, "invalid request", "") } }
     let out: Vec<str> = []
-    for i in 0..root.len() { if root.at(i) is .Some(q) { let text = one(d, domain, q, allowed); if text != "" { out.push(text) } } }
+    for i in 0..root.len() { if root.at(i) is .Some(q) { let text = one(d, pid, domain, q, allowed); if text != "" { out.push(text) } } }
     if out.is_empty() { Answer { status: 204 } } else { Answer { status: 200, text: "[${std.text.join(out, ",")}]" } }
 }
 
@@ -211,7 +212,7 @@ priv fn document(d: Door, domain: str) -> Answer needs { std.sys.Net } {
 
 priv fn quoted(x: str) -> str { std.json.encode(x) }
 
-priv fn answer(d: Door, a: Asked, known: view std.sync.Mutex<Vec<json_wire.Interface>>) -> Answer needs { Forms, std.sys.Net } {
+priv fn answer(d: Door, pid: i32, a: Asked, known: view std.sync.Mutex<Vec<json_wire.Interface>>) -> Answer needs { Forms, std.sys.Net } {
     if a.path == "/health.json" { return Answer { status: 200, text: "{\"commit\":${quoted(d.commit)},\"service\":${quoted(d.name)},\"status\":\"ok\",\"version\":${quoted(d.version)}}" } }
     if a.path == "/heroservice.json" { return Answer { status: 200, text: "{\"commit\":${quoted(d.commit)},\"description\":\"Process supervisor in Blood: services, jobs, runs, logs and SSH keys.\",\"name\":${quoted(d.name)},\"protocol\":[\"openrpc\"],\"socket\":\"rpc\",\"title\":${quoted(d.name)},\"version\":${quoted(d.version)}}" } }
     learn(d, known) catch { e => return Answer { status: 503, text: e.text } }
@@ -221,21 +222,21 @@ priv fn answer(d: Door, a: Asked, known: view std.sync.Mutex<Vec<json_wire.Inter
     if parts[3] == "openrpc.json" { return document(d, parts[2]) }
     if parts[3] != "rpc" { return Answer { status: 404 } }
     if a.method != "POST" { return Answer { status: 405, allow: true } }
-    rpc(d, parts[2], a)
+    rpc(d, pid, parts[2], a)
 }
 
 /// One request, and the connection is over: so nobody holds a place without asking.
-priv fn turn(d: Door, fd: std.os.Fd, known: view std.sync.Mutex<Vec<json_wire.Interface>>) needs { Forms, std.sys.Net, std.tasks.Tasks } {
+priv fn turn(d: Door, fd: std.os.Fd, known: view std.sync.Mutex<Vec<json_wire.Interface>>) needs { Forms, process.Volumes, std.sys.Net, std.tasks.Tasks } {
     try {
         let got = with_timeout(std.time.millis(TALK_MS)) { receive(fd)? }
-        let out = match got { .Ok(a) => answer(d, a, known), .Err(status) => Answer { status } }
+        let out = match got { .Ok(a) => answer(d, if process.peer_of(fd.borrow().raw_fd()) is .Some(p) { p.pid } else { 0 }, a, known), .Err(status) => Answer { status } }
         with_timeout(std.time.millis(TALK_MS)) { std.sys.Net.send(fd, std.bytes.of_str(out.wire()))? }
         // A caller that is still sending would lose the answer when we close first.
         std.sys.Net.shutdown_write(fd)?
     } catch { _ => return }
 }
 
-priv fn work(d: Door, turns: std.sync.Channel<i32>, known: view std.sync.Mutex<Vec<json_wire.Interface>>) needs { Forms, std.sys.Net, std.tasks.Tasks } {
+priv fn work(d: Door, turns: std.sync.Channel<i32>, known: view std.sync.Mutex<Vec<json_wire.Interface>>) needs { Forms, process.Volumes, std.sys.Net, std.tasks.Tasks } {
     while true {
         let raw = turns.recv() catch { _ => return }
         let fd = std.os.from_raw(raw)
@@ -259,7 +260,7 @@ priv fn accept(listener: std.os.Fd, turns: std.sync.Channel<i32>) needs { std.sy
 }
 
 /// Serves until its task is cancelled. Another program that answers there keeps its socket.
-pub fn keep(d: Door) needs { std.sys.Net, std.sys.Fs, std.sys.Poll, std.sys.Stdio, std.tasks.Tasks } {
+pub fn keep(d: Door) needs { process.Volumes, std.sys.Net, std.sys.Fs, std.sys.Poll, std.sys.Stdio, std.tasks.Tasks } {
     try {
         std.sys.Fs.make_dir_all(std.path.parent(d.path) ?? "/")?
         if std.sys.Fs.exists(d.path)? {
@@ -279,7 +280,7 @@ pub fn keep(d: Door) needs { std.sys.Net, std.sys.Fs, std.sys.Poll, std.sys.Stdi
 }
 
 /// A layer can only lend what came in as a param.
-priv fn serve(d: Door, listener: std.os.Fd, turns: std.sync.Channel<i32>, known: view std.sync.Mutex<Vec<json_wire.Interface>>) needs { std.sys.Net, std.sys.Poll, std.tasks.Tasks } fails { std.sys.IoError } {
+priv fn serve(d: Door, listener: std.os.Fd, turns: std.sync.Channel<i32>, known: view std.sync.Mutex<Vec<json_wire.Interface>>) needs { process.Volumes, std.sys.Net, std.sys.Poll, std.tasks.Tasks } fails { std.sys.IoError } {
     provide { Forms.Of(known) } {
         scope {
             let tasks = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()

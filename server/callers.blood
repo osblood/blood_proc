@@ -1,0 +1,136 @@
+/// Who asks for a service to stop, start or restart, and for the end of the supervisor: a line in our own log for each of these,
+/// written before it is done. So a stop that nobody knows of can be found: `hproc log query proc.asked`.
+namespace proc.callers
+
+/// The source of these lines.
+pub const SOURCE: str = "proc.asked"
+
+/// What is noted, by method, and how it is called in a line.
+priv const NOTED: Vec<(str, str)> = [
+    ("/jobs/service_start", "start"), ("/jobs/service_stop", "stop"), ("/jobs/service_stop_one", "stop, without what needs it,"), ("/jobs/service_restart", "restart"), ("/jobs/service_restart_handover", "restart with handover"),
+    ("/jobs/service_kill", "kill"), ("/jobs/service_delete", "delete"), ("/jobs/service_quick_submit", "save and start"),
+    ("/jobs/service_start_all", "start all services"), ("/jobs/service_stop_all", "stop all services"), ("/jobs/service_restart_failed", "restart all failed services"),
+    ("/jobs/services_start_all", "start all services"), ("/jobs/services_stop_all", "stop all services"), ("/jobs/services_restart_failed", "restart all failed services"),
+    ("/system/shutdown", "end the supervisor"), ("/system/reboot", "restart the supervisor"), ("/system/upgrade", "upgrade the supervisor"), ("/system/wipe_all", "wipe all"),
+]
+
+/// So many processes above the one that asks are named.
+priv const ABOVE: u64 = 8
+priv const LONGEST: u64 = 300
+
+/// The word for a method, by its full name. None: it is not noted.
+pub fn word_for(full: str) -> Option<str> {
+    for (end, word) in NOTED { if full.ends_with(end) { return .Some(word.clone()) } }
+    .None
+}
+
+/// The name of the service that a call is about, "" when it is about none.
+pub fn named_in(full: str, params: Vec<u8>) -> str {
+    if !full.contains("/jobs/") || full.ends_with("_all") || full.ends_with("_failed") { return "" }
+    try { if full.ends_with("_submit") { rpcbin.unpack_param<proc.jobs.ServiceSpec>(params.clone())?.name } else { rpcbin.unpack_param<str>(params.clone())? } } catch { rpcbin.Malformed { .. } => "?" }
+}
+
+/// The door with HTTP asks our own socket in the name of its caller. The pid of that one stands in the session: these bytes, and
+/// then the pid. It gives no more rights than no session at all, and the pid counts only when it is really we who ask.
+priv const DOOR: str = "http-door---"
+
+pub fn door_session(pid: i32) -> Vec<u8> {
+    let out = std.bytes.of_str(DOOR)
+    let n = std.num.max(pid, 0).to_u32()
+    for by in [24u32, 16, 8, 0] { out.push(((n >> by) & 255).to_u8()) }
+    out
+}
+
+pub fn pid_in(session: Vec<u8>) -> Option<i32> {
+    if session.len() != 16 || session.slice(0, 12) != std.bytes.of_str(DOOR) { return .None }
+    let n: u32 = 0
+    for i in 12..16 { n = (n << 8) | session[i].to_u32() }
+    .Some(n.to_i32())
+}
+
+/// Printable, on one line and not too long.
+priv fn short(text: str, most: u64) -> str {
+    let clean: Vec<u8> = []
+    for b in std.bytes.of_str(text) { if clean.len() == most { break }; clean.push(if b < 32 || b == 127 { ' ' } else { b }) }
+    let out = std.text.from_utf8_lossy(clean).trim().clone()
+    if text.len() > most { "$out..." } else { out }
+}
+
+/// A command as it was typed, without its secrets: the value of an option or a variable with the name of one is hidden too.
+pub fn command_of(raw: str) -> str {
+    let words: Vec<str> = []
+    let hide = false
+    for w in raw.split("\0") {
+        if w == "" { continue }
+        if hide { words.push(redact.MARKER.clone()); hide = false; continue }
+        let at = w.find("=") catch { _ => { hide = w.starts_with("-") && redact.is_secret_name(w); words.push(w.clone()); continue } }
+        words.push(if redact.is_secret_name(w[0..at]) { "${w[0..at]}=${redact.MARKER}" } else { w.clone() })
+    }
+    short(redact.redact_text(std.text.join(words, " "), [], []), LONGEST)
+}
+
+priv fn read(path: str) -> str needs { std.sys.Fs } { std.sys.Fs.read_text(path) catch { _ => "" } }
+
+/// The job of ours that this process is, such as ` [job 12 of web]`.
+priv fn job_of(pid: i32) -> str needs { sql.Db } {
+    let n = pid.to_i64()
+    let columns = sql.unsafe_raw(proc.jobs.JOB_COLUMNS)
+    let found = sql"SELECT $columns FROM jobs WHERE pid = $n AND phase = 'running' LIMIT 1".query_as<proc.jobs.JobRow>() catch { _ => return "" }
+    if found.is_empty() { return "" }
+    let j = found[0]
+    " [job ${j.id}${if proc.jobs.service_of(j) is .Some(s) { " of $s" } else if j.action != "" { " ${short(j.action, 60)}" } else { "" }}]"
+}
+
+/// The process, and those that started it, up to us or the first one of the machine.
+pub fn process_text(pid: i32, us: i32) -> str needs { sql.Db, std.sys.Fs } {
+    if pid <= 0 { return "a process that is not seen from here" }
+    let command = command_of(read("/proc/$pid/cmdline"))
+    if command == "" { return "pid $pid, which is gone already" }
+    let folder = std.sys.Fs.read_link("/proc/$pid/cwd") catch { _ => "" }
+    let out = "`$command` (pid $pid${if folder == "" { "" } else { ", in ${short(folder, 120)}" }})${job_of(pid)}"
+    let at = pid
+    for _ in 0..ABOVE {
+        let .Some(s) = process.stat(at) else { break }
+        at = s.parent
+        if at <= 1 || at == us { break }
+        out.push(" < ${short(read("/proc/$at/comm"), 40)} ($at)${job_of(at)}")
+    }
+    out
+}
+
+/// Who the session says it is, when it is not simply this box.
+pub fn person_text(who: rpcbin.SessionInfo) -> str {
+    let out = if who.user_key is .Some(k) { ", for the user $k" } else if who.router_key is .Some(k) { ", for the router $k" } else { "" }
+    if who.flow != "" { out.push(", flow ${short(who.flow, 60)}") }
+    out
+}
+
+/// Notes who asks, when this method is one that is noted. What goes wrong here never stops the call.
+pub fn note(m: rpcbin.Method, who: rpcbin.SessionInfo, params: Vec<u8>, conn: i32)
+    needs { sql.Db, proc.jobs.Keeper, proc.jobs.Places, proc.jobs.Audience, rpcbin.Live, process.Volumes, std.sys.Fs, std.sys.Clock, std.sys.Stdio }
+{
+    let .Some(word) = word_for(m.full) else { return }
+    let us = process.own_pid()
+    let .Some(peer) = process.peer_of(conn) else { return write(m, params, word, "a caller that the system does not name${person_text(who)}", "") }
+    let door = if peer.pid == us { pid_in(who.rpc_session.bytes) } else { Option<i32>.None }
+    let pid = door ?? peer.pid
+    // The door is ourselves, so the user of its caller comes from that process.
+    let user = if door is .Some(_) { user_in(read("/proc/$pid/status")) } else { "${peer.user}" }
+    write(m, params, word, "${process_text(pid, us)}${person_text(who)}", user)
+}
+
+/// The user number in /proc/<pid>/status.
+pub fn user_in(status: str) -> str {
+    for line in status.split("\n") { if line.starts_with("Uid:") { let f = line.split("\t"); return if f.len() > 1 { f[1].clone() } else { "" } } }
+    ""
+}
+
+priv fn write(m: rpcbin.Method, params: Vec<u8>, word: str, by: str, user: str)
+    needs { sql.Db, proc.jobs.Keeper, proc.jobs.Places, proc.jobs.Audience, rpcbin.Live, std.sys.Fs, std.sys.Clock, std.sys.Stdio }
+{
+    let name = short(named_in(m.full, params), 100)
+    let text = "$word${if name == "" { "" } else { " $name" }}: asked by $by${if user == "" { "" } else { ", user $user" }}"
+    proc.jobs.say(text)
+    let tags: Vec<str> = if name == "" { [] } else { ["service:$name"] }
+    try { proc.logs.insert([proc.logs.LogEntry { src: SOURCE, tags, epoch: rpcbin.Time { secs: proc.jobs.now_ms() / 1000 }, level: .Notice, content: text }])? } catch { rpcbin.Fault { text, .. } => proc.jobs.say("who asked is not in the log: $text") }
+}

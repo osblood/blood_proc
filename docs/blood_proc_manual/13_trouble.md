@@ -29,6 +29,26 @@ hrouter call blood_proc system state '{}'
 
 What the supervisor itself says goes to its error output: in the terminal with `hproc --server`, and with `hproc --logs` when it was started with `--start`.
 
+## Who stopped my service?
+
+Each request to start, stop, restart, kill or delete a service is written down before it is done, and so is each request to end, restart, upgrade or wipe the supervisor.
+
+```bash
+hproc log query proc.asked
+hrouter call blood_proc logs log_find '{"filter":{"src":"proc.asked","tags":["service:weather"]}}'
+```
+
+```text
+stop weather: asked by `hproc service stop weather` (pid 4168551, in /home/me/work) < bash (4168549) [job 2628 nightly], user 1002
+```
+
+A line has the command that asked, its folder, the programs that started it, the job when it is one of ours, and the user number. `log_find` has the time too. Secrets in a command are hidden.
+
+- **Through `hero_router`** the line names the router, and the user when the session has one. A program on this machine that asks the router without a user is not named.
+- **On macOS** the process is not named: only that somebody asked.
+- **A refused call** is not here: it goes to the error output of the supervisor.
+- **What the supervisor does by itself** is not here either, such as a start after a crash. Nor is a `kill` from a shell: nobody asks us for that.
+
 ## After a crash of the supervisor
 
 Services that ran on are ended and started anew, because nobody hears them any more. A job that is done once is not run twice: it is watched until it ends, and its row says that its exit code is not known.
