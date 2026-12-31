@@ -14,8 +14,10 @@ commands() {
     is "a wrong option of the server" "$(code --server --nonsense)" 2
     is "who it is" "$(code --version)" 0
     is "what is in it" "$($bin --meta | python3 -c 'import json,sys; print(len(json.load(sys.stdin)) > 0)')" True
-    is "a unit for systemd" "$($bin --print-systemd-unit=system | grep -c '^ExecStart=/.* --server$')" 1
-    is "a unit of nobody" "$(code --print-systemd-unit=nobody)" 2
+    if [ "$(uname -s)" = Linux ]; then
+        is "a unit for systemd" "$($bin --print-systemd-unit=system | grep -c '^ExecStart=/.* --server$')" 1
+        is "a unit of nobody" "$(code --print-systemd-unit=nobody)" 2
+    else is "no systemd here" "$(code --print-systemd-unit)" 1; fi
     is "rows that are not there" "$(code --try-rows=../target/none)" 1
     is "a file that is not a database" "$(code --try-rows=run.sh)" 1
     is "it answers" "$(code system ping)" 0

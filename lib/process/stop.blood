@@ -7,7 +7,7 @@ pub const SIGKILL: i32 = 9
 /// How long after SIGKILL we still look.
 priv const KILL_WAIT_MS: i64 = 2000
 
-priv const NAMES: [(str, i32); 12] = [("HUP", 1), ("INT", 2), ("QUIT", 3), ("ABRT", 6), ("KILL", 9), ("USR1", 10), ("USR2", 12), ("ALRM", 14), ("TERM", 15), ("CONT", 18), ("STOP", 19), ("WINCH", 28)]
+priv const NAMES: [(str, i32); 12] = [("HUP", 1), ("INT", 2), ("QUIT", 3), ("ABRT", 6), ("KILL", 9), ("USR1", if std.os.macos() { 30 } else { 10 }), ("USR2", if std.os.macos() { 31 } else { 12 }), ("ALRM", 14), ("TERM", 15), ("CONT", if std.os.macos() { 19 } else { 18 }), ("STOP", if std.os.macos() { 17 } else { 19 }), ("WINCH", 28)]
 
 /// `SIGTERM`, `term` or `15`. None for what is no signal.
 pub fn signal_number(name: str) -> Option<i32> {

@@ -4,6 +4,8 @@
 # A line that differs must be one of those in docs/blood_proc_manual, "Blood and Rust".
 set -uo pipefail
 cd "$(dirname "$0")"
+# macOS has no `timeout`.
+command -v timeout > /dev/null || timeout() { perl -e 'alarm shift; exec @ARGV or exit 127' "$@"; }
 parts=("$@"); [ $# -gt 0 ] || parts=(jobs runs services logs streams pty terminal ssh commands http_box)
 bad=0
 for p in "${parts[@]}"; do

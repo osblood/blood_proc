@@ -262,6 +262,7 @@ priv fn special(name: str, args: Vec<str>) -> Option<u8> needs { std.sys.Process
     if word == "--upgrade" { return .Some(try { command_line.say(proc.upgrade.run(if value == "" { name.clone() } else { value.clone() }, value != "")?); 0 } catch { proc.upgrade.Error.Failed { text } => { std.sys.Stdio.eprintln(text); 1 } }) }
     if word == "--try-rows" && value != "" { return .Some(try_rows(value)) }
     if word != "--print-systemd-unit" && word != "--install-service" { return .None }
+    if std.os.macos() { std.sys.Stdio.eprintln("macOS has no systemd: use --start"); return .Some(1) }
     let root = (std.sys.Fs.read_text("/proc/self/status") catch { _ => "" }).contains("\nUid:\t0\t")
     let .Some(scope) = proc.unit.scope_of(value, root) else { std.sys.Stdio.eprintln("$word=$value: it is system, user or auto"); return .Some(2) }
     let u = proc.unit.Unit { name: name.clone(), exe: proc.system.own_program(), home: std.sys.Env.var("HOME") ?? "/root", user: std.sys.Env.var("USER") ?? std.sys.Env.var("LOGNAME") ?? "root", scope }
@@ -304,7 +305,7 @@ priv fn start_anew(own: Vec<str>, args: Vec<str>, handed: str) needs { std.sys.F
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.sys.ProcSys, std.sys.FsSys, std.os.Libc, process.Volumes, std.tasks.PoolTasks } {
+    provide { std.sys.Host, std.sys.ProcSys, std.sys.FsSys, std.os.Libc, process.Volumes, std.tasks.PoolTasks, mac_proc.MacProcSys } { provide { mac_proc.Proc } {
         // `ssh` asks a program for a password, and we said that this is us.
         if std.sys.Env.var(proc.ssh.SAYS) is .Some(word) { std.sys.Stdio.write_out(std.bytes.of_str("$word\n").view_of()) ?? (); return 0 }
         let args = std.os.args()
@@ -320,5 +321,5 @@ pub fn main() -> u8 {
         if command_line.standard(about, args) is .Some(code) { return code }
         if !is_server(args) { return command_line.wrong_command(about.name) }
         provide { std.sys.Signals.Live } { serve(about, args) }
-    }
+    } }
 }

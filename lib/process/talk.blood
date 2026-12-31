@@ -6,7 +6,7 @@ pub struct Heard { pub err: bool, pub line: str }
 /// `others`: descriptors of somebody else that only wake us.
 pub struct Talk { pub pid: i32, priv ends: [i32; 2], priv lines: [Lines; 2], priv input: i32, priv left: Vec<u8>, priv others: Vec<i32>, priv over: Option<std.sys.Exit> }
 
-priv const NOT_BLOCKING: i32 = 2048
+priv const NOT_BLOCKING: i32 = std.os.O_NONBLOCK
 priv const SET_FLAGS: i32 = 4
 
 /// `input` is all that it reads; then its stdin is at its end.

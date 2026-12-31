@@ -7,6 +7,7 @@ Package {
     deps: [
         Dep { name: "rpcbin" },
         Dep { name: "command_line" },
+        Dep { name: "mac_proc", allow_ffi: true },
         Dep { name: "store", caps: [.Clock, .Fs, .Random, .Stdio] },
         Dep { name: "process", caps: [.Fs, .Process], allow_ffi: true },
         Dep { name: "job_rules" },
