@@ -16,7 +16,7 @@
 | `only this box itself and the administrators ... may call` | you come from outside, without an admin grant | ask an admin of that Hero for one |
 | `host key for ... changed` | the machine was made anew, or it is another one | find out which. Then `ssh_known_host_delete` |
 | `ssh is not installed on this box` | | install `openssh-client` |
-| The socket is there as a file, and nobody answers | the program ended hard | start it: it clears its own old socket |
+| The socket is there as a file, and nobody answers | the app ended hard | start it: it clears its own old socket |
 
 ## Where to look
 

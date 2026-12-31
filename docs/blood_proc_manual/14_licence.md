@@ -6,7 +6,7 @@ The whole text is in `LICENSE`. You may use, change and sell it, also in a produ
 
 ## What comes from others
 
-Blood Proc has no code of others in its own folders. In the program that you build are also the standard library of Blood and its packages `sql`, `sql.sqlite`, `bsqlite`, `brotli`, `toml`, `vt` and `ui.tokens`. They are under the MIT License, copyright 2026 Anomaly. Parts of those come from others again: `THIRD_PARTY.md` names them.
+Blood Proc has no code of others in its own folders. In the app that you build are also the standard library of Blood and its packages `sql`, `sql.sqlite`, `bsqlite`, `brotli`, `toml`, `vt` and `ui.tokens`. They are under the MIT License, copyright 2026 Anomaly. Parts of those come from others again: `THIRD_PARTY.md` names them.
 
 `ssh`, `sftp` and `ssh-keygen` are programs of your system. They are called, and are not in this one.
 

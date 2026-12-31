@@ -6,11 +6,11 @@
 
 | Who | May |
 |---|---|
-| Programs of this Hero | everything |
+| Apps of this Hero | everything |
 | Admins of this Hero, through the router | everything, but terminals have rules of their own |
 | Everybody else | only `system.ping` |
 
-Who somebody is comes from the session that `hero_router` gives. An admin is somebody whose key has an admin grant there. The program opens no network port. Its socket is open to the account it runs under, and to the group of that account.
+Who somebody is comes from the session that `hero_router` gives. An admin is somebody whose key has an admin grant there. The app opens no network port. Its socket is open to the account it runs under, and to the group of that account.
 
 ## Terminals
 
@@ -37,7 +37,7 @@ Without the second one that is: the login shells of the box, folders in the home
 - A private key never comes out of the API. A passphrase is used once, at the import.
 - Private keys are **not encrypted** on the disk. They are in the database, and those in use also in `ssh/`, in files that only the account can read.
 
-> **Open point, 30 December 2026.** The database file itself is made with the normal rights of the account, often readable for others on the machine; the Rust program makes it `0600`. Until that is changed, close the folder yourself before you store a key: `chmod 700 ~/hero/var/blood_proc`.
+> **Open point, 30 December 2026.** The database file itself is made with the normal rights of the account, often readable for others on the machine; the Rust app makes it `0600`. Until that is changed, close the folder yourself before you store a key: `chmod 700 ~/hero/var/blood_proc`.
 
 ## Who asked
 

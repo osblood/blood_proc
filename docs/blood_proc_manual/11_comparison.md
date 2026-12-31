@@ -2,7 +2,7 @@
 
 **All that the Rust `hero_proc` does for a Hero is there. What was left out on purpose stands at the end.**
 
-"Compared" is: the same work given to both programs, and the answers put side by side by `compatibility_test/run.sh`. "Tested" is: tried with ours alone or in a container.
+"Compared" is: the same work given to both apps, and the answers put side by side by `compatibility_test/run.sh`. "Tested" is: tried with ours alone or in a container.
 
 ## Services
 

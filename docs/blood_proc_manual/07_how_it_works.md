@@ -3,7 +3,7 @@
 **One task has all the processes. Everything else only changes a row, and rings a bell.**
 
 <!-- mdbooklet:image width="100%" align="center" caption="Figure 10: Internal task architecture of Blood Proc — one keeper task owns all processes while handlers mutate SQLite rows and signal it." -->
-![The tasks inside the program](svg/03_inside.svg)
+![The tasks inside the app](svg/03_inside.svg)
 
 A call that starts a job writes a row, and that is all. The keeper hears the bell, sees the row, and starts the process. When a job is over, the keeper writes how it ended. Because no other task touches a process that runs, except to send it a signal, two calls at the same moment cannot start the same thing twice.
 
@@ -45,14 +45,14 @@ A system gives a pid out again. So with each pid stands the moment at which the 
 <!-- mdbooklet:image width="100%" align="center" caption="Figure 12: Zero-downtime in-place supervisor upgrade verifying the new binary and database compatibility before exec handover." -->
 ![An upgrade in place](svg/04_upgrade.svg)
 
-`system.upgrade` lets the program that is installed now take the place of the one that runs. The pid stays, the services run on, and their pipes are handed over, so their lines go on in the log. Terminals that are open do end.
+`system.upgrade` lets the app that is installed now take the place of the one that runs. The pid stays, the services run on, and their pipes are handed over, so their lines go on in the log. Terminals that are open do end.
 
 There is no way back by itself after the change, so two questions come first:
 
-1. **Does the new program start?** It must say its version within 20 seconds.
+1. **Does the new app start?** It must say its version within 20 seconds.
 2. **Can it go on with the rows?** It gets a whole copy of the database, brings the tables up to date in it and reads every row. The copy has the rights `600` and is removed afterwards.
 
-When one of them fails, `upgrade` says why and nothing is touched. Why this matters: a program that cannot read the rows ends, and under `systemd` all services end with it. A program that does not know the second question, such as the one in Rust, goes on without it. A database of more than 128 MB cannot be copied this way, and is refused too.
+When one of them fails, `upgrade` says why and nothing is touched. Why this matters: an app that cannot read the rows ends, and under `systemd` all services end with it. An app that does not know the second question, such as the one in Rust, goes on without it. A database of more than 128 MB cannot be copied this way, and is refused too.
 
 ## A restart of a service that nobody notices
 

@@ -13,7 +13,7 @@
 <polyline points="229,118 255,118" fill="none" stroke="#ff4258" stroke-width="2" marker-end="url(#r)"/>
 <rect x="494" y="60" width="209" height="116" rx="6" fill="#161413" stroke="#ff4258" stroke-width="2"/>
 <text x="508" y="86" font-size="15" fill="#f4f1ee" font-weight="600">3. Take over</text>
-<text x="508" y="109" font-size="13" fill="#c9c3bc">the new program comes</text>
+<text x="508" y="109" font-size="13" fill="#c9c3bc">the new app comes</text>
 <text x="508" y="129" font-size="13" fill="#c9c3bc">in the same process,</text>
 <text x="508" y="149" font-size="13" fill="#c9c3bc">with the same pid</text>
 <polyline points="466,118 492,118" fill="none" stroke="#ff4258" stroke-width="2" marker-end="url(#r)"/>
@@ -28,5 +28,5 @@
 <text x="28" y="237" font-size="14" fill="#0a0a0a" font-weight="600">THE SERVICES</text>
 <rect x="20" y="262" width="920" height="46" rx="6" fill="#161413" stroke="#3a3431" stroke-width="1.5"/>
 <text x="480" y="291" font-size="15" fill="#f4f1ee" text-anchor="middle">run on, all the time. What they print meanwhile waits in the pipe</text>
-<text x="20" y="342" font-size="14" fill="#c9c3bc">Not terminals: an open one ends, as with the Rust program.</text>
+<text x="20" y="342" font-size="14" fill="#c9c3bc">Not terminals: an open one ends, as with the Rust app.</text>
 </svg>

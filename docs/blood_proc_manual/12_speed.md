@@ -34,11 +34,11 @@ name = "Blood hproc"
 data = [702, 574, 238, 697]
 ```
 
-## The program itself
+## The app itself
 
 | | Rust | Blood |
 |---|---|---|
-| Size of the program | 50.9 MB | 12.2 MB |
+| Size of the app | 50.9 MB | 12.2 MB |
 | From start to its socket | 59 ms | 13 ms |
 | One job that prints 100,000 lines, until the last can be read | 1.7 to 3.1 s, 1.1 to 1.8 s of processor time | 1.5 s, 0.2 s of processor time |
 | Processor use at rest, with 30 services | 1.1 % of one processor | 0.4 % |
@@ -48,7 +48,7 @@ data = [702, 574, 238, 697]
 
 ## What to make of it
 
-- **The Rust program is built for size** (`opt-level = "z"`), as it is published. Built for speed it would be quicker than here; how much was not measured.
+- **The Rust app is built for size** (`opt-level = "z"`), as it is published. Built for speed it would be quicker than here; how much was not measured.
 - **Reading one job** also counts how often a job of that name ran. In this test nearly all of the 2,000 jobs have the same few names, the worst case for that. Both spend the same processor time on it, but ours does less of it at the same time.
 - **Memory**: the C library keeps what a program gave free, spread between small pieces that live on, and each of the five connections to the database keeps its own pages. It grows in the first minutes of heavy work and then stays. Every minute the free pages go back to the machine; that brought it from 64 to 52 MB. On a Hero that is used, the Rust one had 68 MB after two and a half days.
 - The faster one runs more jobs in the same time, so at the end it also holds more.

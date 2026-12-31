@@ -1,6 +1,6 @@
 # Recipes
 
-**Each of these was run against the program of 30 December 2026. The answers are shortened.**
+**Each of these was run against the app of 30 December 2026. The answers are shortened.**
 
 They use the methods, as a program does. By hand the [commands](04_commands.md) are shorter.
 

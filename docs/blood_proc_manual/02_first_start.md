@@ -90,7 +90,7 @@ blood_proc: serving on /home/you/hero/var/sockets/local/blood_proc/rpc_bin.sock 
 
 After `make install`, `hproc --start` registers and starts it under the running `hero_proc`, and `hproc --stop` ends it.
 
-> Never name the program file `hero_proc` to try something. Under that name it takes the socket, the database and the logs of the Rust program. See [In the place of the Rust one](10_in_place_of_rust.md).
+> Never name the app file `hero_proc` to try something. Under that name it takes the socket, the database and the logs of the Rust app. See [In the place of the Rust one](10_in_place_of_rust.md).
 
 ## Verify with CLI and RPC
 
@@ -102,7 +102,7 @@ hproc system ping
 blood_proc daemon is running
 ```
 
-There are [commands](04_commands.md) for daily work. Programs call its methods. The examples in this manual call them with `hrouter call` (service, domain, method, and JSON parameters):
+There are [commands](04_commands.md) for daily work. Apps call its methods. The examples in this manual call them with `hrouter call` (service, domain, method, and JSON parameters):
 
 ```bash
 hrouter call blood_proc system ping '{}'

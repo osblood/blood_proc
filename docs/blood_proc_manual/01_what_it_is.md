@@ -1,8 +1,8 @@
 # What it is
 
-**One program that starts the other programs of a Hero, and keeps them running.**
+**One app that starts the other apps of a Hero, and keeps them running.**
 
-A Hero is a machine, or an account on one, with many small services. Something has to start them in the right order, start them again when they fall over, run work at night, and keep what they all print. In Hero OS that is `hero_proc`, a program in Rust. Blood Proc does the same work, written in the language Blood. Its program is called `hproc`.
+A Hero is a machine, or an account on one, with many small services. Something has to start them in the right order, start them again when they fall over, run work at night, and keep what they all print. In Hero OS that is `hero_proc`, an app in Rust. Blood Proc does the same work, written in the language Blood. Its app is called `hproc`.
 
 <!-- mdbooklet:image width="100%" align="center" caption="Figure 1: Who calls Blood Proc, what it stores, and what runs under it." -->
 ![Who calls Blood Proc, and what it has under it](svg/01_overview.svg)
@@ -64,7 +64,7 @@ State of 30 December 2026. **On the first Hero it does the work since that day.*
 | Part | State |
 |---|---|
 | The API: 199 methods in 6 domains | all written |
-| Services, jobs, runs, schedules, logs, live streams, terminals, ssh, the command line | [compared with the Rust program](11_comparison.md), answer by answer |
+| Services, jobs, runs, schedules, logs, live streams, terminals, ssh, the command line | [compared with the Rust app](11_comparison.md), answer by answer |
 | Upgrade in place, crash, reboot, wipe | tested in `integration_test/life.py` |
 | In the place of the Rust one, and back | tested in a container, and its database on a copy of a real one |
 | Jobs at another node, through the router | tested with this Hero as the other node; not between two machines |
