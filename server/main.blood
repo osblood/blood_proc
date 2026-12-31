@@ -20,8 +20,19 @@ priv fn about(name: str, own: str, carried: rpcbin.Carried) -> command_line.Abou
 /// writes its rows by itself.
 priv const LONG: Vec<str> = ["job_stop", "job_stop_matching", "jobs_stop", "job_restart", "job_wait", "run_stop", "run_kill", "run_job_stop", "run_job_kill", "job_delete", "run_delete", "service_delete", "service_set", "job_delete_matching", "jobs_delete", "job_clean", "run_start", "run_clean", "run_retry_failed", "schedule_clean", "service_quick_submit", "service_start", "service_stop", "service_stop_one", "service_restart", "service_restart_handover", "service_kill", "service_wait", "service_start_all", "service_stop_all", "service_restart_failed", "services_start_all", "services_stop_all", "services_restart_failed"]
 
+/// Calls of the domain `jobs` that only look, and that are not marked so in the code that is made from the schema: it knows
+/// only its own. In a transaction of a writer each of them would wait for all others, and they for it.
+priv const LOOKS: Vec<str> = ["job_query", "job_query_count", "job_query_info", "job_info", "job_logs", "job_is_running", "job_elapsed_ms", "job_graph", "job_graph_for", "job_process_stats", "job_why_waiting", "jobs_find", "run_jobs", "run_job_info", "run_logs", "run_stats", "run_status", "run_admin_url", "run_export_prompt", "schedule_next", "cron_check", "service_children", "service_is_running", "service_logs", "service_process_list", "service_running_dependents", "service_stats", "service_status", "service_status_all", "service_status_full", "service_tree", "service_why_blocked", "services_status_all", "services_tree"]
+
+/// Reading a log can take seconds, and the logs are files: no row changes.
+priv fn only_looks(m: rpcbin.Method) -> bool {
+    if m.reads || m.full.contains("/logs/") { return true }
+    for name in LOOKS { if m.full.ends_with("/jobs/$name") { return true } }
+    false
+}
+
 priv fn in_transaction(m: rpcbin.Method) -> bool {
-    if m.reads || m.full.contains("/system/") || m.full.contains("/pty/") || m.full.contains("/terminal/") || m.full.contains("/ssh/") { return false }
+    if only_looks(m) || m.full.contains("/system/") || m.full.contains("/pty/") || m.full.contains("/terminal/") || m.full.contains("/ssh/") { return false }
     for name in LONG { if m.full.ends_with("/jobs/$name") { return false } }
     true
 }
@@ -38,7 +49,7 @@ priv fn check_caller(m: rpcbin.Method, who: rpcbin.SessionInfo) needs { std.sys.
 priv layer App(methods: Vec<rpcbin.Method>): rpcbin.Handler needs { sql.Db, sql.sqlite.Sqlite, store.Place, proc.jobs.Keeper, proc.jobs.Healths, proc.jobs.Places, proc.jobs.Audience, proc.jobs.Ttys, proc.jobs.Router, rpcbin.Live, process.Volumes, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Stdio, std.sys.ProcSys, std.tasks.Tasks, std.sys.Random, std.os.Libc } {
     fn run(index: u64, who: rpcbin.SessionInfo, params: Vec<u8>) -> Vec<u8> fails { rpcbin.Fault, rpcbin.Malformed } {
         check_caller(methods[index], who)?
-        if methods[index].reads { return answer(index, who, params)? }
+        if only_looks(methods[index]) { return answer(index, who, params)? }
         defer proc.jobs.Keeper.wake()
         if !in_transaction(methods[index]) { return answer(index, who, params)? }
         try { sql.tx_write() { tx => provide { sql.InTx(tx.id()) } { answer(index, who, params)? } }? } catch {

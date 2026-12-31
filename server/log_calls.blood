@@ -59,20 +59,29 @@ priv fn jobs_in(f: LogFilter) -> Option<Vec<proc.jobs.JobRow>> needs { sql.Db } 
     if sids.is_empty() { .None } else { .Some(jobs_with(sids)?) }
 }
 
-pub fn found(f: LogFilter, limit: u64, offset: u64) -> Vec<log_files.Line> needs { sql.Db, proc.jobs.Places, std.sys.Fs } fails { rpcbin.Fault } {
-    let root = proc.jobs.logs_folder()
-    let q = log_files.Query {
+priv fn query_of(f: LogFilter, limit: u64, offset: u64) -> log_files.Query {
+    log_files.Query {
         prefix: log_files.prefix_of(f.src ?? ""),
         from: if f.epoch_from is .Some(t) { t.secs } else { 0 }, upto: if f.epoch_to is .Some(t) { t.secs } else { 4294967295 },
         tags: f.tags.clone() ?? [], errors: f.error_only ?? false, has: (f.contains ?? "").trim().lower(),
         level_from: if f.level_min is .Some(l) { rank(l) } else { f.loglevel_min ?? 0 }, level_upto: if f.level_max is .Some(l) { rank(l) } else { f.loglevel_max ?? 255 },
         limit, offset,
     }
+}
+
+/// The part of the question that goes to the log of one job. What was there before its log was emptied is not told.
+priv fn of_job(q: log_files.Query, j: proc.jobs.JobRow, want: u64) -> log_files.Query {
+    log_files.Query { prefix: log_files.job_src(j.action, j.id), from: std.num.max(q.from, j.log_floor), attempt_from: if j.log_floor > 0 { j.log_floor_attempt.to_u64() } else { 0 }, limit: want, offset: 0, ..q.clone() }
+}
+
+pub fn found(f: LogFilter, limit: u64, offset: u64) -> Vec<log_files.Line> needs { sql.Db, proc.jobs.Places, std.sys.Fs } fails { rpcbin.Fault } {
+    let root = proc.jobs.logs_folder()
+    let q = query_of(f, limit, offset)
     let jobs = jobs_in(f)?
     let .Some(all) = jobs else { return log_files.find(root, q) }
     let want = offset + limit
     let lines: Vec<log_files.Line> = []
-    for j in all { lines.append_move(log_files.find(root, log_files.Query { prefix: log_files.job_src(j.action, j.id), from: std.num.max(q.from, j.log_floor), attempt_from: if j.log_floor > 0 { j.log_floor_attempt.to_u64() } else { 0 }, limit: want, offset: 0, ..q.clone() })) }
+    for j in all { lines.append_move(log_files.find(root, of_job(q, j, want))) }
     // The newest second first, whichever job it is of.
     lines.sort_by_key(|l| 0 - l.at)
     let out: Vec<log_files.Line> = []
@@ -95,12 +104,12 @@ pub fn texts(f: LogFilter, oldest_first: bool) -> Vec<str> needs { sql.Db, proc.
 }
 
 pub fn count(f: LogFilter) -> u64 needs { sql.Db, proc.jobs.Places, std.sys.Fs } fails { rpcbin.Fault } {
+    let root = proc.jobs.logs_folder()
+    let q = query_of(f, 0, 0)
+    let jobs = jobs_in(f)?
+    let .Some(all) = jobs else { return log_files.count(root, q) }
     let n: u64 = 0
-    while true {
-        let part = found(f, log_files.MOST_ROWS, n)?.len()
-        n += part
-        if part < log_files.MOST_ROWS { break }
-    }
+    for j in all { n += log_files.count(root, of_job(q, j, 0)) }
     n
 }
 
