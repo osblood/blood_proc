@@ -24,6 +24,9 @@ take-over: release ## Put it in the place of hero_proc, on the same files, while
 	@$(BIN)/hero_proc --help 2>&1 | grep -q "written in Blood" || { \
 	    cp -p $(BIN)/hero_proc $(RUST_KEPT)/hero_proc && \
 	    python3 scripts/keep_rows.py $(HOME)/hero/var/hero_proc.db $(RUST_KEPT)/hero_proc.db; }
+	@# There is no way back by itself after the change, so first: can it read these rows? The Rust one does not ask.
+	@python3 scripts/keep_rows.py $(HOME)/hero/var/hero_proc.db $(RUST_KEPT)/try.db
+	@target/$(NAME) --try-rows=$(RUST_KEPT)/try.db; code=$$?; rm -f $(RUST_KEPT)/try.db*; exit $$code
 	@cp target/$(NAME) $(BIN)/hero_proc.new && mv -f $(BIN)/hero_proc.new $(BIN)/hero_proc
 	@target/$(NAME) --upgrade=hero_proc
 

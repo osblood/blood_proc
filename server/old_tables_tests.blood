@@ -27,3 +27,15 @@ test "a file that hero_proc would empty is refused" {
         assert (try open_tables()) is .Err(rpcbin.Fault { .. })
     }
 }
+
+test "rows are only good when each service can be read" {
+    provide { std.sys.Host, sql.sqlite.Memory } {
+        open_tables()?
+        put_service(Service { name: "test_web", status: .Start, restart: .Always, class: .User })?
+        sql.exec_script("INSERT INTO jobs (action) VALUES ('test_one');")?
+        assert read_all()? == 2
+        sql.exec_script("INSERT INTO services (name, spec_json) VALUES ('test_lost', 'no json');")?
+        let said = try read_all()
+        assert said is .Err(rpcbin.Fault { text, .. }) && text.contains("test_lost")
+    }
+}

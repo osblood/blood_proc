@@ -3,6 +3,8 @@ namespace proc.system
 
 /// How long the program that is installed gets to say its version.
 priv const PROBE_NS: u64 = 20000000000
+/// How long it gets to read a copy of the rows.
+priv const TRY_NS: u64 = 60000000000
 pub const WIPE: str = "wipe"
 
 /// The file of this program. After an update it is the new one: the kernel then says ` (deleted)` behind the old name.
@@ -23,8 +25,33 @@ pub fn end(how: proc.jobs.Leave) needs { proc.jobs.Keeper, std.sys.Fs, std.sys.P
     let _ = process.signal(process.own_pid(), process.SIGTERM, false)
 }
 
+priv fn drop_file(path: str) needs { std.sys.Fs } { for end in ["", "-wal", "-shm", "-journal"] { std.sys.Fs.remove("$path$end") catch { _ => () } } }
+
+/// After the change there is no way back: a new program that cannot read the rows would end, and all services with it. So it
+/// first opens a whole copy of them, with `--try-rows=FILE`. Exit code 2 is from a program that does not know that question, such
+/// as the one in Rust: it goes on without.
+priv fn rows_fit(exe: str) needs { sql.sqlite.Sqlite, proc.jobs.Places, std.sys.Fs, std.sys.Process } fails { rpcbin.Fault } {
+    let copy = "${proc.jobs.Places.file()}.try"
+    drop_file(copy)
+    defer drop_file(copy)
+    let rows = sql.sqlite.Sqlite.export_bytes() catch { e => fail proc.jobs.broke("system.upgrade: the rows cannot be copied to try them: $e; nothing was touched") }
+    // It has private keys in it: only we may read it, from its first moment on.
+    try {
+        let f = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(copy), .CreateNew, 0o600)?
+        defer std.sys.Fs.close(move f) ?? ()
+        std.sys.Fs.write_all(f, rows.view_of())?
+    } catch { e => fail proc.jobs.broke("system.upgrade: $copy: ${e.kind}; nothing was touched") }
+    let cmd = std.sys.command(exe)
+    cmd.args = ["--try-rows=$copy"]
+    cmd.timeout_ns = TRY_NS
+    let said = std.sys.Process.run_status(cmd) catch { e => fail proc.jobs.broke("system.upgrade: $exe --try-rows: ${e.kind}; nothing was touched") }
+    if said.timed_out { fail proc.jobs.broke("system.upgrade: $exe did not read the rows in 60 s; nothing was touched") }
+    if said.status is .Code { code: 0 } || said.status is .Code { code: 2 } { return }
+    fail proc.jobs.broke("system.upgrade: $exe cannot go on with the rows: ${said.stderr.trim()}; nothing was touched")
+}
+
 /// The program that is installed takes our place. First it must say its version: one that does not start would end it all.
-pub fn take_new() -> UpgradeResult needs { sql.Db, proc.jobs.Keeper, std.sys.Fs, std.sys.Process, std.sys.ProcSys } fails { rpcbin.Fault } {
+pub fn take_new() -> UpgradeResult needs { sql.Db, sql.sqlite.Sqlite, proc.jobs.Keeper, proc.jobs.Places, std.sys.Fs, std.sys.Process, std.sys.ProcSys } fails { rpcbin.Fault } {
     let exe = own_program()
     if !proc.jobs.is_there(exe) { fail proc.jobs.broke("system.upgrade: the daemon's installed binary is gone") }
     let cmd = std.sys.command(exe)
@@ -34,6 +61,7 @@ pub fn take_new() -> UpgradeResult needs { sql.Db, proc.jobs.Keeper, std.sys.Fs,
     if said.timed_out { fail proc.jobs.broke("system.upgrade: $exe --version did not answer in 20 s; nothing was touched") }
     let version = said.stdout.trim().clone()
     if version == "" || !(said.status is .Code { code: 0 }) { fail proc.jobs.broke("system.upgrade: $exe --version failed; nothing was touched") }
+    rows_fit(exe)?
     let kept: u32 = 0
     for j in proc.jobs.running_jobs()? { if j.pid is .Some(_) { kept += 1 } }
     end(.Upgrade)

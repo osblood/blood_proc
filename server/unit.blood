@@ -66,8 +66,9 @@ priv fn tool(name: str, args: Vec<str>) needs { std.sys.Process } fails { Error 
     if !(said.status is .Code { code: 0 }) { fail Error.Failed { text: "$all: ${said.stderr.trim()}" } }
 }
 
-/// Writes the unit, enables it and starts it. Whether it answers, the caller asks.
-pub fn install(u: Unit, root: bool) needs { std.sys.Process, std.sys.Fs, std.sys.Stdio } fails { Error } {
+/// Writes the unit and enables it, and with `start` starts it. Whether it answers, the caller asks. A supervisor that runs
+/// outside systemd must not get a second one beside it, so then it is only for the next start of the machine.
+pub fn install(u: Unit, root: bool, start: bool) needs { std.sys.Process, std.sys.Fs, std.sys.Stdio } fails { Error } {
     let path = u.path()
     let system = u.scope is .System
     if system && !root { fail Error.Failed { text: "$path can only be written by root: use sudo, or --install-service=user" } }
@@ -76,7 +77,7 @@ pub fn install(u: Unit, root: bool) needs { std.sys.Process, std.sys.Fs, std.sys
     let own: Vec<str> = if system { [] } else { ["--user"] }
     let reload = own.clone(); reload.push("daemon-reload")
     tool("systemctl", reload)?
-    let enable = own.clone(); for w in ["enable", "--now", u.name.clone()] { enable.push(w.clone()) }
+    let enable = own.clone(); enable.push("enable"); if start { enable.push("--now") }; enable.push(u.name.clone())
     tool("systemctl", enable)?
     // Without this it runs only while the person is logged in.
     if !system { tool("loginctl", ["enable-linger", u.user.clone()]) catch { Error.Failed { text } => std.sys.Stdio.eprintln("It will not start before you log in: $text") } }

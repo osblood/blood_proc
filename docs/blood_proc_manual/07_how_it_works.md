@@ -42,7 +42,14 @@ Linux gives a pid out again. So with each pid stands the moment at which the pro
 
 ![An upgrade in place](svg/04_upgrade.svg)
 
-`system.upgrade` lets the program that is installed now take the place of the one that runs. The pid stays, the services run on, and their pipes are handed over, so their lines go on in the log. First the new program must say its version; when it does not in 20 seconds, nothing is touched. Terminals that are open do end.
+`system.upgrade` lets the program that is installed now take the place of the one that runs. The pid stays, the services run on, and their pipes are handed over, so their lines go on in the log. Terminals that are open do end.
+
+There is no way back by itself after the change, so two questions come first:
+
+1. **Does the new program start?** It must say its version within 20 seconds.
+2. **Can it go on with the rows?** It gets a whole copy of the database, brings the tables up to date in it and reads every row. The copy has the rights `600` and is removed afterwards.
+
+When one of them fails, `upgrade` says why and nothing is touched. Why this matters: a program that cannot read the rows ends, and under `systemd` all services end with it. A program that does not know the second question, such as the one in Rust, goes on without it. A database of more than 128 MB cannot be copied this way, and is refused too.
 
 ## A restart of a service that nobody notices
 

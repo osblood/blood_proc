@@ -1154,12 +1154,16 @@ html,body{-webkit-font-smoothing:antialiased}
 <td>the same for the server NAME: it goes on as the program that is installed in its place</td>
 </tr>
 <tr>
+<td><code>hproc --try-rows=FILE</code></td>
+<td>whether this program can go on with these rows. FILE must be a copy: it can be changed. <code>--upgrade</code> asks this by itself</td>
+</tr>
+<tr>
 <td><code>hproc --print-systemd-unit</code></td>
 <td>shows a unit for <code>systemd</code>. <code>=system</code> or <code>=user</code> says for whom</td>
 </tr>
 <tr>
 <td><code>hproc --install-service</code></td>
-<td>writes that unit, enables it and starts it</td>
+<td>writes that unit, enables it and starts it. When the server runs already, it goes on as it is, and <code>systemd</code> starts it from the next start of the machine on</td>
 </tr>
 </tbody>
 </table></div>
@@ -1481,7 +1485,13 @@ html,body{-webkit-font-smoothing:antialiased}
 <p>Linux gives a pid out again. So with each pid stands the moment at which the process began, in ticks since the boot. Only when both are right is it the same process. A clock that is set does not change that.</p>
 <h2 id="sec-38">An upgrade in place</h2>
 <p><img src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA5NjAgMzYwIiB3aWR0aD0iOTYwIiBoZWlnaHQ9IjM2MCIgZm9udC1mYW1pbHk9InVpLW1vbm9zcGFjZSwgTWVubG8sIENvbnNvbGFzLCAnRGVqYVZ1IFNhbnMgTW9ubycsIG1vbm9zcGFjZSIgcm9sZT0iaW1nIiBhcmlhLWxhYmVsPSJBbiB1cGdyYWRlIGluIHBsYWNlOiB0aGUgcGlkIHN0YXlzLCB0aGUgc2VydmljZXMgcnVuIG9uIj4KPGRlZnM+PG1hcmtlciBpZD0iciIgbWFya2VyV2lkdGg9IjkiIG1hcmtlckhlaWdodD0iOCIgcmVmWD0iOCIgcmVmWT0iNCIgb3JpZW50PSJhdXRvIj48cGF0aCBkPSJNMCAwTDkgNEwwIDh6IiBmaWxsPSIjZmY0MjU4Ii8+PC9tYXJrZXI+PG1hcmtlciBpZD0iZCIgbWFya2VyV2lkdGg9IjkiIG1hcmtlckhlaWdodD0iOCIgcmVmWD0iOCIgcmVmWT0iNCIgb3JpZW50PSJhdXRvIj48cGF0aCBkPSJNMCAwTDkgNEwwIDh6IiBmaWxsPSIjYzljM2JjIi8+PC9tYXJrZXI+PC9kZWZzPgo8cmVjdCB3aWR0aD0iOTYwIiBoZWlnaHQ9IjM2MCIgZmlsbD0iIzBhMGEwYSIvPgo8cmVjdCB4PSIyMCIgeT0iNjAiIHdpZHRoPSIyMDkiIGhlaWdodD0iMTE2IiByeD0iNiIgZmlsbD0iIzE2MTQxMyIgc3Ryb2tlPSIjM2EzNDMxIiBzdHJva2Utd2lkdGg9IjEuNSIvPgo8dGV4dCB4PSIzNCIgeT0iODYiIGZvbnQtc2l6ZT0iMTUiIGZpbGw9IiNmNGYxZWUiIGZvbnQtd2VpZ2h0PSI2MDAiPjEuIEFzayBpdDwvdGV4dD4KPHRleHQgeD0iMzQiIHk9IjEwOSIgZm9udC1zaXplPSIxMyIgZmlsbD0iI2M5YzNiYyI+dGhlIG5ldyBmaWxlIG11c3Qgc2F5PC90ZXh0Pgo8dGV4dCB4PSIzNCIgeT0iMTI5IiBmb250LXNpemU9IjEzIiBmaWxsPSIjYzljM2JjIj5pdHMgdmVyc2lvbiwgb3I8L3RleHQ+Cjx0ZXh0IHg9IjM0IiB5PSIxNDkiIGZvbnQtc2l6ZT0iMTMiIGZpbGw9IiNjOWMzYmMiPm5vdGhpbmcgaGFwcGVuczwvdGV4dD4KPHJlY3QgeD0iMjU3IiB5PSI2MCIgd2lkdGg9IjIwOSIgaGVpZ2h0PSIxMTYiIHJ4PSI2IiBmaWxsPSIjMTYxNDEzIiBzdHJva2U9IiMzYTM0MzEiIHN0cm9rZS13aWR0aD0iMS41Ii8+Cjx0ZXh0IHg9IjI3MSIgeT0iODYiIGZvbnQtc2l6ZT0iMTUiIGZpbGw9IiNmNGYxZWUiIGZvbnQtd2VpZ2h0PSI2MDAiPjIuIExldCBnbzwvdGV4dD4KPHRleHQgeD0iMjcxIiB5PSIxMDkiIGZvbnQtc2l6ZT0iMTMiIGZpbGw9IiNjOWMzYmMiPm5vIG5ldyBzdGFydHMsIGFsbDwvdGV4dD4KPHRleHQgeD0iMjcxIiB5PSIxMjkiIGZvbnQtc2l6ZT0iMTMiIGZpbGw9IiNjOWMzYmMiPnJvd3MgdG8gdGhlIGRpc2s8L3RleHQ+Cjxwb2x5bGluZSBwb2ludHM9IjIyOSwxMTggMjU1LDExOCIgZmlsbD0ibm9uZSIgc3Ryb2tlPSIjZmY0MjU4IiBzdHJva2Utd2lkdGg9IjIiIG1hcmtlci1lbmQ9InVybCgjcikiLz4KPHJlY3QgeD0iNDk0IiB5PSI2MCIgd2lkdGg9IjIwOSIgaGVpZ2h0PSIxMTYiIHJ4PSI2IiBmaWxsPSIjMTYxNDEzIiBzdHJva2U9IiNmZjQyNTgiIHN0cm9rZS13aWR0aD0iMiIvPgo8dGV4dCB4PSI1MDgiIHk9Ijg2IiBmb250LXNpemU9IjE1IiBmaWxsPSIjZjRmMWVlIiBmb250LXdlaWdodD0iNjAwIj4zLiBUYWtlIG92ZXI8L3RleHQ+Cjx0ZXh0IHg9IjUwOCIgeT0iMTA5IiBmb250LXNpemU9IjEzIiBmaWxsPSIjYzljM2JjIj50aGUgbmV3IHByb2dyYW0gY29tZXM8L3RleHQ+Cjx0ZXh0IHg9IjUwOCIgeT0iMTI5IiBmb250LXNpemU9IjEzIiBmaWxsPSIjYzljM2JjIj5pbiB0aGUgc2FtZSBwcm9jZXNzLDwvdGV4dD4KPHRleHQgeD0iNTA4IiB5PSIxNDkiIGZvbnQtc2l6ZT0iMTMiIGZpbGw9IiNjOWMzYmMiPndpdGggdGhlIHNhbWUgcGlkPC90ZXh0Pgo8cG9seWxpbmUgcG9pbnRzPSI0NjYsMTE4IDQ5MiwxMTgiIGZpbGw9Im5vbmUiIHN0cm9rZT0iI2ZmNDI1OCIgc3Ryb2tlLXdpZHRoPSIyIiBtYXJrZXItZW5kPSJ1cmwoI3IpIi8+CjxyZWN0IHg9IjczMSIgeT0iNjAiIHdpZHRoPSIyMDkiIGhlaWdodD0iMTE2IiByeD0iNiIgZmlsbD0iIzE2MTQxMyIgc3Ryb2tlPSIjM2EzNDMxIiBzdHJva2Utd2lkdGg9IjEuNSIvPgo8dGV4dCB4PSI3NDUiIHk9Ijg2IiBmb250LXNpemU9IjE1IiBmaWxsPSIjZjRmMWVlIiBmb250LXdlaWdodD0iNjAwIj40LiBHbyBvbjwvdGV4dD4KPHRleHQgeD0iNzQ1IiB5PSIxMDkiIGZvbnQtc2l6ZT0iMTMiIGZpbGw9IiNjOWMzYmMiPml0IHRha2VzIHRoZSBwaXBlcyBhbmQ8L3RleHQ+Cjx0ZXh0IHg9Ijc0NSIgeT0iMTI5IiBmb250LXNpemU9IjEzIiBmaWxsPSIjYzljM2JjIj50aGUgcHJvY2Vzc2VzIGJhY2s8L3RleHQ+Cjxwb2x5bGluZSBwb2ludHM9IjcwMywxMTggNzI5LDExOCIgZmlsbD0ibm9uZSIgc3Ryb2tlPSIjZmY0MjU4IiBzdHJva2Utd2lkdGg9IjIiIG1hcmtlci1lbmQ9InVybCgjcikiLz4KPHJlY3QgeD0iMjAiIHk9IjE2IiB3aWR0aD0iMTM2IiBoZWlnaHQ9IjI0IiBmaWxsPSIjZmY0MjU4Ii8+Cjx0ZXh0IHg9IjI4IiB5PSIzMyIgZm9udC1zaXplPSIxNCIgZmlsbD0iIzBhMGEwYSIgZm9udC13ZWlnaHQ9IjYwMCI+VEhFIFNVUEVSVklTT1I8L3RleHQ+CjxyZWN0IHg9IjIwIiB5PSIyMjAiIHdpZHRoPSIxMTkiIGhlaWdodD0iMjQiIGZpbGw9IiNmZjQyNTgiLz4KPHRleHQgeD0iMjgiIHk9IjIzNyIgZm9udC1zaXplPSIxNCIgZmlsbD0iIzBhMGEwYSIgZm9udC13ZWlnaHQ9IjYwMCI+VEhFIFNFUlZJQ0VTPC90ZXh0Pgo8cmVjdCB4PSIyMCIgeT0iMjYyIiB3aWR0aD0iOTIwIiBoZWlnaHQ9IjQ2IiByeD0iNiIgZmlsbD0iIzE2MTQxMyIgc3Ryb2tlPSIjM2EzNDMxIiBzdHJva2Utd2lkdGg9IjEuNSIvPgo8dGV4dCB4PSI0ODAiIHk9IjI5MSIgZm9udC1zaXplPSIxNSIgZmlsbD0iI2Y0ZjFlZSIgdGV4dC1hbmNob3I9Im1pZGRsZSI+cnVuIG9uLCBhbGwgdGhlIHRpbWUuIFdoYXQgdGhleSBwcmludCBtZWFud2hpbGUgd2FpdHMgaW4gdGhlIHBpcGU8L3RleHQ+Cjx0ZXh0IHg9IjIwIiB5PSIzNDIiIGZvbnQtc2l6ZT0iMTQiIGZpbGw9IiNjOWMzYmMiPk5vdCB0ZXJtaW5hbHM6IGFuIG9wZW4gb25lIGVuZHMsIGFzIHdpdGggdGhlIFJ1c3QgcHJvZ3JhbS48L3RleHQ+Cjwvc3ZnPgo=" alt="An upgrade in place" /></p>
-<p><code>system.upgrade</code> lets the program that is installed now take the place of the one that runs. The pid stays, the services run on, and their pipes are handed over, so their lines go on in the log. First the new program must say its version; when it does not in 20 seconds, nothing is touched. Terminals that are open do end.</p>
+<p><code>system.upgrade</code> lets the program that is installed now take the place of the one that runs. The pid stays, the services run on, and their pipes are handed over, so their lines go on in the log. Terminals that are open do end.</p>
+<p>There is no way back by itself after the change, so two questions come first:</p>
+<ol>
+<li><strong>Does the new program start?</strong> It must say its version within 20 seconds.</li>
+<li><strong>Can it go on with the rows?</strong> It gets a whole copy of the database, brings the tables up to date in it and reads every row. The copy has the rights <code>600</code> and is removed afterwards.</li>
+</ol>
+<p>When one of them fails, <code>upgrade</code> says why and nothing is touched. Why this matters: a program that cannot read the rows ends, and under <code>systemd</code> all services end with it. A program that does not know the second question, such as the one in Rust, goes on without it. A database of more than 128 MB cannot be copied this way, and is refused too.</p>
 <h2 id="sec-39">A restart of a service that nobody notices</h2>
 <p>With <code>handover: true</code>, <code>service_restart_handover</code> starts the new process beside the old one. It gets <code>HERO_SOCKET_SUFFIX=.next</code> and listens on <code>&lt;socket&gt;.next</code>. When it answers, its socket is moved over the old one, and half a second later the old process is stopped. When this cannot be done, it is a plain stop and start.</p>
 <h2 id="sec-40">The variables of a process</h2>
@@ -1661,7 +1671,7 @@ html,body{-webkit-font-smoothing:antialiased}
 <h2 id="sec-56">Change places</h2>
 <pre><code class="language-bash"><span class="hl" style="--l:#323232;--d:#c0c5ce">make take</span><span class="hl" style="--l:#323232;--d:#c0c5ce">-</span><span class="hl" style="--l:#323232;--d:#c0c5ce">over      </span><span class="hl" style="--l:#969896;--d:#65737e"># ours becomes hero_proc</span>
 <span class="hl" style="--l:#323232;--d:#c0c5ce">make give</span><span class="hl" style="--l:#323232;--d:#c0c5ce">-</span><span class="hl" style="--l:#323232;--d:#c0c5ce">back      </span><span class="hl" style="--l:#969896;--d:#65737e"># the Rust program comes back</span></code></pre>
-<p><code>take-over</code> first puts the Rust program and a copy of its database in <code>~/hero/var/hero_proc_rust/</code>. Then it puts ours in <code>~/hero/bin/hero_proc</code>, and asks the running supervisor to go on as the program that is installed now. The process keeps its pid and all services run on. Terminals that are open end.</p>
+<p><code>take-over</code> first puts the Rust program and a copy of its database in <code>~/hero/var/hero_proc_rust/</code>. Then ours must read a copy of the rows; when it cannot, nothing changes. Then it puts ours in <code>~/hero/bin/hero_proc</code>, and asks the running supervisor to go on as the program that is installed now. The process keeps its pid and all services run on. Terminals that are open end.</p>
 <p><code>give-back</code> does the same the other way, on the rows as they are then. The copy of the database is only for when something is broken.</p>
 <h2 id="sec-57">What was tried</h2>
 <ul>
@@ -1929,7 +1939,7 @@ html,body{-webkit-font-smoothing:antialiased}
 <td>Units for <code>systemd</code></td>
 <td>yes</td>
 <td>yes</td>
-<td>the unit itself was not started by <code>systemd</code></td>
+<td>started by <code>systemd</code> on root, and in a container with its real services</td>
 </tr>
 <tr>
 <td>Notices to the admins</td>

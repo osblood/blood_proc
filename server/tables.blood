@@ -115,6 +115,19 @@ CREATE TABLE IF NOT EXISTS ssh_known_hosts (
 
 pub fn open_tables() needs { sql.Db } fails { rpcbin.Fault } { mend_tables()?; sql.exec_script(TABLES) catch { e => fail store.broken(e) } }
 
+/// Reads every row in the way that the server does, and says how many there are. A service that cannot be read is a fault: the
+/// server passes over it, and then nobody keeps it.
+pub fn read_all() -> u64 needs { sql.Db } fails { rpcbin.Fault } {
+    let whole = sql"PRAGMA integrity_check".scalar<str>() catch { e => fail store.broken(e) }
+    if whole != "ok" { fail store.refused("the file is damaged: $whole") }
+    let services = [s.name.clone() for s in all_services()?]
+    for r in sql"SELECT name FROM services ORDER BY name".query_as<Named>() catch { e => fail store.broken(e) } {
+        if !services.contains(r.name) { fail store.refused("the service ${r.name} cannot be read") }
+    }
+    let jobs = sql"SELECT ${sql.unsafe_raw(JOB_COLUMNS)} FROM jobs".query_as<JobRow>() catch { e => fail store.broken(e) }
+    services.len() + jobs.len() + all_runs()?.len() + all_schedules()?.len() + proc.ssh.all_keys()?.len() + proc.ssh.all_hosts()?.len()
+}
+
 /// Now, in milliseconds since 1970: the unit of every time in these tables but `log_floor`.
 pub fn now_ms() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1000000 }
 

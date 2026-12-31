@@ -18,7 +18,7 @@ make take-over      # ours becomes hero_proc
 make give-back      # the Rust program comes back
 ```
 
-`take-over` first puts the Rust program and a copy of its database in `~/hero/var/hero_proc_rust/`. Then it puts ours in `~/hero/bin/hero_proc`, and asks the running supervisor to go on as the program that is installed now. The process keeps its pid and all services run on. Terminals that are open end.
+`take-over` first puts the Rust program and a copy of its database in `~/hero/var/hero_proc_rust/`. Then ours must read a copy of the rows; when it cannot, nothing changes. Then it puts ours in `~/hero/bin/hero_proc`, and asks the running supervisor to go on as the program that is installed now. The process keeps its pid and all services run on. Terminals that are open end.
 
 `give-back` does the same the other way, on the rows as they are then. The copy of the database is only for when something is broken.
 

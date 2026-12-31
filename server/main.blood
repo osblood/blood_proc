@@ -35,7 +35,7 @@ priv fn check_caller(m: rpcbin.Method, who: rpcbin.SessionInfo) needs { std.sys.
 
 /// What runs for each call. A call that writes is one transaction: all of it, or nothing. After it the keeper looks:
 /// there can be a job to start.
-priv layer App(methods: Vec<rpcbin.Method>): rpcbin.Handler needs { sql.Db, store.Place, proc.jobs.Keeper, proc.jobs.Healths, proc.jobs.Places, proc.jobs.Audience, proc.jobs.Ttys, proc.jobs.Router, rpcbin.Live, process.Volumes, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Stdio, std.sys.ProcSys, std.tasks.Tasks, std.sys.Random, std.os.Libc } {
+priv layer App(methods: Vec<rpcbin.Method>): rpcbin.Handler needs { sql.Db, sql.sqlite.Sqlite, store.Place, proc.jobs.Keeper, proc.jobs.Healths, proc.jobs.Places, proc.jobs.Audience, proc.jobs.Ttys, proc.jobs.Router, rpcbin.Live, process.Volumes, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Stdio, std.sys.ProcSys, std.tasks.Tasks, std.sys.Random, std.os.Libc } {
     fn run(index: u64, who: rpcbin.SessionInfo, params: Vec<u8>) -> Vec<u8> fails { rpcbin.Fault, rpcbin.Malformed } {
         check_caller(methods[index], who)?
         if methods[index].reads { return answer(index, who, params)? }
@@ -57,7 +57,7 @@ priv layer App(methods: Vec<rpcbin.Method>): rpcbin.Handler needs { sql.Db, stor
 
 /// Every domain with the layer that does its work: `Rows.Stored` is made by `oschema`, `Api.Live` is ours.
 /// `std.sys.Fs` and `std.sys.Stdio` are for `export`, `seed`, `apply` and `plan`: they read and write a folder.
-priv fn answer(index: u64, who: rpcbin.SessionInfo, params: Vec<u8>) -> Vec<u8> needs { sql.Db, store.Place, proc.jobs.Keeper, proc.jobs.Healths, proc.jobs.Places, proc.jobs.Audience, proc.jobs.Ttys, proc.jobs.Router, rpcbin.Live, process.Volumes, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Stdio, std.sys.ProcSys, std.tasks.Tasks, std.sys.Random, std.os.Libc } fails { rpcbin.Fault, rpcbin.Malformed } {
+priv fn answer(index: u64, who: rpcbin.SessionInfo, params: Vec<u8>) -> Vec<u8> needs { sql.Db, sql.sqlite.Sqlite, store.Place, proc.jobs.Keeper, proc.jobs.Healths, proc.jobs.Places, proc.jobs.Audience, proc.jobs.Ttys, proc.jobs.Router, rpcbin.Live, process.Volumes, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Stdio, std.sys.ProcSys, std.tasks.Tasks, std.sys.Random, std.os.Libc } fails { rpcbin.Fault, rpcbin.Malformed } {
     provide { rpcbin.Caller.Is(who) } {
         provide {
             proc.jobs.JobsRows.Own,
@@ -72,7 +72,7 @@ priv fn answer(index: u64, who: rpcbin.SessionInfo, params: Vec<u8>) -> Vec<u8> 
 }
 
 /// The same for a live stream.
-priv fn follow_it(index: u64, who: rpcbin.SessionInfo, query: rpcbin.Query) -> rpcbin.Follow needs { sql.Db, store.Place, proc.jobs.Keeper, proc.jobs.Healths, proc.jobs.Places, proc.jobs.Audience, proc.jobs.Ttys, proc.jobs.Router, rpcbin.Live, process.Volumes, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Stdio, std.sys.ProcSys, std.tasks.Tasks, std.sys.Random, std.os.Libc } fails { rpcbin.Fault, rpcbin.Malformed } {
+priv fn follow_it(index: u64, who: rpcbin.SessionInfo, query: rpcbin.Query) -> rpcbin.Follow needs { sql.Db, sql.sqlite.Sqlite, store.Place, proc.jobs.Keeper, proc.jobs.Healths, proc.jobs.Places, proc.jobs.Audience, proc.jobs.Ttys, proc.jobs.Router, rpcbin.Live, process.Volumes, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Stdio, std.sys.ProcSys, std.tasks.Tasks, std.sys.Random, std.os.Libc } fails { rpcbin.Fault, rpcbin.Malformed } {
     provide { rpcbin.Caller.Is(who) } {
         provide {
             proc.jobs.JobsRows.Own,
@@ -88,7 +88,7 @@ priv fn follow_it(index: u64, who: rpcbin.SessionInfo, query: rpcbin.Query) -> r
 
 /// The calls, and beside them the keeper and the starts that take time.
 priv fn listen(server: rpcbin.Server, watch: std.sys.SignalWatcher, begin: proc.jobs.Begins) -> Left
-    needs { process.Volumes, std.sys.Process, sql.Db, store.Place, proc.jobs.Places, proc.jobs.Router, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Stdio, std.sys.Signals, std.sys.ProcSys, std.os.Libc, std.tasks.Tasks, std.sys.Random }
+    needs { process.Volumes, std.sys.Process, sql.Db, sql.sqlite.Sqlite, store.Place, proc.jobs.Places, proc.jobs.Router, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Stdio, std.sys.Signals, std.sys.ProcSys, std.os.Libc, std.tasks.Tasks, std.sys.Random }
     fails { process.Error }
 {
     let bus = rpcbin.Bus.new()
@@ -99,7 +99,7 @@ priv fn listen(server: rpcbin.Server, watch: std.sys.SignalWatcher, begin: proc.
 }
 
 priv fn listen_with(server: rpcbin.Server, bus: rpcbin.Bus, watch: std.sys.SignalWatcher, shared: std.sync.Mutex<proc.jobs.Shared>, book: std.sync.Mutex<proc.jobs.HealthBook>, hall: std.sync.Mutex<proc.jobs.Hall>, apart: std.sync.Channel<proc.jobs.Errand>, ready: std.sync.Channel<proc.jobs.Begun>, copies: std.sync.Channel<str>, bell: process.Bell, begin: proc.jobs.Begins) -> Left
-    needs { process.Volumes, std.sys.Process, sql.Db, store.Place, proc.jobs.Places, proc.jobs.Router, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Stdio, std.sys.Signals, std.sys.ProcSys, std.os.Libc, std.tasks.Tasks, std.sys.Random }
+    needs { process.Volumes, std.sys.Process, sql.Db, sql.sqlite.Sqlite, store.Place, proc.jobs.Places, proc.jobs.Router, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Stdio, std.sys.Signals, std.sys.ProcSys, std.os.Libc, std.tasks.Tasks, std.sys.Random }
 {
     provide { rpcbin.Live.On(bus.state, bus.due), proc.jobs.Audience.Of(bus.state), proc.jobs.Keeper.On(shared, apart, ready, copies, bell), proc.jobs.Healths.On(book), proc.jobs.Ttys.On(hall) } { with_keeper(server, bus, watch, apart, copies, bell, begin) }
 }
@@ -108,7 +108,7 @@ priv fn listen_with(server: rpcbin.Server, bus: rpcbin.Bus, watch: std.sys.Signa
 priv struct Left { priv code: u8, priv how: proc.jobs.Leave = .Stop, priv handed: str = "" }
 
 priv fn with_keeper(server: rpcbin.Server, bus: rpcbin.Bus, watch: std.sys.SignalWatcher, apart: std.sync.Channel<proc.jobs.Errand>, copies: std.sync.Channel<str>, bell: process.Bell, begin: proc.jobs.Begins) -> Left
-    needs { process.Volumes, std.sys.Process, sql.Db, store.Place, proc.jobs.Keeper, proc.jobs.Healths, proc.jobs.Places, proc.jobs.Audience, proc.jobs.Ttys, proc.jobs.Router, rpcbin.Live, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Stdio, std.sys.Signals, std.sys.ProcSys, std.os.Libc, std.tasks.Tasks, std.sys.Random }
+    needs { process.Volumes, std.sys.Process, sql.Db, sql.sqlite.Sqlite, store.Place, proc.jobs.Keeper, proc.jobs.Healths, proc.jobs.Places, proc.jobs.Audience, proc.jobs.Ttys, proc.jobs.Router, rpcbin.Live, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Stdio, std.sys.Signals, std.sys.ProcSys, std.os.Libc, std.tasks.Tasks, std.sys.Random }
 {
     let over = std.sync.Atomic.new(false)
     scope {
@@ -144,7 +144,7 @@ priv fn door_of(s: rpcbin.Server) -> proc.door.Door {
 }
 
 priv fn serve_calls(server: rpcbin.Server, bus: rpcbin.Bus, watch: std.sys.SignalWatcher) -> u8
-    needs { process.Volumes, std.sys.Process, proc.jobs.Audience, proc.jobs.Ttys, rpcbin.Live, sql.Db, store.Place, proc.jobs.Keeper, proc.jobs.Healths, proc.jobs.Places, proc.jobs.Router, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Stdio, std.sys.Signals, std.sys.ProcSys, std.tasks.Tasks, std.sys.Random, std.os.Libc }
+    needs { process.Volumes, std.sys.Process, proc.jobs.Audience, proc.jobs.Ttys, rpcbin.Live, sql.Db, sql.sqlite.Sqlite, store.Place, proc.jobs.Keeper, proc.jobs.Healths, proc.jobs.Places, proc.jobs.Router, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Stdio, std.sys.Signals, std.sys.ProcSys, std.tasks.Tasks, std.sys.Random, std.os.Libc }
 {
     provide { App(server.methods) } { rpcbin.serve_until_told(server, bus, watch) }
 }
@@ -235,20 +235,40 @@ priv fn is_server(args: Vec<str>) -> bool {
     true
 }
 
+/// `--try-rows=FILE`: can this program go on with these rows? FILE is a copy, as opening it can change it. The one that runs asks
+/// this before it gives its place away, and `make take-over` too.
+priv fn try_rows(file: str) -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
+    if !proc.jobs.is_there(file) { std.sys.Stdio.eprintln("$file is not there"); return 1 }
+    try {
+        provide { sql.sqlite.Open(file, readers: 1) } {
+            store.make_tables()?
+            proc.jobs.open_tables()?
+            let n = proc.jobs.read_all()?
+            command_line.say("$file is good: $n rows read")
+        }
+        0
+    } catch {
+        rpcbin.Fault { text, .. } => { std.sys.Stdio.eprintln("$file: $text"); 1 },
+        e => { std.sys.Stdio.eprintln("$file: $e"); 1 },
+    }
+}
+
 /// The options that only a supervisor has. Nothing when it is not one of these.
-priv fn special(name: str, args: Vec<str>) -> Option<u8> needs { std.sys.Process, std.sys.Env, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+priv fn special(name: str, args: Vec<str>) -> Option<u8> needs { std.sys.Process, std.sys.Env, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
     if args.len() != 1 { return .None }
     let at = args[0].find("=") ?? args[0].len()
     let word = args[0][0..at].clone()
     let value = if at < args[0].len() { args[0][at + 1..args[0].len()].clone() } else { "" }
     if word == "--upgrade" { return .Some(try { command_line.say(proc.upgrade.run(if value == "" { name.clone() } else { value.clone() }, value != "")?); 0 } catch { proc.upgrade.Error.Failed { text } => { std.sys.Stdio.eprintln(text); 1 } }) }
+    if word == "--try-rows" && value != "" { return .Some(try_rows(value)) }
     if word != "--print-systemd-unit" && word != "--install-service" { return .None }
     let root = (std.sys.Fs.read_text("/proc/self/status") catch { _ => "" }).contains("\nUid:\t0\t")
     let .Some(scope) = proc.unit.scope_of(value, root) else { std.sys.Stdio.eprintln("$word=$value: it is system, user or auto"); return .Some(2) }
     let u = proc.unit.Unit { name: name.clone(), exe: proc.system.own_program(), home: std.sys.Env.var("HOME") ?? "/root", user: std.sys.Env.var("USER") ?? std.sys.Env.var("LOGNAME") ?? "root", scope }
     if word == "--print-systemd-unit" { std.sys.Stdio.write_out(std.bytes.of_str(u.text()).view_of()) ?? (); return .Some(0) }
-    if (try rpcbin.info(rpcbin.socket_of(name))) is .Ok(_) { std.sys.Stdio.eprintln("$name runs already: stop it first"); return .Some(1) }
-    try { proc.unit.install(u, root)? } catch { proc.unit.Error.Failed { text } => { std.sys.Stdio.eprintln(text); return .Some(1) } }
+    let runs = (try rpcbin.info(rpcbin.socket_of(name))) is .Ok(_)
+    try { proc.unit.install(u, root, !runs)? } catch { proc.unit.Error.Failed { text } => { std.sys.Stdio.eprintln(text); return .Some(1) } }
+    if runs { command_line.say("$name runs already and goes on as it is. From the next start of this machine on, systemd starts ${u.exe}"); return .Some(0) }
     for _ in 0..300 {
         if (try rpcbin.info(rpcbin.socket_of(name))) is .Ok(i) && i.ready { command_line.say("$name runs, in systemd"); return .Some(0) }
         std.sys.Clock.sleep(std.time.millis(100))
@@ -260,10 +280,11 @@ priv fn special(name: str, args: Vec<str>) -> Option<u8> needs { std.sys.Process
 priv const SPECIAL: str = "
   --upgrade            the server that runs becomes this program; all that it keeps runs on
   --upgrade=NAME       the server NAME becomes the program that is installed in its place
+  --try-rows=FILE      whether this program can go on with a copy of the rows; --upgrade asks it
   --print-systemd-unit[=system|user]
                        show the unit for systemd
   --install-service[=system|user]
-                       write that unit, enable it and start it
+                       write that unit, enable it, and start it when nothing runs yet
 "
 
 /// The program that is installed now takes our place, under our pid. It comes back only when that failed.

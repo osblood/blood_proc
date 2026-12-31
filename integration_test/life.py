@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The life of the supervisor itself: an upgrade in place, a reboot, a crash, an orderly end and a wipe. On `blood_proc`, never on the hero_proc
 of this Hero. It starts and ends the program of this repo (target/hproc), and leaves it running, without rows."""
-import json, os, pathlib, signal, subprocess, sys, time, uuid
+import json, os, pathlib, shutil, signal, subprocess, sys, time, uuid
 
 repo = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(repo / "compatibility_test"))
@@ -61,7 +61,11 @@ def lines(name):
 
 
 def alive(pid):
-    return pathlib.Path(f"/proc/{pid}").exists()
+    """One that ended and that we started ourselves stays as a zombie (Z) until we ask for it: that is not alive."""
+    try:
+        return pathlib.Path(f"/proc/{pid}/stat").read_text().rsplit(") ", 1)[1][0] != "Z"
+    except OSError:
+        return False
 
 
 def secrets():
@@ -92,6 +96,27 @@ def idle():
     check("a terminal that nobody looks at is closed after its time", first == "running" and over, f"{got} {first} {over}")
 
 
+def refused():
+    """An upgrade to a program that cannot read the rows touches nothing. A stand-in for such a program takes the place of ours for a moment."""
+    us, real, kept = ask("system", "info"), repo / "target/hproc", repo / "target/hproc.kept"
+    tried = pathlib.Path.home() / "hero/var/blood_proc/blood_proc.sqlite.try"
+    shutil.copy2(real, kept)  # the file itself must stay behind: the server follows its own file when that is moved
+    try:
+        for what, script, word in (("cannot read the rows", 'case $1 in --version) echo 9 ;; *) head -c 15 "${1#*=}" >&2; stat -c " rights %a" "${1#*=}" >&2; exit 1 ;; esac', "SQLite format 3 rights 600"),
+                                   ("does not start", "exit 3", "--version failed")):
+            stand_in = repo / "target/hproc.new"
+            stand_in.write_text("#!/bin/bash\n" + script + "\n")
+            stand_in.chmod(0o755)
+            stand_in.replace(real)
+            said = json.dumps(ask("system", "upgrade"))
+            check(f"no upgrade to a program that {what}", word in said and "nothing was touched" in said, said)
+    finally:
+        kept.rename(real)
+    now = ask("system", "info")
+    check("the server goes on as it was", now["pid"] == us["pid"] and now["commit"] == us["commit"] and abs(int(now["started_at"]) - int(us["started_at"])) < 2, now)
+    check("no copy of the rows is left", not list(tried.parent.glob(tried.name + "*")))
+
+
 def main():
     if not (SOCKET.exists() and ask("system", "ping") is True):
         check("the server starts", start())
@@ -107,6 +132,7 @@ def main():
     one = ask("jobs", "job_create", {"req": {"spec": {"name": "test_life_once", "script": "sleep 4; echo survived; exit 3", "interpreter": "bash"}}})
     time.sleep(0.5)
 
+    refused()
     us = ask("system", "info")
     said = ask("system", "upgrade")
     check("upgrade answers", said.get("pid") == us["pid"] and said.get("kept") == 3, said)

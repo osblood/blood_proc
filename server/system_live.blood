@@ -2,7 +2,7 @@
 namespace proc.system
 
 pub layer SystemApi.Live: SystemApi
-    needs { sql.Db, proc.jobs.Keeper, proc.jobs.Healths, proc.jobs.Places, rpcbin.Live, process.Volumes, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Stdio, std.sys.Process, std.sys.ProcSys, std.os.Libc }
+    needs { sql.Db, sql.sqlite.Sqlite, proc.jobs.Keeper, proc.jobs.Healths, proc.jobs.Places, rpcbin.Live, process.Volumes, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Stdio, std.sys.Process, std.sys.ProcSys, std.os.Libc }
 {
     fn ping() -> bool fails { rpcbin.Fault } { true }
     fn info() -> SystemInfo fails { rpcbin.Fault } { about_us() }
