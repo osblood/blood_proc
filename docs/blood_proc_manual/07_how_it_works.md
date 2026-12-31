@@ -36,7 +36,7 @@ Every five seconds it is looked at. When its probe fails three times in a row (y
 
 ## Who is that process?
 
-Linux gives a pid out again. So with each pid stands the moment at which the process began, in ticks since the boot. Only when both are right is it the same process. A clock that is set does not change that.
+A system gives a pid out again. So with each pid stands the moment at which the process began, in ticks since the boot (on macOS, in seconds since 1970, as hero_proc keeps it there too). Only when both are right is it the same process. A clock that is set does not change that.
 
 ## An upgrade in place
 

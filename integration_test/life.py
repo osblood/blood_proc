@@ -62,6 +62,8 @@ def lines(name):
 
 def alive(pid):
     """One that ended and that we started ourselves stays as a zombie (Z) until we ask for it: that is not alive."""
+    if sys.platform == "darwin":
+        return subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True).stdout.strip()[:1] not in ("", "Z")
     try:
         return pathlib.Path(f"/proc/{pid}/stat").read_text().rsplit(") ", 1)[1][0] != "Z"
     except OSError:
@@ -102,7 +104,7 @@ def refused():
     tried = pathlib.Path.home() / "hero/var/blood_proc/blood_proc.sqlite.try"
     shutil.copy2(real, kept)  # the file itself must stay behind: the server follows its own file when that is moved
     try:
-        for what, script, word in (("cannot read the rows", 'case $1 in --version) echo 9 ;; *) head -c 15 "${1#*=}" >&2; stat -c " rights %a" "${1#*=}" >&2; exit 1 ;; esac', "SQLite format 3 rights 600"),
+        for what, script, word in (("cannot read the rows", 'case $1 in --version) echo 9 ;; *) head -c 15 "${1#*=}" >&2; (stat -c " rights %a" "${1#*=}" 2>/dev/null || stat -f " rights %Lp" "${1#*=}") >&2; exit 1 ;; esac', "SQLite format 3 rights 600"),
                                    ("does not start", "exit 3", "--version failed")):
             stand_in = repo / "target/hproc.new"
             stand_in.write_text("#!/bin/bash\n" + script + "\n")

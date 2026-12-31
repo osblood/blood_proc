@@ -30,8 +30,13 @@ pub const BOOT_TICKS: u64 = 4611686018427387904
 /// Linux counts these ticks at 100 in a second, on every machine a Hero runs on.
 priv const TICKS_IN_SECOND: u64 = 100
 
-/// When it began, as hero_proc keeps it beside the pid.
-pub fn began(pid: i32) -> Option<u64> needs { std.sys.Fs } { if stat(pid) is .Some(s) { .Some(s.ticks | BOOT_TICKS) } else { .None } }
+/// When it began, as hero_proc keeps it beside the pid. On macOS that is the second itself: the kernel keeps it so, and it does
+/// not move with the clock there.
+pub fn began(pid: i32) -> Option<u64> needs { std.sys.Fs } {
+    let .Some(s) = stat(pid) else { return .None }
+    if !std.os.macos() { return .Some(s.ticks | BOOT_TICKS) }
+    if boot_second() is .Some(b) { .Some(b + s.ticks / TICKS_IN_SECOND) } else { .None }
+}
 
 /// The second the box booted, from the text of /proc/stat.
 pub fn boot_second_of(text: str) -> Option<u64> {

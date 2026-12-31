@@ -11,18 +11,28 @@ pub struct Started { pub pid: i32, pub out: i32, pub err: i32 }
 
 pub enum Error { Failed { what: str, code: i32 } }
 
-// <spawn.h> and <fcntl.h> of Linux, the same in glibc and musl.
+// <spawn.h> and <fcntl.h>: of Linux, the same in glibc and musl, and of macOS.
 priv const SET_GROUP: i16 = 2
 priv const SET_DEFAULTS: i16 = 4
 priv const SET_MASK: i16 = 8
-priv const CLOSE_ON_EXEC: i32 = 524288
+priv const CLOSE_ON_EXEC: i32 = std.os.O_CLOEXEC
+/// Only macOS: a child gets no descriptor but those that a step gives it.
+priv const ONLY_GIVEN: i16 = if std.os.macos() { 0x4000 } else { 0 }
 priv const NO_HANG: i32 = 1
 
 priv fn made(what: str, code: i32) fails { Error } { if code != 0 { fail Error.Failed { what: what.clone(), code } } }
 
-priv fn pipe() -> std.sys.PipePair needs { std.sys.ProcSys } fails { Error } {
+/// macOS has no `pipe2`. Between the two steps another thread could start a program that gets these ends too, but every start of
+/// ours gives a child only what it names: [[ONLY_GIVEN]].
+priv fn pipe() -> std.sys.PipePair needs { std.sys.ProcSys, std.os.Libc } fails { Error } {
     let p = std.sys.PipePair { read: -1, write: -1 }
-    let _ = std.sys.ProcSys.pipe2(mut p, CLOSE_ON_EXEC) catch { std.os.Errno { code } => fail Error.Failed { what: "pipe", code } }
+    if std.os.linux() {
+        let _ = std.sys.ProcSys.pipe2(mut p, CLOSE_ON_EXEC) catch { std.os.Errno { code } => fail Error.Failed { what: "pipe", code } }
+    } else {
+        let _ = std.sys.ProcSys.pipe(mut p) catch { std.os.Errno { code } => fail Error.Failed { what: "pipe", code } }
+        let _ = stays_open(p.read, false)
+        let _ = stays_open(p.write, false)
+    }
     p
 }
 
@@ -96,7 +106,7 @@ fn launch(s: Start, ends: Ends, mut actions: std.sys.SpawnActions) -> i32 needs 
     made("signals", std.sys.ProcSys.attrs_sigdefault(mut attrs, mut all))?
     // The leader of a new session has a group of its own already.
     let apart = if ends is .Terminal { .. } { NEW_SESSION } else { made("group", std.sys.ProcSys.attrs_pgroup(mut attrs, 0))?; SET_GROUP }
-    made("flags", std.sys.ProcSys.attrs_flags(mut attrs, apart | SET_DEFAULTS | SET_MASK))?
+    made("flags", std.sys.ProcSys.attrs_flags(mut attrs, apart | SET_DEFAULTS | SET_MASK | ONLY_GIVEN))?
     let argv: Vec<str> = [s.program.clone()]
     for a in s.args { argv.push(a.clone()) }
     let pid = std.sys.SpawnPid { value: 0 }

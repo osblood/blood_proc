@@ -4,7 +4,7 @@
 
 ## Build it
 
-You need Linux, `git`, and a checkout of the shared libraries `blood_lib` next to this one. Blood itself must have version 0.0.28; `make setup` installs what is missing.
+You need Linux or macOS, `git`, and a checkout of the shared libraries `blood_lib` next to this one. Blood itself must have version 0.0.28; `make setup` installs what is missing.
 
 ```bash
 make setup        # looks for Blood, the libraries and the tools, and installs what is missing

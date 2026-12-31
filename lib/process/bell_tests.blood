@@ -1,7 +1,7 @@
 namespace process
 
 test "a bell wakes, however often it rang, and then is quiet" {
-    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc } {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, mac_proc.MacProcSys } { provide { mac_proc.Proc } {
         let b = Bell.new()?
         // More than fits in the pipe: the last ones are lost, and nobody waits.
         for _ in 0..70000 { b.ring() }
@@ -15,5 +15,5 @@ test "a bell wakes, however often it rang, and then is quiet" {
         assert std.sys.Poll.wait(mut p, mut events, .Some(1000000000))? == 1
         std.sys.Poll.close(mut p)?
         b.close()
-    }
+    } }
 }

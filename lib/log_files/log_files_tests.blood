@@ -46,6 +46,13 @@ test "lines are written, found from both ends, and deleted" {
         assert find(ROOT, Query { prefix: "core.web.7" }).len() == 9000
         assert find(ROOT, Query { tags: ["job:7"], from: now + 8 }).len() == 1000
         assert find(ROOT, Query { tags: ["job:none"] }).is_empty()
+        // Counted in one go: the same as what is found, for a question on the first columns and for one on the text.
+        for q in [Query {}, Query { prefix: "core.web" }, Query { from: now + 8 }, Query { upto: now }, Query { level_from: 1 }, Query { level_from: 2 }, Query { level_upto: 0 }, Query { tags: ["job:7"], from: now + 8 }, Query { has: "line 77 " }, Query { errors: true }, Query { prefix: "none" }] {
+            assert count(ROOT, q) == find(ROOT, Query { limit: MOST_ROWS + 1, ..q.clone() }).len()
+        }
+        // Rows that are no entry do not count, and a last one without its end does.
+        std.sys.write_text("$ROOT/core/db/9/${day_of(now)}.log", "$now\t0\t10\t-\tgood\n\nx\t0\t10\t-\tbad\n$now\t0\t\t-\tbad\n$now\t0\t10\n$now\t0\t10\t-\tlast")?
+        assert count(ROOT, Query { prefix: "core.db.9" }) == 2 && find(ROOT, Query { prefix: "core.db.9" }).len() == 2
         assert drop_files(ROOT, "core.web.7", true, .Some(now - 3 * 86400)) == 0
         assert drop_files(ROOT, "core.web.7", true, .None) >= 9001
         remove(ROOT, "core.web")

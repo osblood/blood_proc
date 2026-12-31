@@ -23,16 +23,16 @@ priv fn wait_for(pid: i32) -> std.sys.Exit needs { std.sys.ProcSys, std.sys.Cloc
 }
 
 test "output, environment, folder and exit code" {
-    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc } {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, mac_proc.MacProcSys } { provide { mac_proc.Proc } {
         let p = start(Start { dir: "/usr", ..sh("echo $$WHO; pwd; echo wrong >&2; exit 7") })?
         assert all_of(p.out) == "blood\n/usr\n"
         assert all_of(p.err) == "wrong\n"
         assert wait_for(p.pid) == std.sys.Exit.Code { code: 7 }
-    }
+    } }
 }
 
 test "a stop reaches the children too, also when we hold SIGTERM back" {
-    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc } {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, mac_proc.MacProcSys } { provide { mac_proc.Proc } {
         let p = start(sh("sleep 60 & echo ready; wait"))?
         assert stat(p.pid) is .Some(s) && s.group == p.pid
         assert group_members(p.pid).contains(p.pid)
@@ -42,18 +42,18 @@ test "a stop reaches the children too, also when we hold SIGTERM back" {
         let _ = all_of(p.err)
         assert wait_for(p.pid) == std.sys.Exit.Signal { number: 15 }
         assert group_members(p.pid).is_empty()
-    }
+    } }
 }
 
 test "a program that is not there, or a folder that is not, is an error and leaves nothing open" {
-    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc } {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, mac_proc.MacProcSys } { provide { mac_proc.Proc } {
         assert (try start(Start { program: "/no/such/program", ..sh("") })) is .Err(_)
         assert (try start(Start { dir: "/no/such/folder", ..sh("true") })) is .Err(_)
-    }
+    } }
 }
 
 test "a pid is only the same process with the same beginning" {
-    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc } {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, mac_proc.MacProcSys } { provide { mac_proc.Proc } {
         let p = start(sh("sleep 60"))?
         let since = began(p.pid)
         assert since is .Some(_) && is_live(p.pid, since) && is_live(p.pid, .None)
@@ -63,7 +63,7 @@ test "a pid is only the same process with the same beginning" {
         std.sys.close_raw(p.err)
         let _ = wait_for(p.pid)
         assert !is_live(p.pid, since)
-    }
+    } }
 }
 
 test "a name with brackets and spaces does not move the fields" {

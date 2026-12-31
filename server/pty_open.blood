@@ -28,11 +28,7 @@ fn login_shell(shells: Vec<str>) -> str needs { proc.jobs.Places, std.sys.Fs } {
 }
 
 /// The path without links in it.
-fn real(path: str) -> str needs { std.sys.Fs, std.os.Libc } {
-    let fd = std.os.Libc.open(path, 0x280000, 0u32) catch { _ => return path.clone() }
-    defer std.sys.close_raw(fd)
-    std.sys.Fs.read_link("/proc/self/fd/$fd") catch { _ => path.clone() }
-}
+fn real(path: str) -> str needs { std.sys.Fs } { std.sys.Fs.resolve(path) catch { _ => path.clone() } }
 
 /// Forgets who started, or failed to.
 fn clean_open() needs { sql.Db, proc.jobs.Ttys } {

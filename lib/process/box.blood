@@ -1,7 +1,7 @@
 /// The machine as a whole: from /proc, and for the disks from the file system.
 namespace process
 
-/// `struct statvfs` of Linux on 64 bits, glibc and musl: 14 words, and some room.
+/// `struct statvfs` on 64 bits, of Linux (glibc and musl: 14 words) and of macOS (8), and some room.
 @repr(C)
 pub struct Volume { priv words: [u64; 32] }
 
@@ -46,19 +46,21 @@ pub fn share_heaps(most: i32) needs { Volumes } { let _ = Volumes.mallopt(ARENAS
 /// one small block that lives on holds all below it.
 pub fn give_back() needs { Volumes } { let _ = Volumes.malloc_trim(0) }
 
-priv const OPEN_FILES: i32 = 7
+priv const OPEN_FILES: i32 = if std.os.macos() { 8 } else { 7 }
+/// What macOS gives one process at the most, also where it says that there is no limit.
+priv const MAC_MOST: u64 = 10240
 
 /// Asks for room for `want` open files, as far as it may. A shell gives 1024, and each program that we keep takes some; what we
 /// start gets the same room. Gives what holds now.
 pub fn room_for_files(want: u64) -> u64 needs { Volumes } {
     let l = Limit { now: 0, most: 0 }
     if Volumes.getrlimit(OPEN_FILES, mut l) != 0 { return 0 }
-    let goal = std.num.min(want, l.most)
+    let goal = std.num.min(want, if std.os.macos() { std.num.min(l.most, MAC_MOST) } else { l.most })
     if goal <= l.now || Volumes.setrlimit(OPEN_FILES, Limit { now: goal, most: l.most }) != 0 { l.now } else { goal }
 }
 
 /// Only a place in the file system: it can be opened by who may not read it.
-priv const O_PATH: i32 = 0x200000 | 0x80000
+priv const O_PATH: i32 = if std.os.macos() { 0x8000 | std.os.O_CLOEXEC } else { 0x200000 | 0x80000 }
 
 pub struct Disk { pub mount: str, pub total: u64, pub used: u64 }
 @derive(Copy) pub struct Memory { pub total: u64, pub used: u64 }
@@ -91,7 +93,8 @@ pub fn disks() -> Vec<Disk> needs { Volumes, std.sys.Fs, std.os.Libc } {
         let code = Volumes.fstatvfs(fd, mut v)
         std.sys.close_raw(fd)
         // f_frsize, f_blocks and f_bavail
-        let (part, all, free) = (v.words[1], v.words[2], v.words[4])
+        // macOS counts blocks in 32 bits: two in one word.
+        let (part, all, free) = if std.os.macos() { (v.words[1], v.words[2] & 0xffff_ffff, v.words[3] & 0xffff_ffff) } else { (v.words[1], v.words[2], v.words[4]) }
         if code == 0 && all > 0 { out.push(Disk { mount: mount.clone(), total: all * part, used: (all - std.num.min(free, all)) * part }) }
     }
     out

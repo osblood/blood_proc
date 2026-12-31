@@ -20,8 +20,19 @@ priv fn about(name: str, own: str, carried: rpcbin.Carried) -> command_line.Abou
 /// writes its rows by itself.
 priv const LONG: Vec<str> = ["job_stop", "job_stop_matching", "jobs_stop", "job_restart", "job_wait", "run_stop", "run_kill", "run_job_stop", "run_job_kill", "job_delete", "run_delete", "service_delete", "service_set", "job_delete_matching", "jobs_delete", "job_clean", "run_start", "run_clean", "run_retry_failed", "schedule_clean", "service_quick_submit", "service_start", "service_stop", "service_stop_one", "service_restart", "service_restart_handover", "service_kill", "service_wait", "service_start_all", "service_stop_all", "service_restart_failed", "services_start_all", "services_stop_all", "services_restart_failed"]
 
+/// Calls of the domain `jobs` that only look, and that are not marked so in the code that is made from the schema: it knows
+/// only its own. In a transaction of a writer each of them would wait for all others, and they for it.
+priv const LOOKS: Vec<str> = ["job_query", "job_query_count", "job_query_info", "job_info", "job_logs", "job_is_running", "job_elapsed_ms", "job_graph", "job_graph_for", "job_process_stats", "job_why_waiting", "jobs_find", "run_jobs", "run_job_info", "run_logs", "run_stats", "run_status", "run_admin_url", "run_export_prompt", "schedule_next", "cron_check", "service_children", "service_is_running", "service_logs", "service_process_list", "service_running_dependents", "service_stats", "service_status", "service_status_all", "service_status_full", "service_tree", "service_why_blocked", "services_status_all", "services_tree"]
+
+/// Reading a log can take seconds, and the logs are files: no row changes.
+priv fn only_looks(m: rpcbin.Method) -> bool {
+    if m.reads || m.full.contains("/logs/") { return true }
+    for name in LOOKS { if m.full.ends_with("/jobs/$name") { return true } }
+    false
+}
+
 priv fn in_transaction(m: rpcbin.Method) -> bool {
-    if m.reads || m.full.contains("/system/") || m.full.contains("/pty/") || m.full.contains("/terminal/") || m.full.contains("/ssh/") { return false }
+    if only_looks(m) || m.full.contains("/system/") || m.full.contains("/pty/") || m.full.contains("/terminal/") || m.full.contains("/ssh/") { return false }
     for name in LONG { if m.full.ends_with("/jobs/$name") { return false } }
     true
 }
@@ -38,7 +49,7 @@ priv fn check_caller(m: rpcbin.Method, who: rpcbin.SessionInfo) needs { std.sys.
 priv layer App(methods: Vec<rpcbin.Method>): rpcbin.Handler needs { sql.Db, sql.sqlite.Sqlite, store.Place, proc.jobs.Keeper, proc.jobs.Healths, proc.jobs.Places, proc.jobs.Audience, proc.jobs.Ttys, proc.jobs.Router, rpcbin.Live, process.Volumes, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Stdio, std.sys.ProcSys, std.tasks.Tasks, std.sys.Random, std.os.Libc } {
     fn run(index: u64, who: rpcbin.SessionInfo, params: Vec<u8>) -> Vec<u8> fails { rpcbin.Fault, rpcbin.Malformed } {
         check_caller(methods[index], who)?
-        if methods[index].reads { return answer(index, who, params)? }
+        if only_looks(methods[index]) { return answer(index, who, params)? }
         defer proc.jobs.Keeper.wake()
         if !in_transaction(methods[index]) { return answer(index, who, params)? }
         try { sql.tx_write() { tx => provide { sql.InTx(tx.id()) } { answer(index, who, params)? } }? } catch {
@@ -263,6 +274,7 @@ priv fn special(name: str, args: Vec<str>) -> Option<u8> needs { std.sys.Process
     if word == "--upgrade" { return .Some(try { command_line.say(proc.upgrade.run(if value == "" { name.clone() } else { value.clone() }, value != "")?); 0 } catch { proc.upgrade.Error.Failed { text } => { std.sys.Stdio.eprintln(text); 1 } }) }
     if word == "--try-rows" && value != "" { return .Some(try_rows(value)) }
     if word != "--print-systemd-unit" && word != "--install-service" { return .None }
+    if std.os.macos() { std.sys.Stdio.eprintln("macOS has no systemd: use --start"); return .Some(1) }
     let root = (std.sys.Fs.read_text("/proc/self/status") catch { _ => "" }).contains("\nUid:\t0\t")
     let .Some(scope) = proc.unit.scope_of(value, root) else { std.sys.Stdio.eprintln("$word=$value: it is system, user or auto"); return .Some(2) }
     let u = proc.unit.Unit { name: name.clone(), exe: proc.system.own_program(), home: std.sys.Env.var("HOME") ?? "/root", user: std.sys.Env.var("USER") ?? std.sys.Env.var("LOGNAME") ?? "root", scope }
@@ -305,7 +317,7 @@ priv fn start_anew(own: Vec<str>, args: Vec<str>, handed: str) needs { std.sys.F
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.sys.ProcSys, std.sys.FsSys, std.os.Libc, process.Volumes, std.tasks.PoolTasks } {
+    provide { std.sys.Host, std.sys.ProcSys, std.sys.FsSys, std.os.Libc, process.Volumes, std.tasks.PoolTasks, mac_proc.MacProcSys } { provide { mac_proc.Proc } {
         // `ssh` asks a program for a password, and we said that this is us.
         if std.sys.Env.var(proc.ssh.SAYS) is .Some(word) { std.sys.Stdio.write_out(std.bytes.of_str("$word\n").view_of()) ?? (); return 0 }
         let args = std.os.args()
@@ -321,5 +333,5 @@ pub fn main() -> u8 {
         if command_line.standard(about, args) is .Some(code) { return code }
         if !is_server(args) { return command_line.wrong_command(about.name) }
         provide { std.sys.Signals.Live } { serve(about, args) }
-    }
+    } }
 }

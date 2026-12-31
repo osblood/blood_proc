@@ -5,18 +5,21 @@ namespace process
 @derive(Copy, std.Eq)
 pub struct Modes { pub icanon: bool, pub echo: bool, pub isig: bool, pub iexten: bool }
 
-// <fcntl.h>, <sys/ioctl.h> and <termios.h> of Linux.
+// <fcntl.h>, <sys/ioctl.h> and <termios.h>, of Linux and of macOS.
 priv const READ_WRITE: i32 = 2
-priv const NOT_OURS: i32 = 256
-priv const NO_WAIT: i32 = 2048
-priv const UNLOCK: u64 = 0x40045431
+priv const NOT_OURS: i32 = if std.os.macos() { 0x20000 } else { 256 }
+priv const NO_WAIT: i32 = std.os.O_NONBLOCK
+priv const UNLOCK: u64 = if std.os.macos() { 0x20007452 } else { 0x40045431 }
 priv const NUMBER: u64 = 0x80045430
-priv const GET_MODES: u64 = 0x5401
-priv const GET_FRONT: u64 = 0x540F
-priv const SET_SIZE: u64 = 0x5414
-priv const AGAIN: i32 = 11
+/// Only macOS: it gives the other end to us, and says its path.
+priv const GRANT: u64 = 0x20007454
+priv const PATH: u64 = 0x40807453
+priv const GET_MODES: u64 = if std.os.macos() { 0x40487413 } else { 0x5401 }
+priv const GET_FRONT: u64 = if std.os.macos() { 0x40047477 } else { 0x540F }
+priv const SET_SIZE: u64 = if std.os.macos() { 0x80087467 } else { 0x5414 }
+priv const AGAIN: i32 = std.os.EAGAIN
 /// `posix_spawn`: a session of its own. The first terminal that its leader opens is then its terminal.
-priv const NEW_SESSION: i16 = 128
+priv const NEW_SESSION: i16 = if std.os.macos() { 0x400 } else { 128 }
 
 priv fn word(v: std.os.SockValue, at: u64) -> u32 { v.bytes[at].to_u32() | (v.bytes[at + 1].to_u32() << 8) | (v.bytes[at + 2].to_u32() << 16) | (v.bytes[at + 3].to_u32() << 24) }
 
@@ -24,6 +27,13 @@ priv fn asked(fd: i32, what: u64) -> Option<std.os.SockValue> needs { std.os.Lib
     let v = std.os.SockValue { bytes: [0; 128] }
     let _ = std.os.Libc.ioctl(fd, what, mut v) catch { _ => return .None }
     .Some(v)
+}
+
+/// A text that ends with a 0.
+priv fn text_in(v: std.os.SockValue) -> str {
+    let b: Vec<u8> = []
+    for i in 0..128 { if v.bytes[i] == 0 { break }; b.push(v.bytes[i]) }
+    std.text.from_utf8_lossy(b.view_of())
 }
 
 /// Starts it in a new terminal of that size. `out` of what it gives is our end, for reading and writing; `err` is -1.
@@ -34,13 +44,18 @@ pub fn start_in_tty(s: Start, cols: u16, rows: u16) -> Started needs { std.sys.P
 }
 
 priv fn open_and_launch(s: Start, ours: i32, cols: u16, rows: u16) -> i32 needs { std.sys.ProcSys, std.os.Libc } fails { Error } {
+    if std.os.macos() && asked(ours, GRANT) is .None { fail Error.Failed { what: "terminal", code: 5 } }
     if asked(ours, UNLOCK) is .None { fail Error.Failed { what: "terminal", code: 5 } }
-    let .Some(n) = asked(ours, NUMBER) else { fail Error.Failed { what: "terminal", code: 5 } }
+    let .Some(n) = asked(ours, if std.os.macos() { PATH } else { NUMBER }) else { fail Error.Failed { what: "terminal", code: 5 } }
+    let path = if std.os.macos() { text_in(n) } else { "/dev/pts/${word(n, 0)}" }
+    // macOS forgets the size when nobody has the other end open: so we have it, until the program has.
+    let other = if std.os.macos() { std.os.Libc.open(path, READ_WRITE | NOT_OURS | CLOSE_ON_EXEC, 0u32) catch { std.os.Errno { code } => fail Error.Failed { what: "terminal", code } } } else { -1 }
+    defer { if other >= 0 { std.sys.close_raw(other) } }
     let _ = resize_tty(ours, cols, rows)
     let steps = first_steps()?
     defer { let _ = std.sys.ProcSys.actions_destroy(mut steps) }
     go_to(mut steps, s.dir)?
-    launch(s, .Terminal { path: "/dev/pts/${word(n, 0)}" }, mut steps)?
+    launch(s, .Terminal { path }, mut steps)?
 }
 
 pub fn resize_tty(fd: i32, cols: u16, rows: u16) -> bool needs { std.os.Libc } {
@@ -55,6 +70,11 @@ pub fn resize_tty(fd: i32, cols: u16, rows: u16) -> bool needs { std.os.Libc } {
 
 pub fn modes_of(fd: i32) -> Option<Modes> needs { std.os.Libc } {
     let .Some(v) = asked(fd, GET_MODES) else { return .None }
+    if std.os.macos() {
+        // The words of its `struct termios` are of 64 bits.
+        let m = word(v, 24)
+        return .Some(Modes { icanon: m & 0x100 != 0, echo: m & 8 != 0, isig: m & 0x80 != 0, iexten: m & 0x400 != 0 })
+    }
     let local = word(v, 12)
     .Some(Modes { icanon: local & 2 != 0, echo: local & 8 != 0, isig: local & 1 != 0, iexten: local & 0x8000 != 0 })
 }

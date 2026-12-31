@@ -19,13 +19,14 @@ priv fn close(s: Started) needs { std.os.Libc } { std.sys.close_raw(s.out); std.
 priv fn now() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1000000 }
 
 test "one that does not listen is killed, with its children" {
-    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc } {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, mac_proc.MacProcSys } { provide { mac_proc.Proc } {
         // A child that ignores it too; `ready` says that both do.
         let s = start(sh("trap '' TERM; (trap '' TERM; sleep 30) & sleep 0.1; echo ready; wait; sleep 30"))?
         let buf = std.bytes.Bytes.zeroed(64)
         let n = std.sys.read_raw(s.out, mut buf.slice_mut(0, 64))?
         assert n == 6
-        assert below(s.pid).len() == 1
+        // The shell of macOS does not become its last program: then there are two.
+        assert below(s.pid).len() == 1 || below(s.pid).len() == 2
         let from = now()
         let stop = begin_stop(s.pid, SIGTERM, 200, false, from)
         assert !stop.is_over(now())
@@ -33,5 +34,5 @@ test "one that does not listen is killed, with its children" {
         assert !stop.failed() && now() >= from + 200 && now() < from + 2000
         assert group_members(s.pid).is_empty()
         close(s)
-    }
+    } }
 }

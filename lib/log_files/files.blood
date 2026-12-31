@@ -229,6 +229,62 @@ priv fn last_lines(path: str, src: str, q: Query, most: u64, mut out: Vec<Line>)
     std.sys.Fs.close(move fd) ?? ()
 }
 
+/// How many lines fit, in one go through the files. `limit` and `offset` do not matter here.
+pub fn count(root: str, q: Query) -> u64 needs { std.sys.Fs } {
+    let n: u64 = 0
+    for src in asked(root, q) {
+        let .Some(dir) = folder_of(root, src) else { continue }
+        for d in days(dir, false) { if d.changed + DAY >= q.from { n += count_in(d.path, src, q) } }
+    }
+    n
+}
+
+priv fn count_in(path: str, src: str, q: Query) -> u64 needs { std.sys.Fs } {
+    let fd = std.sys.Fs.open(path, .Read) catch { _ => return 0 }
+    // Only the first columns matter, as most questions are: then no text is made of a line.
+    let plain = !q.errors && q.has == "" && q.tags.is_empty() && q.attempt_from <= 1
+    let (n, at, over) = (0u64, 0u64, false)
+    let rest = std.bytes.Bytes.new()
+    while !over {
+        let had = rest.len()
+        let got = std.sys.Fs.read_at(fd, at, PART, mut rest) catch { _ => 0 }
+        // A last line without an end is one too.
+        if got == 0 { over = true; if rest.len() == 0 { break }; rest.push_byte('\n') }
+        at += got
+        let b = rest.view_of()
+        let from: u64 = 0
+        for i in had..b.len() {
+            if b[i] != '\n' { continue }
+            let row = b[from..i]
+            from = i + 1
+            if plain { if head_fits(row, q) { n += 1 } } else if read_line(std.text.from_utf8_lossy(row), src) is .Some(l) && fits(l, q) { n += 1 }
+        }
+        rest.consume(from)
+    }
+    std.sys.Fs.close(move fd) ?? ()
+    n
+}
+
+/// `fits` for a question about time and level only, on the bytes of a line. False for what is no entry, as in `read_line`.
+priv fn head_fits(row: [u8], q: Query) -> bool {
+    let (at, level, value, digits, column) = (0u64, 0u64, 0u64, 0u64, 0u64)
+    for c in row {
+        if c == '\t' {
+            if column < 3 && digits == 0 { return false }
+            if column == 0 { at = value } else if column == 2 { level = value }
+            column += 1
+            if column == 4 { let l = level_read(level); return at.to_i64() >= q.from && at.to_i64() <= q.upto && l >= q.level_from && l <= q.level_upto }
+            value = 0
+            digits = 0
+        } else if column < 3 {
+            if c < '0' || c > '9' || digits == 18 { return false }
+            value = value * 10 + (c - '0').to_u64()
+            digits += 1
+        }
+    }
+    false
+}
+
 /// Deletes the folder of a source with all below it. One that is not there is no error.
 pub fn remove(root: str, src: str) needs { std.sys.Fs } {
     if folder_of(root, src) is .Some(dir) { std.sys.Fs.remove_tree(dir) ?? () }

@@ -9,9 +9,9 @@ test "the tables of the kernel" {
 }
 
 test "the disks of this machine" {
-    provide { std.sys.Host, std.os.Libc, Volumes } {
+    provide { std.sys.Host, std.os.Libc, Volumes, mac_proc.MacProcSys } { provide { mac_proc.Proc } {
         let all = disks()
         assert !all.is_empty()
         for d in all { assert d.used <= d.total && d.total > 0 }
-    }
+    } }
 }
