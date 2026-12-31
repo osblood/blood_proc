@@ -61,7 +61,7 @@
 |---|---|---|---|
 | Upgrade in place | yes | yes | tested, also from the one to the other |
 | Reboot, shutdown, wipe | yes | yes | tested |
-| Units for `systemd` | yes | yes | started by `systemd` on root, and in a container with its real services |
+| Units for `systemd` | yes | yes | started by `systemd` in a container, with the services of a real Hero |
 | Notices to the admins | yes | yes | the texts are tested, not that they arrive |
 | Usage of machine, services and jobs | threads are counted as processes | processes are counted | compared |
 | Command line | yes | all but `tui` | compared: 86 commands |
