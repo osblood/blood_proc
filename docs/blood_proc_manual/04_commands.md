@@ -65,6 +65,8 @@ These are the same in every Hero app in Blood.
 |---|---|
 | `hproc --upgrade` | the server that runs goes on as this app, with the same pid. All services run on |
 | `hproc --upgrade=NAME` | the same for the server NAME: it goes on as the app that is installed in its place |
+| `hproc update` | brings new versions of the services that run here from the build master, and restarts those. `--look` only says what is new, `--all` and `hproc update NAME` also take apps that were built here |
+| `hproc update on`, `hproc update off` | the look every five minutes, on or off |
 | `hproc --try-rows=FILE` | whether this app can go on with these rows. FILE must be a copy: it can be changed. `--upgrade` asks this by itself |
 | `hproc --print-systemd-unit` | shows a unit for `systemd`. `=system` or `=user` says for whom |
 | `hproc --install-service` | writes that unit, enables it and starts it. When the server runs already, it goes on as it is, and `systemd` starts it from the next start of the machine on |

@@ -40,6 +40,18 @@ Every five seconds it is looked at. When its probe fails three times in a row (y
 
 A system gives a pid out again. So with each pid stands the moment at which the process began, in ticks since the boot (on macOS, in seconds since 1970, as hero_proc keeps it there too). Only when both are right is it the same process. A clock that is set does not change that.
 
+## New versions come by themselves
+
+Every five minutes the schedule `hproc_update` runs `hproc update --auto`. For each service that runs here it asks the build master whether there is a newer build of its app, at the quality level of this Hero.
+
+- The level is the setting `HERO_QUALITY_LEVEL` of `hero_router`: `development` (also when it is not set), `integration` or `main`. When the router does not answer, nothing is changed.
+- `hproc` goes first, in place, then `hrouter`, then the rest. Only an app that is new is restarted.
+- A download is checked against its checksum and has to start once before it gets its place.
+- An app that does not run or is not well after its update is put back, and that build is not taken again. The next one is.
+- An app that somebody built here is left alone. `hproc update NAME` lets it follow the build master from then on.
+
+To stop it: `hproc update off` or the setting `HERO_AUTO_UPDATE` = `off` for the whole Hero, and `<REPOSITORY>_UPDATE` = `manual`, such as `BLOOD_PLANNER_UPDATE`, for one app.
+
 ## An upgrade in place
 
 <!-- mdbooklet:image width="100%" align="center" caption="Figure 12: Zero-downtime in-place supervisor upgrade verifying the new binary and database compatibility before exec handover." -->

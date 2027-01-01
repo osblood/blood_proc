@@ -1,0 +1,20 @@
+namespace proc.update
+
+test "the program of a service is the one that its script starts from our folder" {
+    assert program_in("/h/bin", "/h/bin/hboard --server") == "hboard" && program_in("/h/bin", "exec \"/h/bin/hpub\" --server") == "hpub"
+    for s in ["", "exec", "/h/code/target/hboard --server", "/h/bin/sub/x", "while true; do /h/bin/hboard; done", "/h/binary/x"] { assert program_in("/h/bin", s) == "" }
+}
+
+test "the level is a channel, development when nobody said one, and nothing else" {
+    assert (try level_of("")) is .Ok("development") && (try level_of(" Main\n")) is .Ok("main")
+    assert (try level_of("nightly")) is .Err(_)
+}
+
+test "the supervisor goes before the router, and the router before all others" { assert rank("hproc") < rank("hrouter") && rank("hrouter") < rank("hboard") }
+
+test "an app is named by its program or by its service" {
+    let r = Running { program: "hrouter", services: ["hero_router"] }
+    assert is_named(r, "hrouter") && is_named(r, "hero_router") && !is_named(r, "hproc")
+}
+
+test "only a clear no switches it off" { assert is_off("off") && is_off(" Manual ") && !is_off("") && !is_off("auto") && !is_off("on") }

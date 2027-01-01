@@ -231,6 +231,8 @@ priv fn serve(about: command_line.About, args: Vec<str>) -> u8
         provide { sql.sqlite.Open(file, readers: 4), store.Place.Is(CONTRACT, 0), proc.jobs.Router.At(rpcbin.router()), proc.jobs.Places.At(var, folder, file, std.path.parent(place) ?? "", std.path.file_name(place) ?? "", own) } {
             store.make_tables()?
             proc.jobs.open_tables()?
+            // One beside the supervisor of the Hero is for tests, and looks after nothing.
+            if name == CONTRACT { proc.update.keep_schedule(proc.system.own_program()) }
             left = run(server, begin)?
         }
     } catch {
@@ -300,6 +302,8 @@ priv fn special(name: str, args: Vec<str>) -> Option<u8> needs { std.sys.Process
 }
 
 priv const SPECIAL: str = "
+  update               new versions of the services that run here, from the build master; it looks
+                       every five minutes by itself. update --help says more
   --upgrade            the server that runs becomes this program; all that it keeps runs on
   --upgrade=NAME       the server NAME becomes the program that is installed in its place
   --try-rows=FILE      whether this program can go on with a copy of the rows; --upgrade asks it
@@ -331,6 +335,7 @@ pub fn main() -> u8 {
         if std.sys.Env.var(proc.ssh.SAYS) is .Some(word) { std.sys.Stdio.write_out(std.bytes.of_str("$word\n").view_of()) ?? (); return 0 }
         let args = std.os.args()
         if args == [proc.trip.COMMAND] { return provide { std.sys.Signals.Live } { proc.trip.travel() } }
+        if args.len() > 0 && args[0] == "update" { return proc.update.run(name_here(), args[1..args.len()].to_vec()) }
         if proc.cli.is_ours(args) {
             let about = about(name_here(), "", rpcbin.Carried {})
             return proc.cli.run(about.name, command_line.program_name(about), args)

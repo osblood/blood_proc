@@ -1,0 +1,200 @@
+/// `hproc update`: new versions of the services that run here, from the build master. The schedule `hproc_update` runs it
+/// every five minutes.
+///
+/// Only programs that came from the build master are replaced. One that somebody built here stays, until `hproc update --all`.
+/// What does not run after its update is put back, and that version is not taken again.
+namespace proc.update
+
+pub const SCHEDULE: str = "hproc_update"
+priv const EVERY_MS: u32 = 300000
+/// So long a service may take to be well.
+priv const PATIENCE_MS: u32 = 60000
+/// On or off, for all of this Hero; and of one repository, such as BLOOD_PLANNER_UPDATE: auto or manual.
+priv const SWITCH: str = "HERO_AUTO_UPDATE"
+priv const LEVEL: str = "HERO_QUALITY_LEVEL"
+
+pub const HELP: str = "hproc update            brings what is new of the services that run here, and restarts those
+hproc update --look     only says what is new
+hproc update NAME...    only these, such as hrouter; also when they were built here
+hproc update --all      also the programs that were built here: from then on they follow the build master
+hproc update on | off   the look every five minutes (the schedule $SCHEDULE)
+
+The quality level is the setting HERO_QUALITY_LEVEL: development (when it is not set), integration or main.
+HERO_AUTO_UPDATE=off stops it for this Hero, and <REPOSITORY>_UPDATE=manual, such as BLOOD_PLANNER_UPDATE, for one."
+
+pub enum Error { Failed { text: str } }
+
+/// A program that runs here, and the services that it runs for.
+pub struct Running { pub program: str, pub services: Vec<str> }
+
+/// The program in `bin` that the script of a process starts. Empty: it starts something else.
+pub fn program_in(bin: str, script: str) -> str {
+    let words = std.text.split_whitespace(script)
+    let at: u64 = if words.len() > 1 && words[0] == "exec" { 1 } else { 0 }
+    if at >= words.len() { return "" }
+    let path = words[at].replace("\"", "").replace("'", "")
+    if !path.starts_with("$bin/") { return "" }
+    let name = path[bin.len() + 1..path.len()].clone()
+    if name.contains("/") { "" } else { name }
+}
+
+/// The supervisor goes first and then the router: a service of a newer build may ask them what an older one does not know.
+pub fn rank(program: str) -> u64 { match program { "hproc" => 0, "hrouter" => 1, _ => 2 } }
+
+pub fn level_of(said: str) -> str fails { Error } {
+    let word = said.trim().lower()
+    if word == "" { return "development" }
+    for l in builds.LEVELS { if l == word { return word } }
+    fail Error.Failed { text: "$LEVEL is $said: it is development, integration or main" }
+}
+
+pub fn is_off(said: str) -> bool { match said.trim().lower() { "off" | "no" | "false" | "0" | "manual" => true, _ => false } }
+
+/// The schedule, when this Hero never had one. Somebody who switched it off finds it off after an update too.
+pub fn keep_schedule(exe: str) needs { sql.Db, std.sys.Clock, std.sys.Stdio } {
+    try { if proc.jobs.schedule_row(SCHEDULE)? is .None { proc.jobs.put_schedule(the_schedule(exe))? } } catch { rpcbin.Fault { text, .. } => std.sys.Stdio.eprintln("the schedule $SCHEDULE is not made: $text") }
+}
+
+priv fn the_schedule(exe: str) -> proc.jobs.Schedule needs { std.sys.Clock } {
+    proc.jobs.Schedule {
+        name: SCHEDULE,
+        job: proc.jobs.ExecSpec { name: SCHEDULE, script: "$exe update --auto", interpreter: .Exec, timeout_ms: 3600000, log_level_max: 5, stop_signal: "SIGTERM", stop_timeout_ms: 10000, description: "New versions of the services that run here, from the build master" },
+        policy: proc.jobs.SchedulePolicy { nr_of_instances: .Some(1), cron: "", interval_ms: EVERY_MS, start_time: .Some(rpcbin.Time { secs: proc.jobs.now_ms() / 1000 + 60 }) },
+        enabled: true,
+        active_jobs: 0,
+        tags: ["update"],
+    }
+}
+
+@derive(std.Json) priv struct Info { priv commit: str = "" }
+
+priv fn commit_of(path: str) -> str needs { std.sys.Process } {
+    let out = std.sys.Process.run_status(std.sys.Command { args: ["--info", "--json"], timeout_ns: 20_000_000_000, ..std.sys.command(path) }) catch { _ => return "" }
+    (std.json.decode<Info>(out.stdout.trim()) catch { _ => return "" }).commit.clone()
+}
+
+/// What `NAME --health` says: nothing when it is well.
+priv fn sick(path: str) -> str needs { std.sys.Process, std.sys.Clock } {
+    let why = ""
+    for _ in 0..10 {
+        let out = std.sys.Process.run_status(std.sys.Command { args: ["--health"], timeout_ns: 10_000_000_000, ..std.sys.command(path) }) catch { std.sys.IoError { kind, .. } => return "$kind" }
+        if out.status is .Code(0) { return "" }
+        why = "${out.stderr}${out.stdout}".trim().clone()
+        std.sys.Clock.sleep(std.time.seconds(2))
+    }
+    if why == "" { "it does not answer --health" } else { why }
+}
+
+priv fn restart(services: Vec<str>) -> str needs { proc.jobs.JobsApi } {
+    for s in services {
+        let _ = proc.jobs.JobsApi.service_restart(s) catch { f => return "$s: ${f.text}" }
+        let state = proc.jobs.JobsApi.service_wait(proc.jobs.ServiceWaitArgs { sid: s.clone(), timeout_ms: PATIENCE_MS }) catch { f => return "$s: ${f.text}" }
+        if state.state != proc.jobs.Status.Running { return "$s does not run: ${state.error}" }
+    }
+    ""
+}
+
+priv fn upgrade_self(exe: str) -> str needs { std.sys.Process } {
+    let out = std.sys.Process.run_status(std.sys.Command { args: ["--upgrade"], timeout_ns: 240_000_000_000, ..std.sys.command(exe) }) catch { std.sys.IoError { kind, .. } => return "$kind" }
+    if out.status is .Code(0) { "" } else { "${out.stderr}${out.stdout}".trim().clone() }
+}
+
+/// What to do with one program, in a line for the log. Empty: nothing was new.
+priv fn one(h: builds.Hero, r: Running, level: str, look: bool, all: bool) -> str needs { proc.jobs.JobsApi, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Error } {
+    let old = builds.version_here(h, r.program)
+    if old == "" && !all { return "" }
+    let exe = "${h.bin}/${r.program}"
+    let got = builds.fetch(h, r.program, level) catch { builds.Error.Failed { text } => fail Error.Failed { text } }
+    let commit = match got {
+        .Current | .Bad => return "",
+        .Later { text } => return "${r.program}: $text",
+        .None { text } => return text,
+        .Ready { commit, .. } => commit,
+    }
+    let was = commit_of(exe)
+    let change = "${r.program}: ${if was == "" { "a build without a commit" } else { short(was) }} -> ${short(commit)}"
+    if look { builds.forget(h, r.program); return "$change is ready at the build master" }
+    let before = builds.keep_before(h, r.program) catch { builds.Error.Failed { text } => { builds.forget(h, r.program); fail Error.Failed { text } } }
+    builds.place(h, r.program) catch { builds.Error.Failed { text } => { builds.forget(h, r.program); std.sys.Fs.remove(before) ?? (); fail Error.Failed { text } } }
+    let why = ""
+    // The same commit, only built somewhere else: what runs may run on.
+    if was != commit {
+        why = if r.program == "hproc" { upgrade_self(exe) } else { restart(r.services) }
+        if why == "" { why = sick(exe) }
+    }
+    if why == "" { std.sys.Fs.remove(before) ?? (); return change }
+    builds.put_back(h, r.program, before, old) catch { builds.Error.Failed { text } => fail Error.Failed { text: "$change did not work ($why), and $text: $before" } }
+    let again = if r.program == "hproc" { upgrade_self(exe) } else { restart(r.services) }
+    fail Error.Failed { text: "$change did not work, so the old one is back${if again == "" { " and runs" } else { ", but: $again" }}. Why: $why" }
+}
+
+priv fn short(commit: str) -> str { commit[0..std.num.min(commit.len(), 7)].clone() }
+
+/// Every program of ours that runs here, each once.
+priv fn running(h: builds.Hero) -> Vec<Running> needs { proc.jobs.JobsApi, proc.jobs.JobsRows, std.sys.Fs } fails { Error } {
+    let out: Vec<Running> = []
+    if proc.system.own_program() == "${h.bin}/hproc" { out.push(Running { program: "hproc", services: [] }) }
+    for s in proc.jobs.JobsRows.service_list_full() catch { f => fail Error.Failed { text: f.text } } {
+        if !(proc.jobs.JobsApi.service_is_running(s.name) ?? false) { continue }
+        for p in s.processes {
+            let program = program_in(h.bin, p.script)
+            if program == "" || builds.repo_of(program) == "" { continue }
+            let known = false
+            for i in 0..out.len() { if out[i].program == program { known = true; if !out[i].services.contains(s.name) { out[i].services.push(s.name.clone()) } } }
+            if !known { out.push(Running { program, services: [s.name.clone()] }) }
+        }
+    }
+    out.sort_by() { a, b => "${rank(a.program)} ${a.program}".cmp("${rank(b.program)} ${b.program}") }
+    out
+}
+
+/// `args`: what stands after `update`.
+pub fn run(name: str, args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Net, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio } {
+    let peer = rpcbin.Peer { r#service: name.clone(), path: rpcbin.socket_of(name), session: rpcbin.no_session() }
+    try {
+        provide { proc.jobs.JobsApi.Remote(peer), proc.jobs.JobsRows.Remote(peer), proc.jobs.Router.At(rpcbin.router()) } { obey(args)? }
+    } catch { Error.Failed { text } => { std.sys.Stdio.eprintln(text); 1 } }
+}
+
+priv fn obey(args: Vec<str>) -> u8 needs { proc.jobs.JobsApi, proc.jobs.JobsRows, proc.jobs.Router, std.sys.Env, std.sys.Net, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Error } {
+    let (look, all, auto) = (args.contains("--look"), args.contains("--all"), args.contains("--auto"))
+    let names: Vec<str> = []
+    for a in args {
+        if a == "on" || a == "off" {
+            try { let _ = if a == "on" { proc.jobs.JobsApi.schedule_enable(SCHEDULE)? } else { proc.jobs.JobsApi.schedule_disable(SCHEDULE)? } } catch { rpcbin.Fault { text, .. } => fail Error.Failed { text: text.clone() } }
+            command_line.say("The look for new versions every five minutes is $a")
+            return 0
+        }
+        if !a.starts_with("-") { names.push(a.clone()); continue }
+        if a != "--look" && a != "--all" && a != "--auto" { command_line.say(HELP); return if a == "--help" || a == "-h" { 0 } else { 2 } }
+    }
+    // Without the router nobody knows the level, and then nothing is changed.
+    let told = setting(LEVEL)?
+    let level = level_of(told)?
+    if auto && is_off(setting(SWITCH)?) { return 0 }
+    let h = builds.here()
+    let own: Vec<str> = []
+    let (done, failed): (u64, u64) = (0, 0)
+    let here = running(h)?
+    for n in names { if !here.any({ r => is_named(r, n) }) { fail Error.Failed { text: "$n does not run here, or is not one of ours" } } }
+    for r in here {
+        let named = names.any() { n => is_named(r, n) }
+        if !names.is_empty() && !named { continue }
+        if builds.version_here(h, r.program) == "" && !all && !named { own.push(r.program.clone()); continue }
+        let key = "${builds.repo_of(r.program).upper()}_UPDATE"
+        if auto && is_off(setting(key)?) { continue }
+        // One that fails does not hold up the others.
+        let said = one(h, r, level, look, all || named) catch { Error.Failed { text } => { std.sys.Stdio.eprintln(text); failed += 1; continue } }
+        if said != "" { command_line.say(said); done += 1 }
+    }
+    if !auto {
+        if done == 0 && failed == 0 { command_line.say("Nothing new on $level") }
+        if !own.is_empty() { command_line.say("Built here, and left alone: ${std.text.join(own, " ")}. To let them follow the build master: hproc update --all") }
+    }
+    if failed > 0 { 1 } else { 0 }
+}
+
+/// By its program or by its service.
+priv fn is_named(r: Running, name: str) -> bool { r.program == name || r.services.contains(name) }
+
+priv fn setting(key: str) -> str needs { proc.jobs.Router, std.sys.Net } fails { Error } { (proc.jobs.secret(key) catch { f => fail Error.Failed { text: "hero_router does not say $key, so nothing is updated: ${f.text}" } }) ?? "" }
