@@ -19,7 +19,7 @@
 Linux or macOS, with [blood_lib](https://forge.ourworld.tf/blood_code/blood_lib) next to this checkout.
 
 ```bash
-make setup                   # installs Blood 0.0.28 and the libraries, when they are missing
+make setup                   # installs Blood 0.0.29 and the libraries, when they are missing
 make build                   # target/hproc
 target/hproc --server        # here, in the foreground; Ctrl-C ends it and all that it runs
 ```

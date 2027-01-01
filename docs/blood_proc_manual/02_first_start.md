@@ -68,7 +68,7 @@ hproc service logs weather -n 50 -f
 
 ## Build and start `hproc` locally
 
-To build `blood_proc` from source and run it beside the existing `hero_proc`, you need Linux or macOS, `git`, and a checkout of `blood_lib` next to this repository. Blood must be version `0.0.28`; `make setup` installs what is missing.
+To build `blood_proc` from source and run it beside the existing `hero_proc`, you need Linux or macOS, `git`, and a checkout of `blood_lib` next to this repository. Blood must be version `0.0.29`; `make setup` installs what is missing.
 
 ```bash
 make setup        # looks for Blood, the libraries and the tools, and installs what is missing
