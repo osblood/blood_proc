@@ -66,13 +66,6 @@ priv fn the_schedule(exe: str) -> proc.jobs.Schedule needs { std.sys.Clock } {
     }
 }
 
-@derive(std.Json) priv struct Info { priv commit: str = "" }
-
-priv fn commit_of(path: str) -> str needs { std.sys.Process } {
-    let out = std.sys.Process.run_status(std.sys.Command { args: ["--info", "--json"], timeout_ns: 20_000_000_000, ..std.sys.command(path) }) catch { _ => return "" }
-    (std.json.decode<Info>(out.stdout.trim()) catch { _ => return "" }).commit.clone()
-}
-
 /// What `NAME --health` says: nothing when it is well.
 priv fn sick(path: str) -> str needs { std.sys.Process, std.sys.Clock } {
     let why = ""
@@ -107,11 +100,10 @@ priv fn one(h: builds.Hero, r: Running, level: str, look: bool, all: bool) -> st
     let got = builds.fetch(h, r.program, level) catch { builds.Error.Failed { text } => fail Error.Failed { text } }
     let commit = match got {
         .Current | .Bad => return "",
-        .Later { text } => return "${r.program}: $text",
         .None { text } => return text,
         .Ready { commit, .. } => commit,
     }
-    let was = commit_of(exe)
+    let was = builds.commit_of(exe)
     let change = "${r.program}: ${if was == "" { "a build without a commit" } else { short(was) }} -> ${short(commit)}"
     if look { builds.forget(h, r.program); return "$change is ready at the build master" }
     let before = builds.keep_before(h, r.program) catch { builds.Error.Failed { text } => { builds.forget(h, r.program); fail Error.Failed { text } } }
