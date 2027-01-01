@@ -90,7 +90,7 @@ priv fn env_for(spec: proc.jobs.ExecSpec) -> Vec<(str, str)> {
 priv fn words_for(spec: proc.jobs.ExecSpec, script: str) -> Vec<str> fails { rpcbin.Fault } {
     if script == "" { fail proc.jobs.broke("no script to execute") }
     let named = store.word(spec.interpreter)
-    if named == "ai" { let out: Vec<str> = ["herox"]; for w in proc.jobs.ai_words(spec, script, "") { out.push(w.clone()) }; return out }
+    if named == "ai" { let out: Vec<str> = ["hagent"]; for w in proc.jobs.ai_words(spec, script, ".") { out.push(w.clone()) }; return out }
     if named == "exec" { return job_rules.split_words(script) }
     let by = job_rules.interpreter_of(named, script)
     [if by == "nushell" { "nu" } else { by }, "-c", script.clone()]

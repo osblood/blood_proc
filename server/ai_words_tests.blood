@@ -1,0 +1,12 @@
+/// What hagent is asked for a job with the interpreter `ai`.
+namespace proc.jobs
+
+priv fn asked(ai: Option<AiOptions>, dir: str) -> str { std.text.join(ai_words(ExecSpec { name: "test_ai", interpreter: .Ai, ai: ai.clone() }, "--yolo?", dir), " ") }
+
+test "the question comes last, and only an employee gets a folder" {
+    assert asked(.None, "/a") == "job --chat -- --yolo?"
+    assert asked(.Some(AiOptions { persona: .Some("Ann") }), "/a") == "job --chat --agent Ann -- --yolo?"
+    assert asked(.Some(AiOptions { aiconfig: .Some("fast") }), "") == "job --chat --role fast -- --yolo?"
+    assert asked(.Some(AiOptions { mode: .Some(.Agent) }), "/a") == "job --plan --in /a -- --yolo?"
+    assert asked(.Some(AiOptions { persona: .Some("Kim"), mode: .Some(.Agent), approval: .Some(.Yolo) }), "/a") == "job --yolo --agent Kim --in /a -- --yolo?"
+}
