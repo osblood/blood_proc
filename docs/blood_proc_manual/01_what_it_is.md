@@ -2,6 +2,8 @@
 
 **One app that starts the other apps of a Hero, and keeps them running.**
 
+> **Part of Hero OS.** [Hero OS](https://bloodos.twin.tf/hero-os/) is all our apps together: one place to work for people and agents, on a machine that is yours. `hproc` is one of them. It keeps all the others running.
+
 A Hero is a machine, or an account on one, with many small services. Something has to start them in the right order, start them again when they fall over, run work at night, and keep what they all print. In Hero OS that is `hero_proc`, an app in Rust. Blood Proc does the same work, written in the language Blood. Its app is called `hproc`.
 
 <!-- mdbooklet:image width="100%" align="center" caption="Figure 1: Who calls Blood Proc, what it stores, and what runs under it." -->
