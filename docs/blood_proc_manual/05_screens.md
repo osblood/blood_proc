@@ -62,5 +62,3 @@ Open **Health** to monitor the host and the supervisor itself. Cards refresh eve
 ## For contributors editing the screens
 
 The Blood Proc screens live in `services/hero_proc/happs2/`. Validate changes with `hnav --check services/hero_proc/happs2/proc` and run automated UI tests with `integration_test/run.sh happ`.
-
-`services/hero_proc/happs/` holds the unmodified copy from the Rust `hero_proc` repository (for the Rust Navigator). Its editors drop fields such as `args`, `env_defaults`, `retry_policy`, and `target` on save; the screens in `happs2/` preserve every field cleanly.

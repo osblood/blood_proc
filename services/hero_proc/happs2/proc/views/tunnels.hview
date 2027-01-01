@@ -51,7 +51,7 @@ let host_error = t_host.trim() == "" ? "Host is required" : ""
 let ssh_port_error = port_ok(t_port) ? "" : "A port is 1 to 65535"
 let bind_error = sockets ? (bind_socket.trim() == "" ? "Give the socket path to listen on" : "") : (port_ok(bind_port) ? "" : "A port is 1 to 65535")
 let to_socket = t_mode == "local" && forward_kind == "socket"
-let dest_error = to_socket == "socket" ? (dest_socket.trim() == "" ? "Give the socket path on the host" : "") : (port_ok(dest_port) ? "" : "A port is 1 to 65535")
+let dest_error = to_socket ? (dest_socket.trim() == "" ? "Give the socket path on the host" : "") : (port_ok(dest_port) ? "" : "A port is 1 to 65535")
 let valid = name_error == "" && host_error == "" && ssh_port_error == "" && bind_error == "" && dest_error == ""
 
 fn mode_of(m: string) -> SshTunnelMode = m == "remote" ? "remote" : "local"

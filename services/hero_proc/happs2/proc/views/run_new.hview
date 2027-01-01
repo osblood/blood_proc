@@ -45,7 +45,7 @@ let errors = exec_errors(cur).merge({after=(cur.name.trim() in in_cycle ? "This 
 action create = call hero_proc.jobs.run_quick_submit(spec={name=run_name.trim(), max_concurrency=conc, tags=tags, dependencies=wait_for, inputs=(size(pair_lines(inputs)) == 0 ? "" : json.encode(pairs_of(inputs))), cleanup_on_success=on_success == "clean", archive_on_finish=on_success == "archive", jobs=all.map(j, exec_spec(j))})
     remote
     on ok
-        toast ok ("Run " + run_name.trim() + " started") action "Open the run": go run(sid=result)
+        toast ok ("Run " + run_name.trim() + " started")
         browse ("run?sid=" + result)
     on err: set submit_error = err.message
 

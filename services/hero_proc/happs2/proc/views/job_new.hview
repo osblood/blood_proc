@@ -64,7 +64,7 @@ action copy_spec = local
 action submit = call hero_proc.jobs.job_create(req={spec=exec_spec(f), run_at=(run_at > 0 ? run_at : null), retry=1, inputs=(size(pair_lines(inputs)) == 0 ? "" : json.encode(pairs_of(inputs)))})
     remote
     on ok
-        toast ok ("Job " + f.name.trim() + " started") action "Open the job": go job(sid=result)
+        toast ok ("Job " + f.name.trim() + " started")
         clear()
         go job(sid=result, made=result)
     on err: toast error ("job_create: " + err.message)

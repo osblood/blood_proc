@@ -5,8 +5,8 @@ CONTRACT = hero_proc
 
 ##@ blood_proc
 .PHONY: contract
-contract: ## Copy the contract again from ../hero_proc, not the screens in happs2: those are ours. Commit it by itself
-	@rsync -a --delete --exclude=/oschema --exclude=/happs2 ../hero_proc/services/hero_proc/ services/hero_proc/
+contract: ## Copy the contract again from ../hero_proc, not the screens: those are ours. Commit it by itself
+	@rsync -a --delete --exclude=/oschema --exclude=/happs --exclude=/happs2 ../hero_proc/services/hero_proc/ services/hero_proc/
 	@git status --short services
 
 clients: ## The calls that we make to hero_router and hero_communicator, from their schemas (only when they changed)
