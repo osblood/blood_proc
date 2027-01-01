@@ -9,6 +9,32 @@ A call that starts a job writes a row, and that is all. The keeper hears the bel
 
 A call that writes is one transaction: all of it happens, or nothing. Calls that wait for minutes, such as a stop, write their rows in steps instead, so nobody waits for them.
 
+## All that is in it
+
+```mindmap
+# Blood Proc
+- Services
+  - Ordered startup & stop
+  - Health probes & auto-restart
+  - Zero-downtime handover
+- Jobs & Runs
+  - One-shot & scheduled (cron)
+  - Multi-job DAG pipelines
+  - Retries & timeouts
+- Logs
+  - Per-source daily files
+  - Live streaming & search
+- Terminals & PTY
+  - Persistent named shells
+  - Remote multi-viewer PTY
+- SSH & Remote
+  - Managed keys & known hosts
+  - Remote exec, copy & tunnels
+- System
+  - In-place supervisor upgrade
+  - Machine CPU, RAM & disk health
+```
+
 ## The life of a service
 
 <!-- mdbooklet:image width="100%" align="center" caption="Figure 11: Service lifecycle from dependency resolution and secret fetch through health probes and restart policies." -->

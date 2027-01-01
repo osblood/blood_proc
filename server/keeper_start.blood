@@ -78,7 +78,7 @@ priv fn run_of(j: JobRow, spec: ExecSpec, secrets: Vec<(str, str)>, flow: Option
     let env = made.all
     if flow is .Some(f) && !spec.env.contains("HERO_FLOW") { env = [x.clone() for x in env if !x.starts_with("HERO_FLOW=")]; env.push("HERO_FLOW=$f") }
     if is_beside(j) { env.push("HERO_SOCKET_SUFFIX=$NEXT") }
-    let words = if spec.interpreter == Interpreter.Ai { job_rules.Words { program: herox(), args: ai_words(spec, script, spec.dir) } } else { job_rules.words_of(store.word(spec.interpreter), script) }
+    let words = if spec.interpreter == Interpreter.Ai { job_rules.Words { program: hagent(), args: ai_words(spec, script, spec.dir) } } else { job_rules.words_of(store.word(spec.interpreter), script) }
     let launch = Launch {}
     if spec.tty {
         let (asked, rest) = launch_in(env)
@@ -98,19 +98,20 @@ priv fn run_of(j: JobRow, spec: ExecSpec, secrets: Vec<(str, str)>, flow: Option
 }
 
 /// The program that asks a model: the one that is installed with the Hero, or else by PATH.
-priv fn herox() -> str needs { Places, std.sys.Fs } {
+priv fn hagent() -> str needs { Places, std.sys.Fs } {
     let (bin, home) = ("", "")
     for x in Places.own_env() { if x.starts_with("PATH_BIN=") { bin = x[9..x.len()].clone() }; if x.starts_with("HOME=") { home = x[5..x.len()].clone() } }
-    let path = "${if bin == "" { "$home/hero/bin" } else { bin }}/herox"
-    if std.sys.Fs.exists(path) catch { _ => false } { path } else { "herox" }
+    let path = "${if bin == "" { "$home/hero/bin" } else { bin }}/hagent"
+    if std.sys.Fs.exists(path) catch { _ => false } { path } else { "hagent" }
 }
 
-/// Its words: the script of the job is the question.
+/// Its words: the script of the job is the question. hagent has the keys and the rights, not we. `dir` is where an
+/// employee works; a question without tools needs no folder.
 pub fn ai_words(spec: ExecSpec, question: str, dir: str) -> Vec<str> {
     let o = spec.ai.clone() ?? AiOptions {}
     let mode = if o.mode == .Some(AiMode.Agent) { if o.approval == .Some(AiApproval.Yolo) { "--yolo" } else { "--plan" } } else { "--chat" }
-    let out: Vec<str> = ["--plain", mode]
-    for (name, value) in [("--agent", o.persona.clone() ?? ""), ("--aiconfig", o.aiconfig.clone() ?? ""), ("--workdir", dir.clone())] { if value.trim() != "" { out.push(name.clone()); out.push(value.trim().clone()) } }
+    let out: Vec<str> = ["job", mode.clone()]
+    for (name, value) in [("--agent", o.persona.clone() ?? ""), ("--role", o.aiconfig.clone() ?? ""), ("--in", if mode == "--chat" { "" } else { dir.clone() })] { if value.trim() != "" { out.push(name.clone()); out.push(value.trim().clone()) } }
     out.push("--")
     out.push(question.clone())
     out

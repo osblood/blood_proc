@@ -34,7 +34,7 @@ A service, a job and a schedule all hold an `ExecSpec`:
 
 | Field | What it does |
 |---|---|
-| `script`, `interpreter` | what to run, and by whom: `bash`, `sh`, `python3`, `bun`, `node`, `nushell`; `exec` is a program with its words; `ai` is a question for `herox` |
+| `script`, `interpreter` | what to run, and by whom: `bash`, `sh`, `python3`, `bun`, `node`, `nushell`; `exec` is a program with its words; `ai` is a question for `hagent` |
 | `dir`, `env`, `env_defaults` | the folder and the variables |
 | `timeout_ms` | it is ended after this time. 0 is no limit |
 | `stop_signal`, `stop_timeout_ms` | how it is asked to stop, and when it is forced |
@@ -45,6 +45,24 @@ A service, a job and a schedule all hold an `ExecSpec`:
 | `depends_on` | the jobs of the same run that go first |
 | `tty` | it gets a terminal |
 | `target` | here, over `ssh`, or at another node by `router` |
+
+### A job that asks an AI
+
+With the interpreter `ai` the script is a question, and the app `hagent` (`blood_agent`) answers it. The answer is the output of the job. Keys, rights and costs stay with `hagent`.
+
+```bash
+hproc job submit greet --interpreter ai --exec "Give one friendly sentence to begin the day."
+```
+
+| Option | Field in `ai` | What it does |
+|---|---|---|
+| none | `mode: "chat"` | a model answers, without tools |
+| `--aiconfig fast` | `aiconfig` | which model, by its name in `hero_router`. Without it `pro` |
+| `--persona Kim` | `persona` | this employee of `hagent` does it, with its own model and rights |
+| `--agent` | `mode: "agent"` | an employee looks in `dir`, a Git repository, and changes nothing |
+| `--yolo` | `approval: "yolo"` | it also changes files there. What leaves the folder still asks a person |
+
+Before January 2027 this was `herox`, of the Rust `hero_agent`. The names of its models and colleagues are not read any more.
 
 ## The live streams
 
