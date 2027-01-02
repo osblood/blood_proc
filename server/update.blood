@@ -1,7 +1,9 @@
-/// `hproc update`: new versions of the services that run here, from the build master. The schedule `hproc_update` runs it
-/// every five minutes.
+/// `hproc update`: new versions of the services and apps that are here, from the build master. The schedule `hproc_update`
+/// runs it every five minutes.
 ///
-/// Only programs that came from the build master are replaced. One that somebody built here stays, until `hproc update --all`.
+/// A program that came from the build master is replaced. So is one that was built here, when all that is in it is in the newer
+/// one too: it names its commit, and that is the one the build master has, or an older one of it. One with work that is not
+/// pushed stays, until `hproc update --all`. Which programs are ours, the build master says.
 /// What does not run after its update is put back, and that version is not taken again.
 namespace proc.update
 
@@ -13,10 +15,10 @@ priv const PATIENCE_MS: u32 = 60000
 priv const SWITCH: str = "HERO_AUTO_UPDATE"
 priv const LEVEL: str = "HERO_QUALITY_LEVEL"
 
-pub const HELP: str = "hproc update            brings what is new of the services that run here, and restarts those
-hproc update --look     only says what is new
+pub const HELP: str = "hproc update            brings what is new of the services and apps that are here, and restarts the services
+hproc update --look     only says what is new, and what stays behind
 hproc update NAME...    only these, such as hrouter; also when they were built here
-hproc update --all      also the programs that were built here: from then on they follow the build master
+hproc update --all      also what was built here with work that is not pushed: that work is then no longer in what runs
 hproc update on | off   the look every five minutes (the schedule $SCHEDULE)
 
 The quality level is the setting HERO_QUALITY_LEVEL: development (when it is not set), integration or main.
@@ -24,19 +26,22 @@ HERO_AUTO_UPDATE=off stops it for this Hero, and <REPOSITORY>_UPDATE=manual, suc
 
 pub enum Error { Failed { text: str } }
 
-/// A program that runs here, and the services that it runs for.
-pub struct Running { pub program: str, pub services: Vec<str> }
+/// A program that is here, and the services that it runs for. None: an app that somebody opens, such as the Navigator.
+pub struct Running { pub program: str, pub repo: str, pub services: Vec<str> }
 
-/// The program in `bin` that the script of a process starts. Empty: it starts something else.
+/// The program in `bin` that the script of a process starts, also through `ui-run`. Empty: it starts something else.
 pub fn program_in(bin: str, script: str) -> str {
     let words = std.text.split_whitespace(script)
     let at: u64 = if words.len() > 1 && words[0] == "exec" { 1 } else { 0 }
+    if at < words.len() && bare(words[at]).ends_with("/ui-run") { at += 1 }
     if at >= words.len() { return "" }
-    let path = words[at].replace("\"", "").replace("'", "")
+    let path = bare(words[at])
     if !path.starts_with("$bin/") { return "" }
     let name = path[bin.len() + 1..path.len()].clone()
     if name.contains("/") { "" } else { name }
 }
+
+priv fn bare(word: str) -> str { word.replace("\"", "").replace("'", "") }
 
 /// The supervisor goes first and then the router: a service of a newer build may ask them what an older one does not know.
 pub fn rank(program: str) -> u64 { match program { "hproc" => 0, "hrouter" => 1, _ => 2 } }
@@ -58,7 +63,7 @@ pub fn keep_schedule(exe: str) needs { sql.Db, std.sys.Clock, std.sys.Stdio } {
 priv fn the_schedule(exe: str) -> proc.jobs.Schedule needs { std.sys.Clock } {
     proc.jobs.Schedule {
         name: SCHEDULE,
-        job: proc.jobs.ExecSpec { name: SCHEDULE, script: "$exe update --auto", interpreter: .Exec, timeout_ms: 3600000, log_level_max: 5, stop_signal: "SIGTERM", stop_timeout_ms: 10000, description: "New versions of the services that run here, from the build master" },
+        job: proc.jobs.ExecSpec { name: SCHEDULE, script: "$exe update --auto", interpreter: .Exec, timeout_ms: 3600000, log_level_max: 5, stop_signal: "SIGTERM", stop_timeout_ms: 10000, description: "New versions of the services and apps that are here, from the build master" },
         policy: proc.jobs.SchedulePolicy { nr_of_instances: .Some(1), cron: "", interval_ms: EVERY_MS, start_time: .Some(rpcbin.Time { secs: proc.jobs.now_ms() / 1000 + 60 }) },
         enabled: true,
         active_jobs: 0,
@@ -93,9 +98,8 @@ priv fn upgrade_self(exe: str) -> str needs { std.sys.Process } {
 }
 
 /// What to do with one program, in a line for the log. Empty: nothing was new.
-priv fn one(h: builds.Hero, r: Running, level: str, look: bool, all: bool) -> str needs { proc.jobs.JobsApi, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Error } {
+priv fn one(h: builds.Hero, r: Running, level: str, look: bool) -> str needs { proc.jobs.JobsApi, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Error } {
     let old = builds.version_here(h, r.program)
-    if old == "" && !all { return "" }
     let exe = "${h.bin}/${r.program}"
     let got = builds.fetch(h, r.program, level) catch { builds.Error.Failed { text } => fail Error.Failed { text } }
     let commit = match got {
@@ -110,7 +114,7 @@ priv fn one(h: builds.Hero, r: Running, level: str, look: bool, all: bool) -> st
     builds.place(h, r.program) catch { builds.Error.Failed { text } => { builds.forget(h, r.program); std.sys.Fs.remove(before) ?? (); fail Error.Failed { text } } }
     let why = ""
     // The same commit, only built somewhere else: what runs may run on.
-    if was != commit {
+    if was != commit && (r.program == "hproc" || !r.services.is_empty()) {
         why = if r.program == "hproc" { upgrade_self(exe) } else { restart(r.services) }
         if why == "" { why = sick(exe) }
     }
@@ -122,19 +126,34 @@ priv fn one(h: builds.Hero, r: Running, level: str, look: bool, all: bool) -> st
 
 priv fn short(commit: str) -> str { commit[0..std.num.min(commit.len(), 7)].clone() }
 
-/// Every program of ours that runs here, each once.
-priv fn running(h: builds.Hero) -> Vec<Running> needs { proc.jobs.JobsApi, proc.jobs.JobsRows, std.sys.Fs } fails { Error } {
+/// Whether all that is in the commit `was` is in `newest` too. Only a checkout here can tell, when they are not the same.
+priv fn holds(repo: str, was: str, newest: str) -> bool needs { std.sys.Env, std.sys.Process } {
+    if was == "" || newest == "" { return false }
+    if was == newest { return true }
+    let said = (std.sys.Env.var("PATH_CODE") ?? "").trim().clone()
+    let code = if said == "" { "${std.sys.Env.var("HOME") ?? ""}/hero/code" } else { said }
+    let out = std.sys.Process.run_status(std.sys.Command { args: ["-C", "$code/$repo", "merge-base", "--is-ancestor", was.clone(), newest.clone()], timeout_ns: 20_000_000_000, ..std.sys.command("git") }) catch { std.sys.IoError { .. } => return false }
+    out.status is .Code(0)
+}
+
+/// Every program of ours that is here, each once: the services that run, and then the apps.
+priv fn here_now(h: builds.Hero, versions: str) -> Vec<Running> needs { proc.jobs.JobsApi, proc.jobs.JobsRows, std.sys.Fs } fails { Error } {
     let out: Vec<Running> = []
-    if proc.system.own_program() == "${h.bin}/hproc" { out.push(Running { program: "hproc", services: [] }) }
+    if proc.system.own_program() == "${h.bin}/hproc" { out.push(Running { program: "hproc", repo: builds.repo_in(versions, "hproc"), services: [] }) }
     for s in proc.jobs.JobsRows.service_list_full() catch { f => fail Error.Failed { text: f.text } } {
         if !(proc.jobs.JobsApi.service_is_running(s.name) ?? false) { continue }
         for p in s.processes {
             let program = program_in(h.bin, p.script)
-            if program == "" || builds.repo_of(program) == "" { continue }
+            let repo = builds.repo_in(versions, program)
+            if repo == "" { continue }
             let known = false
             for i in 0..out.len() { if out[i].program == program { known = true; if !out[i].services.contains(s.name) { out[i].services.push(s.name.clone()) } } }
-            if !known { out.push(Running { program, services: [s.name.clone()] }) }
+            if !known { out.push(Running { program, repo, services: [s.name.clone()] }) }
         }
+    }
+    for l in versions.lines() {
+        let w = std.text.split_whitespace(l)
+        if w.len() == 3 && !out.any({ r => builds.built_name(r.program) == w[0] }) && builds.is_there(h, w[0]) { out.push(Running { program: w[0].clone(), repo: builds.repo_in(versions, w[0]), services: [] }) }
     }
     out.sort_by() { a, b => "${rank(a.program)} ${a.program}".cmp("${rank(b.program)} ${b.program}") }
     out
@@ -167,21 +186,26 @@ priv fn obey(args: Vec<str>) -> u8 needs { proc.jobs.JobsApi, proc.jobs.JobsRows
     let h = builds.here()
     let own: Vec<str> = []
     let (done, failed): (u64, u64) = (0, 0)
-    let here = running(h)?
-    for n in names { if !here.any({ r => is_named(r, n) }) { fail Error.Failed { text: "$n does not run here, or is not one of ours" } } }
+    let versions = builds.versions(level) catch { builds.Error.Failed { text } => fail Error.Failed { text: "the build master does not say what it has, so nothing is updated: $text" } }
+    let sums = builds.sums(level) catch { builds.Error.Failed { text } => fail Error.Failed { text: "the build master does not say what it has, so nothing is updated: $text" } }
+    let here = here_now(h, versions)?
+    for n in names { if !here.any({ r => is_named(r, n) }) { fail Error.Failed { text: "$n is not here, or the build master does not have it" } } }
     for r in here {
         let named = names.any() { n => is_named(r, n) }
         if !names.is_empty() && !named { continue }
-        if builds.version_here(h, r.program) == "" && !all && !named { own.push(r.program.clone()); continue }
-        let key = "${builds.repo_of(r.program).upper()}_UPDATE"
-        if auto && is_off(setting(key)?) { continue }
+        let have = builds.version_here(h, r.program)
+        // Most of the time all is as it was, and then one list is all that is asked.
+        if have != "" && have == builds.sum_in(sums, r.program) { continue }
+        let follows = have != "" || named || all || holds(r.repo, builds.commit_of("${h.bin}/${r.program}"), builds.commit_in(versions, builds.built_name(r.program)))
+        if !follows { own.push(r.program.clone()); continue }
+        if auto && is_off(setting("${r.repo.upper()}_UPDATE")?) { continue }
         // One that fails does not hold up the others.
-        let said = one(h, r, level, look, all || named) catch { Error.Failed { text } => { std.sys.Stdio.eprintln(text); failed += 1; continue } }
+        let said = one(h, r, level, look) catch { Error.Failed { text } => { std.sys.Stdio.eprintln(text); failed += 1; continue } }
         if said != "" { command_line.say(said); done += 1 }
     }
     if !auto {
         if done == 0 && failed == 0 { command_line.say("Nothing new on $level") }
-        if !own.is_empty() { command_line.say("Built here, and left alone: ${std.text.join(own, " ")}. To let them follow the build master: hproc update --all") }
+        if !own.is_empty() { command_line.say("Built here, maybe with work that is not pushed, and left alone: ${std.text.join(own, " ")}. Push it and install it again, or take the one of the build master: hproc update NAME") }
     }
     if failed > 0 { 1 } else { 0 }
 }
