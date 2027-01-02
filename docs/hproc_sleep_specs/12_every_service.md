@@ -12,7 +12,7 @@ What each one does when nobody calls, read in its code on 2 January 2027. It say
 | `hproxy` | Front door for the web, and its certificates |
 | `hmycelium`, `hmycelium_edge`, `hmycelium_supernode` | Network: others come in through it |
 | `hledger`, and its apps | Members need its votes, and the apps follow each block. Its own keeper would start it again |
-| `hvideoconf` | Others call in over the network |
+| `hmeet` | Others call in over the network |
 | The door for Redis of `hdb` | It listens on a port |
 
 ## Sleeps as it is

@@ -44,5 +44,5 @@ Found by reading the code of all services. These are faults now, at every update
 | `hfinder` | The last second of typing in an open document | Save in `closing()` |
 | `hvector`, `hcad`, `hphoto`, `hfilm`, the video director | All open documents that are not saved. And after a start, `doc_1` can be **another** document for who still has the old number | Numbers that are never used twice. Keep open work on disk |
 | `hmusic` | All songs: after a start there is the example again | Store them |
-| `hvideoconf` | Contacts and rooms | Store them |
+| `hmeet` | Contacts and rooms | Store them |
 | `hdocs`, `hvoice` | Old numbers of decks and jobs are not known any more | Store them, or say clearly that they are gone |

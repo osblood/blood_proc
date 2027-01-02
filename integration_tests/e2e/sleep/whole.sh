@@ -9,7 +9,7 @@ what=${1:-whole}; shift || true
 mounts=()
 declare -A home=([hrouter]=router [hreflex]=reflex [hplanner]=planner [hbiz]=business [hbuilder]=builder [hbuildmaster]=buildmaster [hfoundry]=foundry [hcommunicator]=communicator [haibroker]=aibroker
     [hpub]=publisher [hagent]=agent [hsal]=system_sal [hembed]=embedder [hboard]=whiteboard [hvoice]=voice [hfreeflow]=freeflow [hacp]=acp [hcode]=code [hdocs]=doc_generator [hlab]=lab [hdb]=db [hindex]=indexer
-    [hfinder]=finder [hoffice]=office [hvector]=vector [hcad]=cad [hphoto]=photo [hfilm]=film [hmusic]=music [hvideo]=video_director [hproxy]=proxy [hvideoconf]=videoconf)
+    [hfinder]=finder [hoffice]=office [hvector]=vector [hcad]=cad [hphoto]=photo [hfilm]=film [hmusic]=music [hvideo]=video_director [hproxy]=proxy [hmeet]=meet)
 for a in "$@"; do
     f="$code/blood_${home[$a]}/target/$a"
     [ -x "$f" ] || { echo "not built: $f"; exit 1; }

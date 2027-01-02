@@ -8,7 +8,7 @@ from nap import HOME, SOCKETS, ask, check, until
 print = functools.partial(print, flush=True)
 AFTER = 12
 # Who stays up, whatever happens, and a word of its reason.
-STAY = {"hrouter": "", "hfoundry": "listens", "hbuildmaster": "Forge", "hproxy": "front door", "hmycelium": "network", "hvideoconf": "network"}
+STAY = {"hrouter": "", "hfoundry": "listens", "hbuildmaster": "Forge", "hproxy": "front door", "hmycelium": "network", "hmeet": "network"}
 OK = "/opt/hero/bin"
 # The name of its socket, and a question that only reads.
 ASKS = {"hreflex": ("blood_reflex", "check", "check_codes"), "hplanner": ("hero_planner", "project", "project_whoami"), "hbiz": ("blood_business", "business", "business_ping"),

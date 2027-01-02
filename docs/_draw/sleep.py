@@ -85,7 +85,7 @@ def services():
 
 def groups():
     p = Pic(960, 360, 'What each service needs before it can sleep')
-    G = [('Always up', 'shield', 'red', ['hproc, hrouter', 'hproxy', 'hmycelium, its edge', 'and its supernode', 'hledger and its apps', 'hvideoconf', 'the Redis door']),
+    G = [('Always up', 'shield', 'red', ['hproc, hrouter', 'hproxy', 'hmycelium, its edge', 'and its supernode', 'hledger and its apps', 'hmeet', 'the Redis door']),
          ('Sleeps as it is', 'moon', 'purple', ['hlab', 'hdb', 'hindex', 'hcode', 'hdocs', 'hbiz']),
          ('When its work is done', 'hourglass', 'amber', ['hagent, haibroker', 'hembed, hpub, hsal', 'hboard, hplanner', 'hoffice, hfinder, hvoice', 'hfreeflow, hacp, hmusic', 'hvector, hcad, hphoto', 'hfilm, video director']),
          ('After a change', 'wrench', 'blue', ['hfoundry', 'hcommunicator', 'hreflex', 'hbuilder', 'hbuildmaster'])]
