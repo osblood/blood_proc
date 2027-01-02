@@ -11,6 +11,7 @@ pub const SOON_SECS: i64 = 60
 /// While it is in use or busy it is asked again after this, or after its quiet time when that is shorter.
 priv const AGAIN_SECS: u64 = 30
 
+@derive(Copy)
 pub struct SleepRules { pub on: bool = SLEEPS_BY_DEFAULT, pub after_secs: u64 = AFTER_SECS }
 
 /// `HERO_SLEEP` and `HERO_SLEEP_AFTER`. What nobody understands is as if it were not set.
@@ -58,6 +59,7 @@ pub fn mode_of(s: Service, rules: SleepRules, able: Option<bool>, says: Option<r
 }
 
 /// What to do with a service after its answer.
+@derive(Copy)
 pub enum Verdict { Sleep, Later { secs: u64 } }
 
 /// `now` in seconds since 1970, as `wake_at` is.

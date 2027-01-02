@@ -38,7 +38,7 @@ pub struct DoorBook { pub open: Map<str, OpenDoor>, pub known: Map<str, RestKnow
 pub fn DoorBook.new() -> DoorBook { DoorBook { open: Map.new(), known: Map.new(), rules: SleepRules {} } }
 
 pub fn known_rest(name: str) -> RestKnown needs { Healths } { let out = RestKnown {}; Healths.doors() { mut b => out = b.known.lookup(name) ?? RestKnown {} }; out }
-pub fn sleep_rules_now() -> SleepRules needs { Healths } { let out = SleepRules {}; Healths.doors() { mut b => out = b.rules.clone() }; out }
+pub fn sleep_rules_now() -> SleepRules needs { Healths } { let out = SleepRules {}; Healths.doors() { mut b => out = b.rules }; out }
 pub fn door_of_service(name: str) -> Option<OpenDoor> needs { Healths } { let out: Option<OpenDoor> = .None; Healths.doors() { mut b => out = b.open.lookup(name) }; out }
 
 /// Changes one door, when it is there.
@@ -73,6 +73,7 @@ priv fn hear(raw: i32) -> Vec<u8> needs { std.sys.Net, std.os.Libc, std.tasks.Ta
 pub fn fault_message(status: u8, code: i64, text: str) -> Vec<u8> { let m: Vec<u8> = [rpcbin.KIND_REPLY, status]; m.append_copy(rpcbin.pack(rpcbin.ErrorBody { code, text: text.clone(), data: .None })); m }
 
 /// What came at a door.
+@derive(Copy)
 priv enum Came { Nothing, Gone, Answered, Call }
 
 /// Answers a question about a service that sleeps. A call is only looked at, and stays in the socket.

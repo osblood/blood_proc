@@ -36,7 +36,7 @@ priv fn read_rules() needs { Healths, Places, Router, std.sys.Net, std.tasks.Tas
         let _ = said.insert(key.clone(), v ?? "")
     }
     let rules = sleep_rules(said.lookup("HERO_SLEEP") ?? "", said.lookup("HERO_SLEEP_AFTER") ?? "")
-    Healths.doors() { mut b => b.rules = rules.clone() }
+    Healths.doors() { mut b => b.rules = rules }
 }
 
 /// The one process of a service that runs and is not sick or about to change.

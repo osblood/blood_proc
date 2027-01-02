@@ -53,10 +53,10 @@ fn rest_command(word: str, name: str, g: words.Got) needs { proc.rest.RestApi, T
         "sleep" => if name == "" { say_rests(proc.rest.RestApi.rest_list() catch { f => fail because("", f) }) } else { say_rests([proc.rest.RestApi.rest_sleep(name) catch { f => fail bad(f.text) }]) },
         "wake" => say_rests([proc.rest.RestApi.rest_wake(name) catch { f => fail because("", f) }]),
         "mode" => {
-            let word = g.one("MODE")
+            let wanted = g.one("MODE")
             let after: Option<u64> = if g.maybe("after") is .Some(t) { let n = proc.jobs.secs_of(t); if n is .None { fail bad("--after $t: a time such as 30s, 5m, 2h or 1d") }; n } else { .None }
-            let mode: Option<proc.rest.RestMode> = match word { "always" => .Some(.Always), "demand" => .Some(.Demand), _ => .None }
-            if word != "demand" && after is .Some(_) { fail bad("--after is for the mode demand") }
+            let mode: Option<proc.rest.RestMode> = match wanted { "always" => .Some(.Always), "demand" => .Some(.Demand), _ => .None }
+            if wanted != "demand" && after is .Some(_) { fail bad("--after is for the mode demand") }
             say_rests([proc.rest.RestApi.rest_set(proc.rest.RestSet { sid: name.clone(), mode, after_secs: after }) catch { f => fail because("", f) }])
         },
         _ => {
