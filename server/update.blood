@@ -126,14 +126,32 @@ priv fn one(h: builds.Hero, r: Running, level: str, look: bool) -> str needs { p
 
 priv fn short(commit: str) -> str { commit[0..std.num.min(commit.len(), 7)].clone() }
 
+priv fn git(at: str, args: Vec<str>) -> bool needs { std.sys.Process } {
+    // It never asks for a password: nobody is there.
+    let all: Vec<str> = ["-C", at.clone(), "-c", "core.sshCommand=ssh -oBatchMode=yes -oConnectTimeout=10", "-c", "core.askPass=true"]
+    for a in args { all.push(a.clone()) }
+    let out = std.sys.Process.run_status(std.sys.Command { args: all, timeout_ns: 60_000_000_000, ..std.sys.command("git") }) catch { std.sys.IoError { .. } => return false }
+    out.status is .Code(0)
+}
+
 /// Whether all that is in the commit `was` is in `newest` too. Only a checkout here can tell, when they are not the same.
 priv fn holds(repo: str, was: str, newest: str) -> bool needs { std.sys.Env, std.sys.Process } {
     if was == "" || newest == "" { return false }
     if was == newest { return true }
     let said = (std.sys.Env.var("PATH_CODE") ?? "").trim().clone()
-    let code = if said == "" { "${std.sys.Env.var("HOME") ?? ""}/hero/code" } else { said }
-    let out = std.sys.Process.run_status(std.sys.Command { args: ["-C", "$code/$repo", "merge-base", "--is-ancestor", was.clone(), newest.clone()], timeout_ns: 20_000_000_000, ..std.sys.command("git") }) catch { std.sys.IoError { .. } => return false }
-    out.status is .Code(0)
+    let at = "${if said == "" { "${std.sys.Env.var("HOME") ?? ""}/hero/code" } else { said }}/$repo"
+    // A commit that another computer pushed is not known here yet. Only what is known of the Forge changes, no file and no branch.
+    if !git(at, ["cat-file", "-e", newest.clone()]) && !git(at, ["fetch", "-q", "origin"]) { return false }
+    git(at, ["merge-base", "--is-ancestor", was.clone(), newest.clone()])
+}
+
+/// The look of every five minutes may be busy: two at a time would take each other's files away.
+priv fn wait_for_schedule() needs { proc.jobs.JobsApi, std.sys.Clock } {
+    for _ in 0..600 {
+        let busy = proc.jobs.JobsApi.job_query_count(proc.jobs.JobFilter { name: .Some(SCHEDULE), phase: .Some(.Running) }) catch { _ => return }
+        if busy == 0 { return }
+        std.sys.Clock.sleep(std.time.seconds(1))
+    }
 }
 
 /// Every program of ours that is here, each once: the services that run, and then the apps.
@@ -183,6 +201,7 @@ priv fn obey(args: Vec<str>) -> u8 needs { proc.jobs.JobsApi, proc.jobs.JobsRows
     let told = setting(LEVEL)?
     let level = level_of(told)?
     if auto && is_off(setting(SWITCH)?) { return 0 }
+    if !auto { wait_for_schedule() }
     let h = builds.here()
     let own: Vec<str> = []
     let (done, failed): (u64, u64) = (0, 0)
