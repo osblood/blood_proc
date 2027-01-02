@@ -107,3 +107,7 @@ hrouter call blood_proc terminal terminal_kill   '{"req":{"name":"work"}}'
 ```
 
 `terminal_wait` comes back as soon as the text stands on the screen, or after its time. That makes a terminal usable for a program or an agent.
+
+## A service without a shell
+
+A script that is nothing but `exec /path/app 'an argument'` is started directly, without bash. Our services are registered that way, so they also run in a container that has no shell. Anything that a shell has to understand, such as `$HOME`, `>` or `;`, still goes to the shell.

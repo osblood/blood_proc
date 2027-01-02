@@ -40,6 +40,15 @@ test "who runs a script" {
     assert words_of("bash", "ls").program == "/bin/bash" && words_of("bash", "ls").args == ["-c", "ls"]
 }
 
+test "what only starts an app needs no shell" {
+    let w = words_of("bash", "exec '/opt/hero bin/hdb' '--server' --n=1 'it is $$x; `y`'")
+    assert w.program == "/opt/hero bin/hdb" && w.args == ["--server", "--n=1", "it is $$x; `y`"]
+    assert words_of("sh", "exec /bin/a").program == "/bin/a"
+    for s in ["exec /bin/a; ls", "exec /bin/a $$HOME", "exec /bin/a ~/x", "exec /bin/a > /x", "exec /bin/a *", "exec /bin/a\nls", "exec /bin/a \"b\"", "exec /bin/a 'b", "exec app", "X=1 exec /bin/a", "exec /bin/a b\\ c", "exec /bin/é"] {
+        assert words_of("bash", s).program == "/bin/bash"
+    }
+}
+
 test "the level a line says it has" {
     assert level_of("2026-08-09T09:06:56.123456Z  INFO hero_x: opening") == INFO
     assert level_of("[2026-08-09T09:06:56Z ERROR hero_x] connect failed") == ERROR

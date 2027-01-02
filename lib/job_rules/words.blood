@@ -52,11 +52,27 @@ pub fn interpreter_of(named: str, script: str) -> str {
 
 pub struct Words { pub program: str, pub args: Vec<str> }
 
+/// `exec /path/app 'an argument'` and nothing that only a shell understands: that is how our services are registered. Without the
+/// shell they also start in a container that has none, and sooner.
+priv fn only_starts(script: str) -> Option<str> {
+    if !script.starts_with("exec /") && !script.starts_with("exec '/") { return .None }
+    let quoted = false
+    for i in 5..script.len() {
+        let c = script.byte(i)
+        if c == '\'' { quoted = !quoted; continue }
+        if quoted { continue }
+        let plain = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || (match c { '/' | ' ' | '.' | '_' | '-' | ':' | '=' | '@' | '%' | '+' | ',' => true, _ => false })
+        if !plain { return .None }
+    }
+    if quoted { .None } else { .Some(script[5..script.len()].clone()) }
+}
+
 /// For all but `ai`, which needs to know where `herox` is.
 pub fn words_of(named: str, script: str) -> Words {
     let by = interpreter_of(named, script)
-    if by == "exec" {
-        let all = split_words(script)
+    let direct = if by == "bash" || by == "sh" { only_starts(script) } else { Option<str>.None }
+    if by == "exec" || direct is .Some(_) {
+        let all = split_words(direct ?? script)
         if all.is_empty() { return Words { program: script.clone(), args: [] } }
         return Words { program: all[0].clone(), args: all.slice(1, all.len()) }
     }
