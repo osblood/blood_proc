@@ -1,0 +1,57 @@
+# hero_proc.rest — services that sleep when nobody uses them, and wake on a call
+
+# core=hproc and hrouter | always=stays up, see why | demand=sleeps when quiet
+RestMode = "core" | "always" | "demand"
+
+# stopped=by hand or failed: a call does not wake it
+RestState = "up" | "asleep" | "waking" | "stopped"
+
+# Who decided the mode
+RestSource = "core" | "chosen" | "service" | "default" | "cannot"
+
+# What one service does now
+RestInfo = {
+  service:        str
+  mode:           RestMode
+  source:         RestSource
+  why:            str        # reason for always, from the service or from us; ""=none
+  state:          RestState
+  after_secs:     u64        # s of quiet before it sleeps; 0=never
+  quiet_secs?:    u64        # s; ?=not up, or it cannot say
+  calls:          u32        # running now
+  streams:        u32        # open live streams
+  busy:           [str]      # its own work, each with a reason
+  sleeps_in?:     u64        # s; ?=not as it is now
+  asleep_since?:  otime
+  wake_at?:       otime      # ?=only on a call
+  wakes:          u32        # since it is known here
+  last_wake_ms?:  u32        # from the call to its first answer
+}
+
+RestEventKind = "sleep" | "wake" | "wake_failed" | "killed"
+
+# call=somebody called, time=wake_at, hand=an administrator, self=sleep_now, quiet=nobody used it, needed=update or restart
+RestCause = "call" | "time" | "hand" | "self" | "quiet" | "needed"
+
+# One sleep or wake; the newest 1000 are kept
+RestEvent = {
+  at:      otime
+  service: str
+  kind:    RestEventKind
+  cause:   RestCause
+  by:      str    # app that called; ""=not known
+  took_ms: u32
+  detail:  str    # why it failed; ""=none
+}
+
+# What somebody chooses for a service
+RestSet = {
+  sid:         str
+  mode?:       RestMode  # ?=as the service says; core is refused
+  after_secs?: u64       # 10..2592000; ?=as the service says
+}
+
+RestEventsArgs = {
+  sid?:   str  # ?=all
+  limit?: u32  # ?=100
+}

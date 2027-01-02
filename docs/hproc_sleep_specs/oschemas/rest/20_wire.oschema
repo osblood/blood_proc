@@ -1,0 +1,15 @@
+# hero_proc.rest — answer to the message REST (0x30) on the socket of any service
+
+# up=from the service itself; asleep and waking=from hproc in its place
+RestAnswer = {
+  state:       RestState
+  pid:         u32     # 0=asleep
+  quiet_ms:    u64
+  calls:       u32
+  streams:     u32
+  connections: u32     # without the one that asks
+  busy:        [str]   # []=nothing
+  stay_up:     str     # why it must always be up; ""=it may sleep
+  after_secs:  u64     # 0=as the Hero says
+  wake_at?:    otime
+}
