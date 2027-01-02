@@ -1,0 +1,45 @@
+# What is in this repo. hlab has the rules: `hlab make` lists what it can do here.
+# blood_proc: the contract is that of hero_proc, the service has a name of its own
+# The program is hproc (server/): the server and the command line. The service keeps the name blood_proc.
+
+[[program]]
+name = "hproc"
+dir = "server"
+
+[[task]]
+name = "contract"
+line = "Copy the contract again from ../hero_proc, not the screens: those are ours. Commit it by itself"
+run = [["rsync", "-a", "--delete", "--exclude=/oschema", "--exclude=/happs", "--exclude=/happs2", "../hero_proc/services/hero_proc/", "services/hero_proc/"], ["git", "status", "--short", "services"]]
+
+[[task]]
+name = "clients"
+line = "The calls that we make to hero_router and hero_communicator, from their schemas (only when they changed)"
+run = [["python3", "../blood_lib/scripts/calls.py", "server/clients/secrets.blood", "proc.router_secrets", "hero_router/services/hero_router/oschemas", "hero_router", "secrets:secret_get_by_key,secret_query"], ["python3", "../blood_lib/scripts/calls.py", "server/clients/notify.blood", "proc.communicator", "hero_communicator/services/hero_communicator/oschemas", "hero_communicator", "notify:notify_raise"], ["python3", "../blood_lib/scripts/calls.py", "server/clients/users.blood", "proc.router_users", "hero_router/services/hero_router/oschemas", "hero_router", "users:user_caller_take"], ["python3", "../blood_lib/scripts/calls.py", "server/clients/sessions.blood", "proc.router_sessions", "blood_router/services/hero_router/oschemas", "hero_router", "sessions:session_caller"]]
+
+[[task]]
+name = "take-over"
+line = "Make it the supervisor of this Hero, or bring a new version of it, while all services run on. A Rust one and a copy of its rows are kept"
+after = ["release"]
+run = [["scripts/take_over.sh"]]
+
+[[task]]
+name = "give-back"
+line = "Put the kept Rust program back, on the rows as they are now, while all services run on"
+run = [["scripts/give_back.sh"]]
+
+[[task]]
+name = "performance"
+line = "Rust beside ours, in containers: about five minutes, writes target/performance.json"
+after = ["release"]
+run = [["python3", "integration_test/performance/measure.py"]]
+
+[[task]]
+name = "manual"
+line = "The manual as one HTML file, in ebook/ (needs hdocs, of blood_doc_generator)"
+run = [["hdocs", "check", "docs/blood_proc_manual"], ["hdocs", "build", "docs/blood_proc_manual", "-f", "ebook", "--strict", "-o", "ebook"]]
+
+[[task]]
+name = "test-sleep"
+line = "Services that sleep and wake, with an hproc of its own in each box: about a minute"
+after = ["build"]
+run = [["scripts/test_sleep.sh"]]
