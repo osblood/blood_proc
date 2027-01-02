@@ -30,12 +30,16 @@ pub struct OpenDoor {
 }
 
 /// What we know of a service that is up.
-pub struct RestKnown { pub pid: i64 = 0, pub path: str = "", pub able: Option<bool> = .None, pub says: Option<rpcbin.RestAnswer> = .None, pub heard_at: i64 = 0, pub ask_at: i64 = 0, pub trouble: str = "", pub busy: bool = false }
+pub struct RestKnown { pub pid: i64 = 0, pub since: i64 = 0, pub path: str = "", pub able: Option<bool> = .None, pub says: Option<rpcbin.RestAnswer> = .None, pub heard_at: i64 = 0, pub ask_at: i64 = 0, pub trouble: str = "", pub busy: bool = false }
 
-pub struct DoorBook { pub open: Map<str, OpenDoor>, pub known: Map<str, RestKnown>, pub rules: SleepRules,
+/// Whom a socket belongs to, once it was asked. `file`: which socket it was; another one at that place is asked again. `pid` is 0
+/// for one that does not know the question.
+pub struct SeenSocket { pub file: str, pub pid: u32 = 0, pub tries: u32 = 0, pub ask_at: i64 = 0 }
+
+pub struct DoorBook { pub seen: Map<str, SeenSocket>, pub scanned_at: i64, pub open: Map<str, OpenDoor>, pub known: Map<str, RestKnown>, pub rules: SleepRules,
     /// The program that comes after us takes the doors.
     pub hand_on: bool = false }
-pub fn DoorBook.new() -> DoorBook { DoorBook { open: Map.new(), known: Map.new(), rules: SleepRules {} } }
+pub fn DoorBook.new() -> DoorBook { DoorBook { seen: Map.new(), scanned_at: 0, open: Map.new(), known: Map.new(), rules: SleepRules {} } }
 
 pub fn known_rest(name: str) -> RestKnown needs { Healths } { let out = RestKnown {}; Healths.doors() { mut b => out = b.known.lookup(name) ?? RestKnown {} }; out }
 pub fn sleep_rules_now() -> SleepRules needs { Healths } { let out = SleepRules {}; Healths.doors() { mut b => out = b.rules }; out }

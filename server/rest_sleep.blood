@@ -56,7 +56,7 @@ priv fn look_at_rests() needs { sql.Db, Keeper, Healths, Places, std.sys.Fs, std
         let job = only_process(s)?
         let .Some(j) = job else { if k.pid != 0 { let (name, trouble) = (s.name.clone(), k.trouble.clone()); Healths.doors() { mut b => let _ = b.known.insert(name.clone(), RestKnown { trouble: trouble.clone() }) } }; continue }
         let pid = j.pid ?? 0
-        if k.pid != pid { k = RestKnown { pid, trouble: k.trouble.clone() } }
+        if k.pid != pid { k = RestKnown { pid, since: now, path: k.path.clone(), trouble: k.trouble.clone() } }
         k = ask_rest(s, k, now)
         let m = mode_of(s, rules, k.able, k.says, k.trouble)
         if k.able == .Some(true) && m.after_secs > 0 && k.says is .Some(a) && !Keeper.is_draining() {
@@ -71,26 +71,32 @@ priv fn look_at_rests() needs { sql.Db, Keeper, Healths, Places, std.sys.Fs, std
 }
 
 /// One question, and what it says about when to ask again.
-priv fn ask_rest(s: Service, was: RestKnown, now: i64) -> RestKnown needs { Places, std.sys.Fs, std.sys.Net, std.tasks.Tasks } {
+priv fn ask_rest(s: Service, was: RestKnown, now: i64) -> RestKnown needs { Healths, Places, std.sys.Fs, std.sys.Net, std.tasks.Tasks } {
     let k = was.clone()
     k.heard_at = now
-    // Not one of ours, or too old: it gets another program, and then another process.
-    k.ask_at = now + 300000
-    if k.able == .Some(false) { return k }
-    let path = if k.path != "" { k.path.clone() } else { find_socket(s, k.pid) }
-    if path == "" { k.ask_at = now + 5000; return k }
-    match rest_asked(path) {
-        .Says { a } => { if a.pid.to_i64() == k.pid || is_below(a.pid, k.pid) { k.able = .Some(true); k.says = .Some(a); k.path = path } else { k.ask_at = now + 10000 } },
-        .No => { k.able = .Some(false); k.says = .None },
-        .Silent => { k.ask_at = now + 10000; k.says = .None },
+    let young = now - k.since < YOUNG_MS
+    if k.path == "" { k.path = find_socket(s, k.pid, now, false) }
+    if k.path == "" {
+        // Nobody answers for it: it is older than the question, or not one of ours.
+        if !young { k.able = .Some(false) }
+        k.ask_at = now + if young { 1000 } else { 30000 }
+        return k
+    }
+    k.ask_at = now + 10000
+    match rest_asked(k.path) {
+        .Says { a } => if is_its(a.pid, k.pid) { k.able = .Some(true); k.says = .Some(a) } else { forget_socket(k.path); k.path = ""; k.ask_at = now + 1000 },
+        .No => { k.able = .Some(false); k.says = .None; k.ask_at = now + 300000 },
+        .Silent => { k.says = .None },
     }
     k
 }
 
 priv enum Asked { Says { a: rpcbin.RestAnswer }, No, Silent }
 
-priv fn rest_asked(path: str) -> Asked needs { std.sys.Net, std.tasks.Tasks } {
-    try { .Says { a: with_timeout(std.time.millis(ASK_MS)) { rpcbin.rest_of(path)? } } } catch {
+priv fn rest_asked(path: str) -> Asked needs { std.sys.Net, std.tasks.Tasks } { rest_asked_in(path, ASK_MS) }
+
+priv fn rest_asked_in(path: str, ms: i64) -> Asked needs { std.sys.Net, std.tasks.Tasks } {
+    try { .Says { a: with_timeout(std.time.millis(ms)) { rpcbin.rest_of(path)? } } } catch {
         std.tasks.Timeout => .Silent,
         // 9: it closed the connection, as it does with what it does not know.
         rpcbin.Fault { status, .. } => if status == 9 { .No } else { .Silent },
@@ -100,23 +106,54 @@ priv fn rest_asked(path: str) -> Asked needs { std.sys.Net, std.tasks.Tasks } {
 /// A program that was started through another one, such as `ui-run`.
 priv fn is_below(pid: u32, top: i64) -> bool needs { std.sys.Fs } { if process.stat(pid.to_i32()) is .Some(p) { p.group.to_i64() == top } else { false } }
 
-/// The socket of a service: at its own name, or else where its process answers. A service can have another name than its socket,
-/// as hdocs has. Empty: none yet.
-priv fn find_socket(s: Service, pid: i64) -> str needs { Places, std.sys.Fs, std.sys.Net, std.tasks.Tasks } {
+priv fn is_its(pid: u32, top: i64) -> bool needs { std.sys.Fs } { pid > 0 && (pid.to_i64() == top || is_below(pid, top)) }
+
+/// So long after its start a service may still come to its socket.
+priv const YOUNG_MS: i64 = 60000
+/// One that says nothing is asked so often, a round apart. Then it waits: it can be one that is busy with its start.
+priv const TRIES: u32 = 3
+priv const AGAIN_MS: i64 = 30000
+priv const SCAN_MS: i64 = 900
+
+/// The socket of a service. It can have another name than the service, as that of hdocs has, so it is found by the process that
+/// answers there. Empty: none yet. `at_once`: somebody waits for it, so one that came a moment ago counts too.
+priv fn find_socket(s: Service, pid: i64, now: i64, at_once: bool) -> str needs { Healths, Places, std.sys.Fs, std.sys.Net, std.tasks.Tasks } {
     for d in s.sockets { if d.ends_with("/rpc_bin.sock") || d == "rpc_bin.sock" { return socket_path(s.name, d) } }
-    let base = "${Places.sockets()}/${Places.location()}"
-    let all: Vec<str> = ["$base/${s.name}/rpc_bin.sock"]
-    for e in std.sys.Fs.list(base) catch { _ => [] } { if e.name != s.name { all.push("$base/${e.name}/rpc_bin.sock") } }
-    for path in all {
-        if !is_there(path) { continue }
-        match rest_asked(path) {
-            .Says { a } => if a.pid.to_i64() == pid || is_below(a.pid, pid) { return path.clone() },
-            // At its own name it can only be this one.
-            .No => if path == all[0] { return path.clone() },
-            .Silent => (),
-        }
-    }
+    ask_sockets(now, at_once)
+    let all: Vec<(str, u32)> = []
+    Healths.doors() { mut b => for (path, x) in b.seen.entries() { if x.pid > 0 { all.push((path.clone(), x.pid)) } } }
+    for (path, owner) in all { if is_its(owner, pid) { return path.clone() } }
     ""
+}
+
+pub fn forget_socket(path: str) needs { Healths } { Healths.doors() { mut b => let _ = b.seen.remove(path) } }
+
+/// Asks each socket that is new since the last time, and no other.
+priv fn ask_sockets(now: i64, at_once: bool) needs { Healths, Places, std.sys.Fs, std.sys.Net, std.tasks.Tasks } {
+    let was: Map<str, SeenSocket> = Map.new()
+    let soon = false
+    Healths.doors() { mut b => soon = !at_once && now - b.scanned_at < SCAN_MS; if !soon { b.scanned_at = now; was = b.seen.clone() } }
+    if soon { return }
+    let base = "${Places.sockets()}/${Places.location()}"
+    let is: Map<str, SeenSocket> = Map.new()
+    for e in std.sys.Fs.list(base) catch { _ => return } {
+        let path = "$base/${e.name}/rpc_bin.sock"
+        let st = std.sys.Fs.lstat(path) catch { _ => continue }
+        // The number of a file is given again soon after it is gone, so its time counts too.
+        let file = "${if st.file_id() is .Some(f) { "${f.dev} ${f.low}" } else { "" }} ${st.modified}"
+        let x = if was.lookup(path) is .Some(o) && o.file == file { o.clone() } else { SeenSocket { file } }
+        // The socket stays when its service sleeps and another process takes it over.
+        if x.pid > 0 && process.stat(x.pid.to_i32()) is .None { x = SeenSocket { file: x.file.clone() } }
+        if x.pid == 0 && now >= x.ask_at {
+            match rest_asked_in(path, 250) {
+                .Says { a } => { x.pid = a.pid },
+                .No => { x.ask_at = std.i64.MAX },
+                .Silent => { x.tries += 1; if x.tries >= TRIES { x.ask_at = now + AGAIN_MS } },
+            }
+        }
+        let _ = is.insert(path, x)
+    }
+    Healths.doors() { mut b => b.seen = is.clone() }
 }
 
 /// For who looks at it now: what it said may be minutes old. One that was silent is left to the round.
@@ -155,7 +192,7 @@ priv fn fall_asleep(name: str, cause: str, forced: bool)
     let .Some(j) = job else { fail Stays.Because { why: "it does not run with one process" } }
     let pid = j.pid ?? 0
     let k = known_rest(name)
-    let path = if k.pid == pid && k.path != "" { k.path.clone() } else { find_socket(s, pid) }
+    let path = if k.pid == pid && k.path != "" { k.path.clone() } else { find_socket(s, pid, now_ms(), true) }
     if path == "" { fail Stays.Because { why: "nobody answers on a socket of it" } }
     // 1. Ask. 2. Remember what it says of itself.
     let first = ask_it(path)?
@@ -297,6 +334,7 @@ pub fn settle_door(name: str) needs { sql.Db, Keeper, Healths, Places, std.sys.F
         let said: Option<rpcbin.ServiceInfo> = with_timeout(std.time.millis(1000)) { let i = rpcbin.info(d.path)?; .Some(i) } catch { _ => .None }
         if said is .Some(i) && i.ready {
             let_door_go(name)
+            forget_socket(d.path)
             std.sys.Fs.remove("${d.path}${rpcbin.DOOR}") ?? ()
             let took = if d.called_at > 0 { now_ms() - d.called_at } else { 0 }
             note_woken(name, took) catch { e => say("$name: ${e.text}") }
