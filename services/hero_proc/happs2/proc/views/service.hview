@@ -154,7 +154,7 @@ ProcFrame "service" crumbs=[{label="Processes", to="main"}, {label="Services", t
                 on click: go services
     else
         PageHead name sub=(spec.?value.?description.orValue("") + (found ? " · " + string(spec.?value.?class.orValue("user")) + " · restart " + string(spec.?value.?restart.orValue("never")) : ""))
-            PhasePill st
+            PhasePill (st == "running" && status.?value.hasValue() && size(jobs_now) == 0 ? "asleep" : st)
             Button "Edit"
                 on click: go service_edit(name=name)
             if !runs && st != "stopping"
@@ -233,7 +233,7 @@ ProcFrame "service" crumbs=[{label="Processes", to="main"}, {label="Services", t
                     Card title="Status"
                         Column gap=2
                             Fact "State"
-                                PhasePill st
+                                PhasePill (st == "running" && status.?value.hasValue() && size(jobs_now) == 0 ? "asleep" : st)
                             Fact "Wanted"
                                 Text wanted
                             Fact "Up since"
@@ -256,6 +256,7 @@ ProcFrame "service" crumbs=[{label="Processes", to="main"}, {label="Services", t
                                     Text status.?value.?error.orValue("") tone=danger
                             Fact "Build"
                                 Text (status.?value.?build_sha.orValue("") != "" ? status.?value.?build_sha.orValue("") : "— (" + string(status.?value.?build_state.orValue("unknown")) + ")") mono=true
+                    RestCard name disabled=(ui.node_state == "down")
                     Card title="Resources"
                         if runs
                             Column gap=2

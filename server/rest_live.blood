@@ -11,6 +11,8 @@ priv fn info_of(s: proc.jobs.Service, rows: Vec<proc.jobs.RestRow>) -> RestInfo 
         i.asleep_since = .Some(rpcbin.Time { secs: d.since / 1000 })
         if d.wake_at > 0 { i.wake_at = .Some(rpcbin.Time { secs: d.wake_at }) }
         // While it sleeps nobody can ask it, and that it does says enough.
+        let able = proc.jobs.mode_of(s, proc.jobs.sleep_rules_now(), .Some(true), k.says, "")
+        i.mode = able.mode; i.source = able.source; i.why = able.why.clone(); i.after_secs = able.after_secs
         if i.mode != RestMode.Demand && i.source != RestSource.Chosen { i.mode = .Demand; i.source = .Default; i.why = ""; i.after_secs = proc.jobs.sleep_rules_now().after_secs }
         return i
     }

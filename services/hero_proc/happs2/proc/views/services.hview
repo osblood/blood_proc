@@ -12,6 +12,7 @@ import "widgets/proc"
 import "widgets/services"
 
 use hero_proc.jobs
+use hero_proc.rest
 
 state find: string = "" route
 # "", running, failed, waiting, stopped, or down (wanted start, not running).
@@ -30,6 +31,10 @@ query services = hero_proc.jobs.service_list_full()
     remote
     refresh every 30s
 query statuses = hero_proc.jobs.service_status_all()
+    remote
+    refresh every 5s
+# Who sleeps. An hproc from before has no such call: then the column stays empty.
+query rests = hero_proc.rest.rest_list()
     remote
     refresh every 5s
 
@@ -96,6 +101,8 @@ let loaded = statuses.?value.hasValue()
 let down_proc = (statuses.?error.hasValue() && statuses.?error.?code.orValue(0) != -33003) || ui.node_state == "down"
 let specs = services.?value.orValue([])
 let all = statuses.?value.orValue([]).map(s, {name=s.name, state=string(s.state), group=group_of(string(s.state)), wanted=string(s.?wanted.orValue("ignore")), procs=s.?jobs.orValue([]).size(), deps=s.?dependencies.orValue([]).size(), deps_ok=s.?dependencies.orValue([]).filter(d, d.?satisfied.orValue(false)).size(), missing=s.?dependencies.orValue([]).filter(d, !d.?satisfied.orValue(false)).map(d, d.name).join(", "), restarts=s.?restarts.orValue(0), build=s.?build_sha.orValue(""), build_state=string(s.?build_state.orValue("unknown")), started=s.?jobs.orValue([]).map(i, i.job.?started_at.orValue(0)).filter(t, t > 0).sort().first().orValue(0), class=specs.filter(x, x.name == s.name).map(x, string(x.class)).join(""), tags=specs.filter(x, x.name == s.name).map(x, x.?tags.orValue([])).flatten(), description=specs.filter(x, x.name == s.name).map(x, x.?description.orValue("")).join(""), why=(s.?error.orValue("") != "" ? s.error : s.?not_started.orValue("") != "" ? s.not_started : s.?probe_error.orValue("") != "" ? "Probe: " + s.probe_error : ""), needs=s.?dependencies.orValue([]).map(d, d.name)})
+let resting = rests.?value.orValue([])
+let n_asleep = resting.filter(r, string(r.state) == "asleep").size()
 let word = find.trim().lowerAscii()
 let found = all.filter(s, word == "" || s.name.lowerAscii().contains(word) || s.description.lowerAscii().contains(word) || s.tags.exists(t, t.lowerAscii().contains(word)))
 let classed = found.filter(s, class == "" || s.class == class)
@@ -128,7 +135,7 @@ ProcFrame "services" crumbs=[{label="Processes", to="main"}, {label="Services", 
     on retry
         reload statuses
         reload services
-    PageHead "Services" sub=(loaded ? string(all.size()) + (all.size() == 1 ? " service · " : " services · ") + string(n_running) + " running · " + string(n_failed) + " failed · " + string(n_waiting) + " waiting" : "Loading…")
+    PageHead "Services" sub=(loaded ? string(all.size()) + (all.size() == 1 ? " service · " : " services · ") + string(n_running - n_asleep) + " running · " + (n_asleep > 0 ? string(n_asleep) + " asleep · " : "") + string(n_failed) + " failed · " + string(n_waiting) + " waiting" : "Loading…")
         Button "Dependency map"
             on click: go deps
         MenuButton "More" title="More actions on every service"
@@ -187,7 +194,10 @@ ProcFrame "services" crumbs=[{label="Processes", to="main"}, {label="Services", 
                     Tooltip s.why
                         PhasePill s.state
                 else
-                    PhasePill s.state
+                    PhasePill (s.state == "running" && s.procs == 0 ? "asleep" : s.state)
+            Col "Sleep" width="100px" by=resting.filter(r, r.service == s.name).map(r, string(r.state) + string(r.mode)).join("")
+                for r in resting.filter(r, r.service == s.name) key r.service max 1
+                    RestCell (string(r.mode)) state=(string(r.state)) why=r.?why.orValue("") busy=r.?busy.orValue([]) after=int(r.?after_secs.orValue(0))
             Col "Wanted" width="80px" by=s.wanted
                 Text s.wanted tone=mut
             Col "Class" width="70px" by=s.class

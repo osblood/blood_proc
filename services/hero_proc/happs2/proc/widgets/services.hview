@@ -8,6 +8,7 @@
 import "widgets/proc"
 
 use hero_proc.jobs
+use hero_proc.rest
 
 # Ask, then act on one service. `verb` is "stop", "stop_one", "restart",
 # "kill" or "delete" while the question is open, "" when closed. Start asks
@@ -154,3 +155,100 @@ component ProcessRows(jobs: [hero_proc/jobs/JobInfo])
                     Duration (now - i.job.?started_at.orValue(0))
         empty
             Note "No process runs for this service"
+
+# Seconds in short: 45 s, 5 min, 2 h.
+fn short_time(secs: int) -> string = secs < 120 ? string(secs) + " s" : secs < 7200 ? string(secs / 60) + " min" : string(secs / 3600) + " h"
+# Why one that is up does not sleep, or when it will.
+fn rest_line(mode: string, state: string, why: string, busy: [string], after: int) -> string = state == "asleep" ? "It sleeps, and wakes at the first call." : state == "waking" ? "It wakes now." : mode == "core" ? "Core: always up." : mode == "always" ? "Always up" + (why != "" ? ": " + why : "") + "." : size(busy) > 0 ? "Up: " + busy.join(", ") + "." : "Sleeps after " + short_time(after) + " without calls."
+
+# Sleeps, or why not, in one cell.
+component RestCell(mode: string, state: string, why: string = "", busy: [string] = [], after: int = 0)
+    Tooltip rest_line(mode, state, why, busy, after)
+        if state == "asleep"
+            Text "☾ asleep" tone=mut
+        elif state == "waking"
+            Text "waking" tone=mut
+        elif state == "stopped"
+            Text "—" tone=faint
+        elif mode == "core"
+            Text "core" tone=mut
+        elif mode == "always"
+            Text "always up" tone=faint
+        else
+            Text ("after " + short_time(after)) tone=mut
+
+# What one service does when nobody uses it, and the choice.
+component RestCard(name: string, disabled: bool = false)
+    query rest = hero_proc.rest.rest_get(sid=name)
+        remote
+        when name != ""
+        refresh every 5s
+    query events = hero_proc.rest.rest_events(args={sid=name, limit=8})
+        remote
+        when name != ""
+        refresh every 15s
+    let r = rest.?value
+    let mode = string(r.?mode.orValue("always"))
+    let st = string(r.?state.orValue("up"))
+    let chosen = string(r.?source.orValue("")) == "chosen"
+    action choose(mode: string) = call hero_proc.rest.rest_set(req={sid=name, mode=mode})
+        remote
+        on ok
+            toast ok (name + (mode == "always" ? " stays up" : " sleeps when nobody uses it"))
+            reload rest
+        on err: toast error ("Sleep of " + name + ": " + err.message)
+    action as_usual = call hero_proc.rest.rest_set(req={sid=name})
+        remote
+        on ok
+            toast ok (name + " follows its own rule again")
+            reload rest
+        on err: toast error ("Sleep of " + name + ": " + err.message)
+    action sleep_now = call hero_proc.rest.rest_sleep(sid=name)
+        remote
+        on ok
+            toast ok (name + " sleeps")
+            reload rest
+            reload events
+        on err: toast warn ("It stays up: " + err.message)
+    action wake = call hero_proc.rest.rest_wake(sid=name)
+        remote
+        on ok
+            toast ok (name + " is awake")
+            reload rest
+            reload events
+        on err: toast error (name + " does not wake: " + err.message)
+    Card title="Sleep"
+        if !rest.?value.hasValue() && rest.?error.hasValue()
+            Text "This hproc knows no sleep yet." tone=mut
+        elif !rest.?value.hasValue()
+            Skeleton rows=2
+        else
+            Column gap=2
+                Text rest_line(mode, st, r.?why.orValue(""), r.?busy.orValue([]), int(r.?after_secs.orValue(0)))
+                if int(r.?wake_at.orValue(0)) > 0
+                    Row gap=2
+                        Text "It wakes by itself" tone=mut
+                        Time int(r.?wake_at.orValue(0))
+                if mode != "core"
+                    Row gap=2 wrap=true
+                        if st == "asleep"
+                            Button (wake.running ? "Waking…" : "Wake") size=sm disabled=(disabled || wake.running)
+                                on click: wake()
+                        elif mode == "demand"
+                            Button (sleep_now.running ? "Going to sleep…" : "Sleep now") size=sm disabled=(disabled || sleep_now.running)
+                                on click: sleep_now()
+                        if !(chosen && mode == "always")
+                            Button "Keep it up" size=sm disabled=(disabled || choose.running)
+                                on click: choose(mode="always")
+                        if !(chosen && mode == "demand")
+                            Button "Let it sleep" size=sm disabled=(disabled || choose.running)
+                                on click: choose(mode="demand")
+                        if chosen
+                            Button "As usual" size=sm disabled=(disabled || as_usual.running)
+                                on click: as_usual()
+                for e in events.?value.orValue([]) key (string(e.at) + string(e.kind)) max 8
+                    Row gap=2 align=center
+                        Time int(e.at)
+                        Text (string(e.kind) == "sleep" ? "fell asleep" : string(e.kind) == "wake" ? "woke in " + string(e.took_ms) + " ms" : string(e.kind) == "killed" ? "was killed at its sleep" : "did not wake") tone=(string(e.kind) in ["sleep", "wake"] ? "mut" : "danger")
+                        if e.by != ""
+                            Text ("for " + e.by) tone=faint

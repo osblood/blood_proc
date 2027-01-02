@@ -511,7 +511,7 @@ def choices():
     r = until(lambda: (x := rest())["why"] and x, 5)
     check("off on this Hero: it stays up", r["mode"] == "always" and "off" in r["why"], r)
     r = ask("rest", "rest_set", {"req": {"sid": NAP, "after_secs": 10}})
-    check("chosen for one: it sleeps there too", r["mode"] == "demand" and r["source"] == "chosen" and asleep(25), rest())
+    check("chosen for one: it sleeps there too", r["mode"] == "demand" and r["source"] == "chosen" and asleep(25) and rest()["source"] == "chosen", rest())
     for bad in ({"after_secs": 3}, {"after_secs": 99999999}, {"mode": "core"}):
         try:
             ask("rest", "rest_set", {"req": {"sid": NAP, **bad}})

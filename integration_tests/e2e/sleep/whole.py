@@ -11,13 +11,13 @@ AFTER = 12
 STAY = {"hrouter": "", "hfoundry": "listens", "hbuildmaster": "Forge", "hproxy": "front door", "hmycelium": "network", "hvideoconf": "network"}
 OK = "/opt/hero/bin"
 # The name of its socket, and a question that only reads.
-ASKS = {"hreflex": ("blood_reflex", "logging", "log_sources"), "hplanner": ("hero_planner", "project", "project_whoami"), "hbiz": ("blood_business", "business", "business_ping"),
+ASKS = {"hreflex": ("blood_reflex", "check", "check_codes"), "hplanner": ("hero_planner", "project", "project_whoami"), "hbiz": ("blood_business", "business", "business_ping"),
         "hbuilder": ("blood_builder", "session", "ping"), "hcommunicator": ("blood_communicator", "contacts", "contact_list"), "haibroker": ("blood_aibroker", "", ""), "hpub": ("blood_publisher", "books", "collection_list"),
-        "hagent": ("blood_agent", "audit", "room_try"), "hsal": ("blood_system_sal", "system", "system_info"), "hembed": ("blood_embedder", "", ""), "hboard": ("blood_whiteboard", "", ""),
+        "hagent": ("blood_agent", "", ""), "hsal": ("blood_system_sal", "system", "system_info"), "hembed": ("blood_embedder", "", ""), "hboard": ("blood_whiteboard", "", ""),
         "hvoice": ("blood_voice", "voice", "voice_list"), "hfreeflow": ("blood_freeflow", "", ""), "hacp": ("blood_acp", "agents", "agent_list"), "hcode": ("blood_code", "", ""), "hdocs": ("blood_doc_generator", "admin", "admin_info"),
         "hlab": ("blood_lab", "", ""), "hdb": ("blood_db", "system", "server_health"), "hindex": ("blood_indexer", "db", "db_list"), "hfinder": ("hfinder", "settings", "settings_get"), "hoffice": ("blood_office", "files", "file_storage_get"),
-        "hvector": ("blood_vector", "system", "ping"), "hcad": ("blood_cad", "document", "document_list"), "hphoto": ("blood_photo", "system", "ping"), "hfilm": ("blood_film", "project", "project_whoami"),
-        "hmusic": ("blood_music", "song", "song_list")}
+        "hvector": ("blood_vector", "system", "ping"), "hcad": ("blood_cad", "document", "document_list"), "hphoto": ("blood_photo", "system", "ping"), "hfilm": ("blood_film", "project", "project_list"),
+        "hvideo": ("blood_video_director", "", ""), "hmusic": ("blood_music", "song", "song_list")}
 
 
 def rows():
