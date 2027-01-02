@@ -90,6 +90,8 @@ pub struct Reported { pub state: Status, pub error: str, pub refused: Option<str
 
 /// `all` are all services: two can declare the same socket.
 pub fn reported(s: Service, sum: Summary, all: Vec<Service>) -> Reported needs { sql.Db, Healths, Places, std.sys.Fs, std.sys.Net, std.tasks.Tasks } fails { rpcbin.Fault } {
+    // Who calls it is answered.
+    if Healths.is_asleep(s.name) { return Reported { state: .Running, error: "" } }
     let h = Healths.of(s.name)
     if !sum.active.is_empty() { return if h.sick != "" { Reported { state: .Failed, error: h.sick.clone() } } else { Reported { state: sum.state, error: retry_note(sum) } } }
     if sum.state == Status.Failed || sum.state == Status.Inactive {
@@ -115,7 +117,7 @@ priv fn served_elsewhere(s: Service, sum: Summary, all: Vec<Service>) -> Option<
 }
 
 /// Its process runs, and it is not sick.
-pub fn is_up(name: str, sum: Summary) -> bool needs { Healths } { sum.up && Healths.of(name).sick == "" }
+pub fn is_up(name: str, sum: Summary) -> bool needs { Healths } { (sum.up && Healths.of(name).sick == "") || Healths.is_asleep(name) }
 
 /// When the oldest of its processes began: of those that run, or else of those that are tried again.
 pub fn began_at(jobs: Vec<JobRow>) -> Option<i64> {
@@ -131,6 +133,7 @@ pub fn began_at(jobs: Vec<JobRow>) -> Option<i64> {
 
 /// Whether others that need it can start. It looks at the sockets itself, so nobody waits for the next round.
 pub fn is_ready(s: Service) -> bool needs { sql.Db, Healths, Places, std.sys.Fs, std.sys.Net, std.sys.Clock, std.tasks.Tasks } fails { rpcbin.Fault } {
+    if Healths.is_asleep(s.name) { return true }
     let .Some(since) = began_at(current_jobs(s.name)?) else { return false }
     let ran: Option<i64> = .Some(std.num.max(now_ms() - since, 0))
     let h = Healths.of(s.name)

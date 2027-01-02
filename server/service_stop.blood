@@ -13,13 +13,17 @@ pub fn stop_only(name: str) needs { sql.Db, Keeper, Healths, std.sys.Fs, std.sys
     hold(name)?
     defer Healths.let_go(name)
     Healths.start_anew(name)
+    // One that sleeps is stopped too: from now on a call does not wake it.
+    note_awake(name)?
+    shut_door(name, "it is stopped")
     stop_jobs(open_jobs(name)?, true)?
     archive_ended(name)?
     Healths.start_anew(name)
 }
 
 pub fn stop_with_dependents(name: str) needs { sql.Db, Keeper, Healths, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.ProcSys, std.tasks.Tasks } fails { rpcbin.Fault } {
-    for d in dependents_of(name, all_services()?) { stop_only(d)? }
+    // One that sleeps does not need it now, and calls it when it wakes.
+    for d in dependents_of(name, all_services()?) { if !Healths.is_asleep(d) { stop_only(d)? } }
     stop_only(name)?
 }
 
@@ -80,6 +84,7 @@ pub const OURSELVES: Vec<str> = ["hero_proc", "hero_proc_server", "blood_proc", 
 pub fn restart_service(name: str) needs { sql.Db, Keeper, Healths, Places, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Stdio, std.sys.ProcSys, std.tasks.Tasks } fails { rpcbin.Fault } {
     let s = the_service(name)?
     if s.processes.is_empty() { fail store.refused("service has no processes") }
+    if Healths.is_asleep(name) { start_service(s, .None, true)?; return }
     // Before the stop: when these do not come up, the service had better run on.
     start_required(s)?
     let ran = running_dependents(name)?

@@ -69,6 +69,10 @@ priv fn services() -> Vec<words.Command> {
         words.Command { path: "service stop", line: "Stop a service", places: one.clone() },
         words.Command { path: "service restart", line: "Restart a service (stop, then start)", places: one.clone(), marks: [flag("handover", "Without a gap: the new process starts first (on <socket>.next), takes the socket when it serves, and then the old one stops. The service must have `handover = true`; else it is a plain restart")] },
         words.Command { path: "service kill", line: "Kill the processes of a service now: SIGTERM, and SIGKILL to what is left after 2 s; its jobs are cancelled. `stop` follows the stop signal and the stop time of the process", places: one.clone() },
+        words.Command { path: "service sleep", tag: true, line: "Who sleeps, who does not, and why. With a name: put it to sleep now, when nobody uses it. A call wakes it", places: [words.Place { name: "NAME", must: false, line: "Service name" }] },
+        words.Command { path: "service wake", tag: true, line: "Wake a service that sleeps", places: one.clone() },
+        words.Command { path: "service mode", tag: true, line: "When a service sleeps. always: never; demand: when nobody used it for some time; default: as the service says", places: [name_of("Service name"), a_word("MODE", "always, demand or default")], marks: [text("after", "TIME", "demand: how long nobody must use it, such as 30s, 5m or 2h (from 10s)")] },
+        words.Command { path: "service events", tag: true, line: "The last sleeps and wakes, and who woke it", places: [words.Place { name: "NAME", must: false, line: "Service name" }], marks: [lines("lines", "Number of lines to show")] },
         words.Command { path: "service add", line: "Create a service, or update one that is there (its processes are kept)", places: one.clone(), marks: [
             text("description", "DESCRIPTION", "Service description"),
             words.Mark { long: "class", value: "CLASS", usual: "user", among: ["user", "system"], line: "Service class" },

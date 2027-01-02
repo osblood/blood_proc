@@ -117,12 +117,12 @@ pub fn ai_words(spec: ExecSpec, question: str, dir: str) -> Vec<str> {
     out
 }
 
-/// Starts a job of this box, and writes it in the row. None: it did not start, or nobody wants it any more.
-pub fn start_job(j: JobRow, spec: ExecSpec, secrets: Vec<(str, str)>) -> Option<Fresh> needs { sql.Db, Places, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.ProcSys, std.os.Libc } {
+/// Starts a job of this box, and writes it in the row. `gives`: open files of ours that it gets. None: it did not start, or nobody wants it any more.
+pub fn start_job(j: JobRow, spec: ExecSpec, secrets: Vec<(str, str)>, gives: Vec<i32>) -> Option<Fresh> needs { sql.Db, Places, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.ProcSys, std.os.Libc } {
     let flow = flow_of(texts_of(j.tags_json))
     let .Some(made) = run_of(j, spec, secrets, flow) else { return .None }
     let (run, launch) = made
-    begin(j, spec, run, launch, flow)
+    begin(j, spec, process.Start { gives: gives.clone(), ..run }, launch, flow)
 }
 
 /// The same for a job elsewhere: `run` is the program here that sees to it.

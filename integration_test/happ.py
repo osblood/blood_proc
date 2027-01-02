@@ -61,6 +61,12 @@ class Screen:
         self.ui("ui_key", keys=["ctrl+a"])
         self.ui("ui_type", text=text)
 
+    def code(self, label, text):
+        """The same for a field with code, which the Navigator draws as an editor."""
+        self.click(rf'^(\w+)\s+group "{re.escape(label)}, code editor"', find=label)
+        self.ui("ui_key", keys=["ctrl+a"])
+        self.ui("ui_type", text=text)
+
     def gone(self, what, seconds=10):
         end = time.time() + seconds
         while re.search(what, self.all(), re.M):
@@ -175,9 +181,9 @@ def run(a):
     """A run of two jobs is made: the second needs the first."""
     with Window("run_new", a.pictures) as s:
         s.fill("a run name", "test_ui_run")
-        s.fill("Script", "echo first")
+        s.code("Script", "echo first")
         s.button("+ Add job")
-        s.fill("Script", "echo second")
+        s.code("Script", "echo second")
         s.picture("filled")
         s.button("Create & run")
         s.wait("succeeded", 20)

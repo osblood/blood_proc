@@ -40,6 +40,10 @@ pub enum Errand {
     Tell { notice: proc.notices.Notice },
     /// A service that another one wants, or that was just saved.
     Service { name: str },
+    /// One that may sleep now.
+    Sleep { name: str, cause: str },
+    /// Somebody called a service that sleeps.
+    Wake { name: str },
 }
 
 /// A start that took its time, and what came of it. `.None`: it failed, and that is in the row.

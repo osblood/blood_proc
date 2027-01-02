@@ -1,0 +1,7 @@
+/// A service for the tests of sleep: it can do everything wrong on purpose. Never installed.
+Package {
+    name: "test_nap"
+    entry: "test_nap.main"
+    ffi: Ffi {}
+    deps: [Dep { name: "rpcbin" }, Dep { name: "command_line" }]
+}

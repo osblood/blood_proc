@@ -1,0 +1,77 @@
+/// One method that obeys a word, and one live stream. How it behaves at its start and its end stands in the file `mode`:
+/// `slow MS`, `hang`, `crash`, `deaf` (it does not stop), `stay_up`, `busy`, `late MS` (the last work at a stop).
+namespace test_nap
+
+priv const NAME: str = "test_nap"
+
+priv fn folder() -> str needs { std.sys.Env } { "${std.sys.Env.var("HOME") ?? ""}/hero/var/test_nap" }
+priv fn text(path: str) -> str needs { std.sys.Fs } { (std.sys.Fs.read_text(path) catch { _ => "" }).trim().clone() }
+priv fn now() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1000000000 }
+priv fn number(s: str) -> i64 { std.num.parse_i64(s) catch { _ => 0 } }
+priv fn pause(ms: i64) needs { std.tasks.Tasks } { std.tasks.sleep(std.time.millis(ms)) catch { _ => () } }
+
+priv layer Words(at: str, mode: str, born: str, state: std.sync.Mutex<rpcbin.BusState>): rpcbin.Handler
+    needs { std.sys.Fs, std.sys.Net, std.sys.Clock, std.tasks.Tasks }
+{
+    fn run(index: u64, _who: rpcbin.SessionInfo, params: Vec<u8>) -> Vec<u8> fails { rpcbin.Fault, rpcbin.Malformed } {
+        let said = rpcbin.unpack<str>(params.clone())?
+        let w = std.text.split_whitespace(said)
+        let (word, more) = (if w.is_empty() { "" } else { w[0].clone() }, if w.len() > 1 { w[1].clone() } else { "" })
+        provide { rpcbin.Rest.On(state) } {
+            match word {
+                "echo" => rpcbin.pack(more),
+                "born" => rpcbin.pack(born),
+                "slow" => { pause(number(more)); rpcbin.pack("slept $more") },
+                // The row is on the disk before the answer.
+                "write" => { std.sys.write_text("$at/rows/$more", "1") catch { e => return rpcbin.pack("not written: ${e.kind}") }; rpcbin.pack("written") },
+                "read" => rpcbin.pack(std.text.join([e.name.clone() for e in std.sys.Fs.list("$at/rows") catch { _ => [] }], " ")),
+                "hold" => { let id = rpcbin.Rest.hold(if w.len() > 2 { w[2].clone() } else { "it holds" }); rpcbin.pack("$id") },
+                "let_go" => { rpcbin.Rest.let_go(number(more).to_u64()); rpcbin.pack("") },
+                "fail_held" => { let id = rpcbin.Rest.hold("work that fails"); defer rpcbin.Rest.let_go(id); fail rpcbin.Fault { status: 1, code: -32603, text: "it failed" } },
+                "wake_in" => { rpcbin.Rest.wake_at(now() + number(more)); rpcbin.pack("${now() + number(more)}") },
+                "sleep_now" => { rpcbin.Rest.sleep_now(); rpcbin.pack("good night") },
+                _ => fail rpcbin.Fault { status: 1, code: -32602, text: "it does not know $word" },
+            }
+        }
+    }
+    fn follow(_index: u64, _who: rpcbin.SessionInfo, _query: rpcbin.Query) -> rpcbin.Follow fails { rpcbin.Fault, rpcbin.Malformed } { rpcbin.Follow { topic: "news" } }
+    fn rest() -> rpcbin.Resting { rpcbin.Resting { stay_up: if mode == "stay_up" { "it was told to" } else { "" }, busy: if mode == "busy" { ["it was told to"] } else { [] } } }
+    fn closing() {
+        if mode == "deaf" { std.sys.Clock.sleep(std.time.seconds(600)) }
+        if mode.starts_with("late ") { std.sys.Clock.sleep(std.time.millis(number(mode[5..mode.len()]))) }
+        std.sys.write_text("$at/ended", "${now()}") catch { _ => () }
+    }
+}
+
+priv fn work(at: str, mode: str, born: str, methods: Vec<rpcbin.Method>, bus: rpcbin.Bus, watch: std.sys.SignalWatcher) -> u8 needs { std.os.Libc, std.sys.Signals, std.sys.Env, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Stdio, std.tasks.Tasks } {
+    provide { Words(at, mode, born, bus.state) } {
+        rpcbin.serve_until_told(rpcbin.Server { path: rpcbin.socket_of(NAME), router: rpcbin.router(), service: NAME, version: "1", commit: [], methods: methods.clone() }, bus, watch)
+    }
+}
+
+priv fn serve() -> u8 needs { std.os.Libc, std.sys.Signals, std.sys.Env, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Stdio, std.tasks.Tasks } {
+    let watch = rpcbin.stop_signals() catch { e => { std.sys.Stdio.eprintln("signals: ${e.kind}"); return 1 } }
+    let at = folder()
+    std.sys.Fs.make_dir_all("$at/rows") ?? ()
+    let mode = text("$at/mode")
+    let starts = number(text("$at/starts")) + 1
+    std.sys.write_text("$at/starts", "$starts") catch { _ => () }
+    if mode == "crash" { std.sys.Stdio.eprintln("it cannot start, as it was told"); std.sys.Signals.close(move watch) ?? (); return 1 }
+    // As a program from before the doors: it does not see that it was given one.
+    if mode == "old" { std.sys.Fs.remove("${rpcbin.socket_of(NAME)}.door") ?? () }
+    if mode == "hang" { std.sys.Clock.sleep(std.time.seconds(600)) }
+    if mode.starts_with("slow ") { std.sys.Clock.sleep(std.time.millis(number(mode[5..mode.len()]))) }
+    let bus = rpcbin.Bus.new()
+    let methods: Vec<rpcbin.Method> = [rpcbin.Method { full: "$NAME/test/obey", id: [1, 0, 0, 0, 0, 0, 0, 1], auth: "public" }, rpcbin.Method { full: "$NAME/test/news", id: [1, 0, 0, 0, 0, 0, 0, 2], auth: "public", stream: true }]
+    let code = work(at, mode, "$starts", methods, bus, watch)
+    rpcbin.Bus.close(move bus)
+    std.sys.Signals.close(move watch) ?? ()
+    code
+}
+
+pub fn main() -> u8 {
+    provide { std.os.Libc, std.sys.Host, std.tasks.PoolTasks } {
+        let args = std.os.args()
+        if args == ["--server"] { provide { std.sys.Signals.Live } { serve() } } else { command_line.wrong_command(NAME) }
+    }
+}

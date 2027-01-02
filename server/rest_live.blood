@@ -1,0 +1,81 @@
+/// What the domain `rest` does: who sleeps, why others do not, and how to change it.
+namespace proc.rest
+
+priv fn info_of(s: proc.jobs.Service, rows: Vec<proc.jobs.RestRow>) -> RestInfo needs { sql.Db, proc.jobs.Healths, std.sys.Fs, std.sys.Clock } fails { rpcbin.Fault } {
+    let k = proc.jobs.known_rest(s.name)
+    let m = proc.jobs.mode_of(s, proc.jobs.sleep_rules_now(), k.able, k.says, k.trouble)
+    let i = RestInfo { r#service: s.name.clone(), mode: m.mode, source: m.source, why: m.why.clone(), state: .Up, after_secs: m.after_secs }
+    for r in rows { if r.r#service == s.name { i.wakes = r.wakes.to_u32(); if r.wakes > 0 { i.last_wake_ms = .Some(r.last_wake_ms.to_u32()) } } }
+    if proc.jobs.door_of_service(s.name) is .Some(d) {
+        i.state = if d.phase is .Asleep { .Asleep } else { .Waking }
+        i.asleep_since = .Some(rpcbin.Time { secs: d.since / 1000 })
+        if d.wake_at > 0 { i.wake_at = .Some(rpcbin.Time { secs: d.wake_at }) }
+        // While it sleeps nobody can ask it, and that it does says enough.
+        if i.mode != RestMode.Demand && i.source != RestSource.Chosen { i.mode = .Demand; i.source = .Default; i.why = ""; i.after_secs = proc.jobs.sleep_rules_now().after_secs }
+        return i
+    }
+    if !proc.jobs.summary(s.name)?.up { i.state = .Stopped; return i }
+    if k.says is .Some(a) {
+        i.calls = a.calls; i.streams = a.streams; i.busy = a.busy.clone()
+        let since = std.num.max(proc.jobs.now_ms() - k.heard_at, 0).to_u64() / 1000
+        i.quiet_secs = .Some(a.quiet_ms / 1000 + if proc.jobs.why_not(a) == "" { since } else { 0 })
+        if m.after_secs > 0 && proc.jobs.why_not(a) == "" { i.sleeps_in = .Some(if m.after_secs > (i.quiet_secs ?? 0) { m.after_secs - (i.quiet_secs ?? 0) } else { 0 }) }
+    }
+    i
+}
+
+priv fn get(sid: str) -> RestInfo needs { sql.Db, proc.jobs.Healths, std.sys.Fs, std.sys.Clock } fails { rpcbin.Fault } { info_of(proc.jobs.the_service(sid)?, proc.jobs.rest_rows()?)? }
+
+/// One that just came up is asked within a second.
+priv fn learn(name: str) needs { sql.Db, proc.jobs.Healths, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { rpcbin.Fault } {
+    for _ in 0..150 { if proc.jobs.known_rest(name).able is .Some(_) || proc.jobs.Healths.is_asleep(name) || !proc.jobs.summary(name)?.up { return }; proc.jobs.pause(10)? }
+}
+
+/// How long a wake by hand is waited for.
+priv const WAIT_MS: i64 = 30000
+
+pub layer RestApi.Live: RestApi needs { sql.Db, proc.jobs.Keeper, proc.jobs.Healths, proc.jobs.Places, rpcbin.Caller, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Stdio, std.sys.ProcSys, std.os.Libc, std.tasks.Tasks } {
+    fn rest_list() -> std.Vec<RestInfo> fails { rpcbin.Fault } { let rows = proc.jobs.rest_rows()?; let out: Vec<RestInfo> = []; for s in proc.jobs.all_services()? { proc.jobs.freshen(s.name); out.push(info_of(s, rows)?) }; out }
+    fn rest_get(sid: str) -> RestInfo fails { rpcbin.Fault } { proc.jobs.freshen(proc.jobs.the_service(sid)?.name); get(sid)? }
+    fn rest_set(req: RestSet) -> RestInfo fails { rpcbin.Fault } {
+        let s = proc.jobs.the_service(req.sid)?
+        if req.mode == .Some(RestMode.Core) || proc.jobs.is_core_name(s.name) { fail store.refused("the core is hproc and hrouter, and that cannot be changed") }
+        if req.after_secs is .Some(n) && (n < proc.jobs.LEAST_AFTER || n > proc.jobs.MOST_AFTER) { fail store.refused("the time is from ${proc.jobs.LEAST_AFTER} to ${proc.jobs.MOST_AFTER} seconds") }
+        // A time without a mode is a choice too: it sleeps, after that time.
+        let sleep: Option<proc.jobs.ServiceSleep> = if req.mode is .None && req.after_secs is .None { .None } else { .Some(proc.jobs.ServiceSleep { never_sleep: req.mode == .Some(RestMode.Always), idle_sleep_secs: req.after_secs }) }
+        proc.jobs.put_service(proc.jobs.Service { sleep: sleep.clone(), ..s.clone() })?
+        // It counts from now on, also for one that is not asked for some minutes.
+        let name = s.name.clone()
+        proc.jobs.Healths.doors() { mut b => if b.known.remove(name) is .Some(k) { let x = k; x.ask_at = 0; x.trouble = ""; let _ = b.known.insert(name.clone(), x) } }
+        if sleep is .Some(z) && z.never_sleep { proc.jobs.want_up(name, "hand", "", proc.jobs.now_ms()) }
+        learn(name)?
+        get(req.sid)?
+    }
+    fn rest_sleep(sid: str) -> RestInfo fails { rpcbin.Fault } {
+        let s = proc.jobs.the_service(sid)?
+        if proc.jobs.is_core_name(s.name) { fail store.refused("$sid is the core of this Hero, and never sleeps") }
+        let why = proc.jobs.put_to_sleep(s.name, "hand", true)
+        if why != "" { fail store.refused("$sid stays up: $why") }
+        get(sid)?
+    }
+    fn rest_wake(sid: str) -> RestInfo fails { rpcbin.Fault } {
+        let s = proc.jobs.the_service(sid)?
+        proc.jobs.want_up(s.name, "hand", "", proc.jobs.now_ms())
+        let until = proc.jobs.now_ms() + WAIT_MS
+        while proc.jobs.Healths.is_asleep(s.name) && proc.jobs.now_ms() < until { proc.jobs.pause(5)? }
+        learn(s.name)?
+        get(sid)?
+    }
+    fn rest_self_sleep() -> bool fails { rpcbin.Fault } {
+        // Whoever it is: each that said so itself is asked at the next round, and the others are left alone.
+        proc.jobs.Healths.doors() { mut b => for name in [n.clone() for n in b.known.keys()] { if b.known.remove(name) is .Some(k) { let x = k; if x.able == .Some(true) { x.ask_at = 0 }; let _ = b.known.insert(name.clone(), x) } } }
+        true
+    }
+    fn rest_events(args: RestEventsArgs) -> std.Vec<RestEvent> fails { rpcbin.Fault } {
+        let sid: Option<str> = if args.sid is .Some(x) && x != "" { .Some(proc.jobs.the_service(x)?.name) } else { .None }
+        [RestEvent { at: rpcbin.Time { secs: e.at / 1000 }, r#service: e.r#service.clone(), kind: kind_of(e.kind), cause: cause_of(e.cause), by: e.by_whom.clone(), took_ms: e.took_ms.to_u32(), detail: e.detail.clone() } for e in proc.jobs.rest_events_of(sid, args.limit ?? 0)?]
+    }
+}
+
+priv fn kind_of(word: str) -> RestEventKind { match word { "wake" => .Wake, "wake_failed" => .WakeFailed, "killed" => .Killed, _ => .Sleep } }
+priv fn cause_of(word: str) -> RestCause { match word { "call" => .Call, "time" => .Time, "hand" => .Hand, "own" => .Own, "quiet" => .Quiet, _ => .Needed } }

@@ -22,6 +22,7 @@ pub shareable extern service Volumes {
     fn mallopt(what: i32, value: i32) -> i32 = "mallopt"
     fn malloc_trim(keep: u64) -> i32 = "malloc_trim"
     fn getsockopt(fd: i32, level: i32, name: i32, mut out: Peer, mut size: Size) -> i32 = "getsockopt"
+    fn recv(fd: i32, mut into: [u8], flags: i32) -> i64 = "recv"
 }
 
 /// SOL_SOCKET and SO_PEERCRED of Linux.
@@ -33,6 +34,16 @@ pub fn peer_of(fd: i32) -> Option<Peer> needs { Volumes } {
     let p = Peer { pid: 0, user: 0, group: 0 }
     let size = Size { bytes: 12 }
     if Volumes.getsockopt(fd, OF_SOCKET, PEER, mut p, mut size) == 0 && size.bytes == 12 { .Some(p) } else { .None }
+}
+
+/// MSG_PEEK, and MSG_DONTWAIT of Linux and of macOS.
+priv const LOOK_ONLY: i32 = 2 | if std.os.macos() { 0x80 } else { 0x40 }
+
+/// The first bytes that wait in a socket, which stay there. Empty: the other side closed it. None: nothing came yet.
+pub fn look_in(fd: i32, most: u64) -> Option<Vec<u8>> needs { Volumes } {
+    let part: Vec<u8> = Vec.filled(most, 0)
+    let n = Volumes.recv(fd, mut part, LOOK_ONLY)
+    if n < 0 { .None } else { .Some(part.slice(0, n.to_u64())) }
 }
 
 /// M_ARENA_MAX of glibc.

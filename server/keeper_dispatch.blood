@@ -104,7 +104,7 @@ pub fn start_waiting(mut all: Map<i64, Kept>, mut starting: Map<i64, bool>, mut 
             }
             let of: Option<Service> = if service_of(j) is .Some(name) { service_row(name)? } else { .None }
             if held_for(j, of, now)? { continue }
-            if takes_time(j, spec, of) { let _ = starting.insert(j.id, true); Keeper.start_apart(j.id) } else if start_job(j, spec, []) is .Some(f) { take_in(f, mut all, mut poller) }
+            if takes_time(j, spec, of) || (of is .Some(s) && Healths.is_asleep(s.name)) { let _ = starting.insert(j.id, true); Keeper.start_apart(j.id) } else if start_job(j, spec, [], []) is .Some(f) { take_in(f, mut all, mut poller) }
             if j.run_id is .Some(run) && pass.free.lookup(run) is .Some(n) { let _ = pass.free.insert(run, n - 1) }
         }
     } catch { rpcbin.Fault { text, .. } => say("the waiting jobs: $text") }

@@ -157,13 +157,15 @@ priv fn wait_for_schedule() needs { proc.jobs.JobsApi, std.sys.Clock } {
 pub fn is_test_window(service: str) -> bool { service.starts_with("ui_") }
 
 /// Every program of ours that is here, each once: the services that run, and then the apps.
-priv fn here_now(h: builds.Hero, versions: str) -> Vec<Running> needs { proc.jobs.JobsApi, proc.jobs.JobsRows, std.sys.Fs } fails { Error } {
+priv fn here_now(h: builds.Hero, versions: str) -> Vec<Running> needs { proc.rest.RestApi, proc.jobs.JobsApi, proc.jobs.JobsRows, std.sys.Fs } fails { Error } {
     let out: Vec<Running> = []
     if proc.system.own_program() == "${h.bin}/hproc" { out.push(Running { program: "hproc", repo: builds.repo_in(versions, "hproc"), services: [] }) }
+    let sleeping = [r.r#service.clone() for r in proc.rest.RestApi.rest_list() catch { _ => [] } if r.state == proc.rest.RestState.Asleep || r.state == proc.rest.RestState.Waking]
     for s in proc.jobs.JobsRows.service_list_full() catch { f => fail Error.Failed { text: f.text } } {
         // A window that somebody opened to test it, with ui_start: it goes on as it is, and says nothing about the health of a program.
         if is_test_window(s.name) { continue }
-        if !(proc.jobs.JobsApi.service_is_running(s.name) ?? false) { continue }
+        // One that sleeps too: an update must not be found to be broken by the one who calls it.
+        if !(proc.jobs.JobsApi.service_is_running(s.name) ?? false) && !sleeping.contains(s.name) { continue }
         for p in s.processes {
             let program = program_in(h.bin, p.script)
             let repo = builds.repo_in(versions, program)
@@ -185,11 +187,11 @@ priv fn here_now(h: builds.Hero, versions: str) -> Vec<Running> needs { proc.job
 pub fn run(name: str, args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Net, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio } {
     let peer = rpcbin.Peer { r#service: name.clone(), path: rpcbin.socket_of(name), session: rpcbin.no_session() }
     try {
-        provide { proc.jobs.JobsApi.Remote(peer), proc.jobs.JobsRows.Remote(peer), proc.jobs.Router.At(rpcbin.router()) } { obey(args)? }
+        provide { proc.jobs.JobsApi.Remote(peer), proc.jobs.JobsRows.Remote(peer), proc.rest.RestApi.Remote(peer), proc.jobs.Router.At(rpcbin.router()) } { obey(args)? }
     } catch { Error.Failed { text } => { std.sys.Stdio.eprintln(text); 1 } }
 }
 
-priv fn obey(args: Vec<str>) -> u8 needs { proc.jobs.JobsApi, proc.jobs.JobsRows, proc.jobs.Router, std.sys.Env, std.sys.Net, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Error } {
+priv fn obey(args: Vec<str>) -> u8 needs { proc.rest.RestApi, proc.jobs.JobsApi, proc.jobs.JobsRows, proc.jobs.Router, std.sys.Env, std.sys.Net, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Error } {
     let (look, all, auto) = (args.contains("--look"), args.contains("--all"), args.contains("--auto"))
     let names: Vec<str> = []
     for a in args {

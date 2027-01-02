@@ -3,7 +3,16 @@
 namespace process
 
 /// What to run. `env` is all of its environment, as `KEY=VALUE`.
-pub struct Start { pub program: str, pub args: Vec<str>, pub dir: str = "", pub env: Vec<str> }
+pub struct Start { pub program: str, pub args: Vec<str>, pub dir: str = "", pub env: Vec<str>,
+    /// Open files of ours that it gets too, as the numbers from [[GIVEN_FROM]] on.
+    pub gives: Vec<i32> = [] }
+
+/// Above what a program opens first, and below the least that a system allows (256, on macOS).
+pub const GIVEN_FROM: i32 = 180
+pub const GIVEN_MOST: u64 = 40
+/// Our copies for the change of numbers: above all that we give out, so that none is written over before it is copied.
+priv const COPIES_FROM: i32 = 1000
+priv const COPY: i32 = if std.os.macos() { 67 } else { 1030 }
 
 /// A program that runs, and our ends of its output. Whoever has it closes both.
 @derive(Copy)
@@ -82,7 +91,7 @@ fn start_reading(s: Start, input: i32, mut steps: std.sys.SpawnActions) -> Start
 /// Where stdin, stdout and stderr go. Without `input`, stdin is empty.
 enum Ends { Pipes { input: i32, out: i32, err: i32 }, Terminal { path: str } }
 
-fn launch(s: Start, ends: Ends, mut actions: std.sys.SpawnActions) -> i32 needs { std.sys.ProcSys } fails { Error } {
+fn launch(s: Start, ends: Ends, mut actions: std.sys.SpawnActions) -> i32 needs { std.sys.ProcSys, std.os.Libc } fails { Error } {
     let attrs = std.sys.SpawnAttrs { words: [0; 48] }
     made("attributes", std.sys.ProcSys.attrs_init(mut attrs))?
     defer { let _ = std.sys.ProcSys.attrs_destroy(mut attrs) }
@@ -97,6 +106,14 @@ fn launch(s: Start, ends: Ends, mut actions: std.sys.SpawnActions) -> i32 needs 
             made("stdout", std.sys.ProcSys.actions_dup(mut actions, 0, 1))?
             made("stderr", std.sys.ProcSys.actions_dup(mut actions, 0, 2))?
         },
+    }
+    let copies: Vec<i32> = []
+    defer { for i in 0..copies.len() { std.sys.close_raw(copies[i]) } }
+    for fd in s.gives {
+        if copies.len() >= GIVEN_MOST { break }
+        let c = std.os.Libc.fcntl(fd, COPY, COPIES_FROM) catch { std.os.Errno { code } => fail Error.Failed { what: "a file to give", code } }
+        copies.push(c)
+        made("a file to give", std.sys.ProcSys.actions_dup(mut actions, c, GIVEN_FROM + (copies.len() - 1).to_i32()))?
     }
     let none = std.sys.SigSet { words: [0; 16] }
     // All but SIGKILL and SIGSTOP, which nobody can set.

@@ -26,7 +26,7 @@ priv struct Row {
 @derive(std.Json)
 priv struct State { priv error: str, priv exit_code: i32, priv name: str, priv restarts: u32, priv state: str }
 
-fn service_command(g: words.Got, name: str, tool: str) needs { proc.jobs.JobsApi, proc.jobs.JobsRows, Term, Reach, std.sys.Stdio, std.sys.Clock, std.sys.Net, std.tasks.Tasks } fails { Trouble } {
+fn service_command(g: words.Got, name: str, tool: str) needs { proc.rest.RestApi, proc.jobs.JobsApi, proc.jobs.JobsRows, Term, Reach, std.sys.Stdio, std.sys.Clock, std.sys.Net, std.tasks.Tasks } fails { Trouble } {
     match last_word(g) {
         "list" => list(g.has("with-deps"), g.one("sort"))?,
         "status" => status(name)?,
@@ -39,6 +39,10 @@ fn service_command(g: words.Got, name: str, tool: str) needs { proc.jobs.JobsApi
         "ps" => processes(name, if g.number("generation") is .Some(n) { .Some(n.to_u32()) } else { .None })?,
         "remove" => { let _ = proc.jobs.JobsRows.service_delete(name) catch { f => fail because("", f) }; Term.say("Removed: $name") },
         "logs" => logs_of_service(name, g.number("lines") ?? 100, g.has("follow"), tool)?,
+        "sleep" => rest_command("sleep", name, g)?,
+        "wake" => rest_command("wake", name, g)?,
+        "mode" => { if !["always", "demand", "default"].any({ m => m == g.one("MODE") }) { fail bad("the mode is always, demand or default") }; rest_command("mode", name, g)? },
+        "events" => rest_command("events", name, g)?,
         "why" => why(name)?,
         "tree" => { let t = proc.jobs.JobsApi.service_tree() catch { f => fail because("", f) }; if t != "" { Term.say(t) } },
         _ => reset_failed(g.has("force"))?,
@@ -76,7 +80,7 @@ priv fn rows() -> Vec<Row> needs { proc.jobs.JobsApi, proc.jobs.JobsRows } fails
     out
 }
 
-priv fn list(with_deps: bool, sort: str) needs { proc.jobs.JobsApi, proc.jobs.JobsRows, Term } fails { Trouble } {
+priv fn list(with_deps: bool, sort: str) needs { proc.rest.RestApi, proc.jobs.JobsApi, proc.jobs.JobsRows, Term, std.sys.Clock } fails { Trouble } {
     let all = rows()?
     all.sort_by_key(|r| r.name.clone())
     match sort {
@@ -87,11 +91,12 @@ priv fn list(with_deps: bool, sort: str) needs { proc.jobs.JobsApi, proc.jobs.Jo
     }
     if Term.json() { say_json(all); return }
     if all.is_empty() { Term.say("No services configured"); return }
+    let sleep = sleep_texts()
     let (name, state, procs, class, build) = (widest(5, [r.name.clone() for r in all]), widest(5, [r.state.clone() for r in all]), widest(9, [process_text(r.processes) for r in all]), widest(5, [r.class.clone() for r in all]), widest(5, [r.build.clone() for r in all]))
-    Term.say("  ${cells([("Name", name), ("State", state), ("PID", 6), ("Memory", 8), ("CPU", 6), ("Processes", procs), ("Deps", 8), ("Class", class), ("Build", build)])}")
-    Term.say(rule(std.num.min(name + state + procs + class + build + 47, 200)))
+    Term.say("  ${cells([("Name", name), ("State", state), ("PID", 6), ("Memory", 8), ("CPU", 6), ("Processes", procs), ("Deps", 8), ("Class", class), ("Build", build), ("Sleep", 5)])}")
+    Term.say(rule(std.num.min(name + state + procs + class + build + 53, 200)))
     for r in all {
-        Term.say("${state_sign(r.state)} ${cells([(r.name.clone(), name), (r.state.clone(), state), ("${r.pid}", 6), (bytes_text(r.memory_bytes), 8), (percent_text(r.cpu_percent.to_f64()), 6), (process_text(r.processes), procs), (deps_text(r.dependencies), 8), (r.class.clone(), class), (r.build.clone(), build)])}")
+        Term.say("${state_sign(r.state)} ${cells([(r.name.clone(), name), (r.state.clone(), state), ("${r.pid}", 6), (bytes_text(r.memory_bytes), 8), (percent_text(r.cpu_percent.to_f64()), 6), (process_text(r.processes), procs), (deps_text(r.dependencies), 8), (r.class.clone(), class), (r.build.clone(), build), (sleep.lookup(r.name) ?? "—", 5)])}")
         if !with_deps { continue }
         for (label, names) in [("Requires", r.r#requires.clone()), ("Wants", r.wants.clone()), ("Conflicts", r.conflicts.clone())] { if !names.is_empty() { Term.say("    $label: ${std.text.join(names, ", ")}") } }
     }

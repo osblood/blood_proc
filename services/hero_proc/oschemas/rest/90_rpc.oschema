@@ -1,0 +1,14 @@
+# hero_proc.rest — calls
+
+service Rest {
+  version:     "0.1.0"
+  description: "Which services sleep, why others do not, and how to change it."
+
+  rest_list()                       -> [RestInfo]   # every service; wakes none
+  rest_get(sid: str)                -> RestInfo     # wakes nothing
+  rest_set(req: RestSet)            -> RestInfo     # admin
+  rest_sleep(sid: str)              -> RestInfo     # admin; now, if nobody uses it; else an error that says who
+  rest_wake(sid: str)               -> RestInfo     # admin; returns when it answers, <=30s
+  rest_self_sleep()                 -> bool         # a service for itself: may sleep as soon as nobody uses it
+  rest_events(args: RestEventsArgs) -> [RestEvent]  # newest first
+}

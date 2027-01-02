@@ -30,7 +30,8 @@ priv fn drop_file(path: str) needs { std.sys.Fs } { for end in ["", "-wal", "-sh
 /// After the change there is no way back: a new program that cannot read the rows would end, and all services with it. So it
 /// first opens a whole copy of them, with `--try-rows=FILE`. Exit code 2 is from a program that does not know that question, such
 /// as the one in Rust: it goes on without.
-priv fn rows_fit(exe: str) needs { sql.sqlite.Sqlite, proc.jobs.Places, std.sys.Fs, std.sys.Process } fails { rpcbin.Fault } {
+/// Gives whether it takes the doors of services that sleep: one that does not starts those services instead.
+priv fn rows_fit(exe: str) -> bool needs { sql.sqlite.Sqlite, proc.jobs.Places, std.sys.Fs, std.sys.Process } fails { rpcbin.Fault } {
     let copy = "${proc.jobs.Places.file()}.try"
     drop_file(copy)
     defer drop_file(copy)
@@ -46,12 +47,15 @@ priv fn rows_fit(exe: str) needs { sql.sqlite.Sqlite, proc.jobs.Places, std.sys.
     cmd.timeout_ns = TRY_NS
     let said = std.sys.Process.run_status(cmd) catch { e => fail proc.jobs.broke("system.upgrade: $exe --try-rows: ${e.kind}; nothing was touched") }
     if said.timed_out { fail proc.jobs.broke("system.upgrade: $exe did not read the rows in 60 s; nothing was touched") }
-    if said.status is .Code { code: 0 } || said.status is .Code { code: 2 } { return }
+    if said.status is .Code { code: 0 } || said.status is .Code { code: 2 } { return said.stdout.contains(TAKES_DOORS) }
     fail proc.jobs.broke("system.upgrade: $exe cannot go on with the rows: ${said.stderr.trim()}; nothing was touched")
 }
 
+/// In what `--try-rows` says.
+pub const TAKES_DOORS: str = "takes doors"
+
 /// The program that is installed takes our place. First it must say its version: one that does not start would end it all.
-pub fn take_new() -> UpgradeResult needs { sql.Db, sql.sqlite.Sqlite, proc.jobs.Keeper, proc.jobs.Places, std.sys.Fs, std.sys.Process, std.sys.ProcSys } fails { rpcbin.Fault } {
+pub fn take_new() -> UpgradeResult needs { sql.Db, sql.sqlite.Sqlite, proc.jobs.Keeper, proc.jobs.Healths, proc.jobs.Places, std.sys.Fs, std.sys.Process, std.sys.ProcSys } fails { rpcbin.Fault } {
     let exe = own_program()
     if !proc.jobs.is_there(exe) { fail proc.jobs.broke("system.upgrade: the daemon's installed binary is gone") }
     let cmd = std.sys.command(exe)
@@ -61,7 +65,8 @@ pub fn take_new() -> UpgradeResult needs { sql.Db, sql.sqlite.Sqlite, proc.jobs.
     if said.timed_out { fail proc.jobs.broke("system.upgrade: $exe --version did not answer in 20 s; nothing was touched") }
     let version = said.stdout.trim().clone()
     if version == "" || !(said.status is .Code { code: 0 }) { fail proc.jobs.broke("system.upgrade: $exe --version failed; nothing was touched") }
-    rows_fit(exe)?
+    let takes = rows_fit(exe)?
+    proc.jobs.Healths.doors() { mut b => b.hand_on = takes }
     let kept: u32 = 0
     for j in proc.jobs.running_jobs()? { if j.pid is .Some(_) { kept += 1 } }
     end(.Upgrade)

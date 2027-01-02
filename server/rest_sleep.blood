@@ -1,0 +1,321 @@
+/// Putting a service to sleep, and waking it. The order of the steps is what keeps every call: see the book
+/// `hproc_sleep_specs`, Going to sleep and Waking up.
+namespace proc.jobs
+
+priv const REST_ROUND_MS: i64 = 1000
+/// The settings are asked this often, in rounds.
+priv const SETTINGS_EVERY: u64 = 300
+priv const ASK_MS: i64 = 2000
+/// So long the last callers of before may take, after the door is ours.
+priv const LAST_ONES_MS: i64 = 3000
+priv const WAKE_MS: i64 = 30000
+/// Above this our own room for open files is for what we must keep.
+priv const MOST_OPEN: i32 = 50000
+
+/// Asks the services whether they may sleep, each when it can be time, and lets them.
+pub fn watch_rests(over: std.sync.Atomic<bool>)
+    needs { sql.Db, Keeper, Healths, Places, Router, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks }
+{
+    let round: u64 = 0
+    while !over.load(.Acquire) {
+        if round % SETTINGS_EVERY == 0 { read_rules() }
+        round += 1
+        try { look_at_rests()? } catch { rpcbin.Fault { text, .. } => say("who may sleep: $text") }
+        std.tasks.sleep(std.time.millis(REST_ROUND_MS)) catch { _ => return }
+    }
+}
+
+/// From our own environment, or else from the settings of this Hero. A router that does not answer changes nothing.
+priv fn read_rules() needs { Healths, Places, Router, std.sys.Net, std.tasks.Tasks } {
+    let said: Map<str, str> = Map.new()
+    for key in ["HERO_SLEEP", "HERO_SLEEP_AFTER"] {
+        let own: Option<str> = .None
+        for x in Places.own_env() { if x.starts_with("$key=") { own = .Some(x[key.len() + 1..x.len()].clone()) } }
+        if own is .Some(v) { let _ = said.insert(key.clone(), v); continue }
+        let v: Option<str> = with_timeout(std.time.millis(ASK_MS)) { secret(key)? } catch { _ => return }
+        let _ = said.insert(key.clone(), v ?? "")
+    }
+    let rules = sleep_rules(said.lookup("HERO_SLEEP") ?? "", said.lookup("HERO_SLEEP_AFTER") ?? "")
+    Healths.doors() { mut b => b.rules = rules.clone() }
+}
+
+/// The one process of a service that runs and is not sick or about to change.
+priv fn only_process(s: Service) -> Option<JobRow> needs { sql.Db, Healths, std.sys.Fs } fails { rpcbin.Fault } {
+    if s.processes.len() != 1 || !autostarts(s) || Healths.of(s.name).sick != "" { return .None }
+    let open = open_jobs(s.name)?
+    if open.len() != 1 || !runs(open[0]) || open[0].pid is .None { .None } else { .Some(open[0].clone()) }
+}
+
+priv fn look_at_rests() needs { sql.Db, Keeper, Healths, Places, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } fails { rpcbin.Fault } {
+    let now = now_ms()
+    let rules = sleep_rules_now()
+    for s in all_services()? {
+        if is_core_name(s.name) || Healths.is_asleep(s.name) { continue }
+        let k = known_rest(s.name)
+        if k.busy || (k.ask_at > now && k.pid != 0) { continue }
+        let job = only_process(s)?
+        let .Some(j) = job else { if k.pid != 0 { let (name, trouble) = (s.name.clone(), k.trouble.clone()); Healths.doors() { mut b => let _ = b.known.insert(name.clone(), RestKnown { trouble: trouble.clone() }) } }; continue }
+        let pid = j.pid ?? 0
+        if k.pid != pid { k = RestKnown { pid, trouble: k.trouble.clone() } }
+        k = ask_rest(s, k, now)
+        let m = mode_of(s, rules, k.able, k.says, k.trouble)
+        if k.able == .Some(true) && m.after_secs > 0 && k.says is .Some(a) && !Keeper.is_draining() {
+            match verdict(a, m.after_secs, now / 1000) {
+                .Sleep => { k.busy = true; Keeper.later(.Sleep { name: s.name.clone(), cause: if a.sleepy { "own" } else { "quiet" } }) },
+                .Later { secs } => { k.ask_at = now + secs.to_i64() * 1000 },
+            }
+        }
+        let (name, next) = (s.name.clone(), k.clone())
+        Healths.doors() { mut b => let _ = b.known.insert(name.clone(), next.clone()) }
+    }
+}
+
+/// One question, and what it says about when to ask again.
+priv fn ask_rest(s: Service, was: RestKnown, now: i64) -> RestKnown needs { Places, std.sys.Fs, std.sys.Net, std.tasks.Tasks } {
+    let k = was.clone()
+    k.heard_at = now
+    // Not one of ours, or too old: it gets another program, and then another process.
+    k.ask_at = now + 300000
+    if k.able == .Some(false) { return k }
+    let path = if k.path != "" { k.path.clone() } else { find_socket(s, k.pid) }
+    if path == "" { k.ask_at = now + 5000; return k }
+    match rest_asked(path) {
+        .Says { a } => { if a.pid.to_i64() == k.pid || is_below(a.pid, k.pid) { k.able = .Some(true); k.says = .Some(a); k.path = path } else { k.ask_at = now + 10000 } },
+        .No => { k.able = .Some(false); k.says = .None },
+        .Silent => { k.ask_at = now + 10000; k.says = .None },
+    }
+    k
+}
+
+priv enum Asked { Says { a: rpcbin.RestAnswer }, No, Silent }
+
+priv fn rest_asked(path: str) -> Asked needs { std.sys.Net, std.tasks.Tasks } {
+    try { .Says { a: with_timeout(std.time.millis(ASK_MS)) { rpcbin.rest_of(path)? } } } catch {
+        std.tasks.Timeout => .Silent,
+        // 9: it closed the connection, as it does with what it does not know.
+        rpcbin.Fault { status, .. } => if status == 9 { .No } else { .Silent },
+    }
+}
+
+/// A program that was started through another one, such as `ui-run`.
+priv fn is_below(pid: u32, top: i64) -> bool needs { std.sys.Fs } { if process.stat(pid.to_i32()) is .Some(p) { p.group.to_i64() == top } else { false } }
+
+/// The socket of a service: at its own name, or else where its process answers. A service can have another name than its socket,
+/// as hdocs has. Empty: none yet.
+priv fn find_socket(s: Service, pid: i64) -> str needs { Places, std.sys.Fs, std.sys.Net, std.tasks.Tasks } {
+    for d in s.sockets { if d.ends_with("/rpc_bin.sock") || d == "rpc_bin.sock" { return socket_path(s.name, d) } }
+    let base = "${Places.sockets()}/${Places.location()}"
+    let all: Vec<str> = ["$base/${s.name}/rpc_bin.sock"]
+    for e in std.sys.Fs.list(base) catch { _ => [] } { if e.name != s.name { all.push("$base/${e.name}/rpc_bin.sock") } }
+    for path in all {
+        if !is_there(path) { continue }
+        match rest_asked(path) {
+            .Says { a } => if a.pid.to_i64() == pid || is_below(a.pid, pid) { return path.clone() },
+            // At its own name it can only be this one.
+            .No => if path == all[0] { return path.clone() },
+            .Silent => (),
+        }
+    }
+    ""
+}
+
+/// For who looks at it now: what it said may be minutes old. One that was silent is left to the round.
+pub fn freshen(name: str) needs { Healths, std.sys.Net, std.sys.Clock, std.tasks.Tasks } {
+    let k = known_rest(name)
+    if k.able != .Some(true) || k.says is .None || k.path == "" || Healths.is_asleep(name) || now_ms() - k.heard_at < 1000 { return }
+    match rest_asked(k.path) {
+        .Says { a } => { let now = now_ms(); Healths.doors() { mut b => if b.known.remove(name) is .Some(was) { let x = was; if x.pid == k.pid { x.says = .Some(a.clone()); x.heard_at = now }; let _ = b.known.insert(name.clone(), x) } } },
+        _ => (),
+    }
+}
+
+/// One step that failed: then it stays up.
+priv enum Stays { Because { why: str } }
+
+/// Puts one to sleep. `forced`: an administrator wants it, and its quiet time does not count; what runs does. Empty: it sleeps.
+pub fn put_to_sleep(name: str, cause: str, forced: bool) -> str
+    needs { sql.Db, Keeper, Healths, Places, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Stdio, std.sys.ProcSys, std.os.Libc, std.tasks.Tasks }
+{
+    if !Healths.hold(name) { return "it is being started or stopped" }
+    defer Healths.let_go(name)
+    let why = try { fall_asleep(name, cause, forced)?; "" } catch { Stays.Because { why } => why, rpcbin.Fault { text, .. } => text }
+    let again = now_ms() + 30000
+    Healths.doors() { mut b => if b.known.remove(name) is .Some(k) { let x = k; x.busy = false; if why == "" { x.pid = 0 } else { x.ask_at = again }; let _ = b.known.insert(name.clone(), x) } }
+    why
+}
+
+priv fn fall_asleep(name: str, cause: str, forced: bool)
+    needs { sql.Db, Keeper, Healths, Places, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Stdio, std.sys.ProcSys, std.os.Libc, std.tasks.Tasks } fails { Stays, rpcbin.Fault }
+{
+    let begun = now_ms()
+    if Healths.is_asleep(name) { return }
+    if Keeper.is_draining() { fail Stays.Because { why: "the supervisor stops" } }
+    let s = the_service(name)?
+    let job = only_process(s)?
+    let .Some(j) = job else { fail Stays.Because { why: "it does not run with one process" } }
+    let pid = j.pid ?? 0
+    let k = known_rest(name)
+    let path = if k.pid == pid && k.path != "" { k.path.clone() } else { find_socket(s, pid) }
+    if path == "" { fail Stays.Because { why: "nobody answers on a socket of it" } }
+    // 1. Ask. 2. Remember what it says of itself.
+    let first = ask_it(path)?
+    // A caller that just had its answer may still have to close its connection.
+    let patient = now_ms() + 500
+    while first.connections > 0 && first.calls == 0 && first.streams == 0 && first.busy.is_empty() && now_ms() < patient { std.sys.Clock.sleep(std.time.millis(10)); first = ask_it(path)? }
+    if why_not(first) != "" { fail Stays.Because { why: why_not(first) } }
+    let info = whole_answer(path, [rpcbin.KIND_INFO])?
+    for part in [rpcbin.META_HASH, rpcbin.META_API, rpcbin.META_FILES] { keep_meta(name, path, part)? }
+    // 3. Take the door: `old` is another name of its socket, and ours goes over the first name in one step.
+    let (old, new) = ("$path.old", "$path.new")
+    std.sys.Fs.remove(old) ?? ()
+    std.sys.Fs.remove(new) ?? ()
+    let listener = listen_at(new) catch { e => fail Stays.Because { why: "no door for it: ${e.kind}" } }
+    if listener > MOST_OPEN { close_raw_fd(listener); std.sys.Fs.remove(new) ?? (); fail Stays.Because { why: "too many open files" } }
+    try { std.sys.Fs.link_os(std.path.OsPath.from_str(path), std.path.OsPath.from_str(old))?; std.sys.Fs.rename(new, path)? } catch {
+        std.sys.IoError { kind, .. } => { close_raw_fd(listener); std.sys.Fs.remove(new) ?? (); std.sys.Fs.remove(old) ?? (); fail Stays.Because { why: "its door cannot be changed: $kind" } },
+    }
+    // 4. Who came before this moment is in front of our question, and who comes after it is at our door.
+    let last = last_answer(old)
+    if last is .Err(why) {
+        give_back(path, old, listener)
+        fail Stays.Because { why: why.clone() }
+    }
+    let wake_at: i64 = if last is .Ok(a) && a.wake_at is .Some(t) { t.secs } else { 0 }
+    // 5. Write it down, and stop it. Without the row it would be started at our next start: then it had better stay up.
+    try { note_asleep(RestRow { r#service: name.clone(), path: path.clone(), since: begun, wake_at, info: std.enc.hex_str(info) })? } catch {
+        rpcbin.Fault { text, .. } => { give_back(path, old, listener); fail Stays.Because { why: text } },
+    }
+    std.sys.Fs.remove(old) ?? ()
+    Healths.start_anew(name)
+    let wait = how_to_stop(spec_of(j.spec_json), true).1
+    let told = now_ms()
+    stop_jobs([j.clone()], true)?
+    let took = now_ms() - told
+    archive_ended(name)?
+    drop_slept(name)?
+    Healths.start_anew(name)
+    Healths.rest(name)
+    let killed = took >= wait
+    if killed { note_rest_event(RestEventRow { at: now_ms(), r#service: name.clone(), kind: "killed", cause: cause.clone(), took_ms: took, detail: "it did not stop in $wait ms" }) }
+    note_rest_event(RestEventRow { at: now_ms(), r#service: name.clone(), kind: "sleep", cause: cause.clone(), took_ms: now_ms() - begun })
+    say("$name sleeps${if wake_at > 0 { ", until a time that it gave" } else { "" }}")
+    let d = OpenDoor { path, listener, since: now_ms(), wake_at, info }
+    Healths.doors() { mut b =>
+        let _ = b.open.insert(name.clone(), d.clone())
+        if killed { let x = b.known.remove(name) ?? RestKnown {}; x.trouble = "it had to be killed when it should stop"; let _ = b.known.insert(name.clone(), x) }
+    }
+    Healths.ring_doors()
+}
+
+priv fn close_raw_fd(raw: i32) needs { std.sys.Net, std.os.Libc } { std.sys.Net.close_quiet(std.os.from_raw(raw)) }
+
+priv fn ask_it(path: str) -> rpcbin.RestAnswer needs { std.sys.Net, std.tasks.Tasks } fails { Stays } {
+    match rest_asked(path) { .Says { a } => a, .No => fail Stays.Because { why: "it cannot sleep yet" }, .Silent => fail Stays.Because { why: "it does not answer" } }
+}
+
+/// The whole message, to say it again in its place.
+priv fn whole_answer(path: str, question: Vec<u8>) -> Vec<u8> needs { std.sys.Net, std.tasks.Tasks } fails { Stays } {
+    let r = with_timeout(std.time.millis(ASK_MS)) { rpcbin.exchange(path, question)? } catch { _ => fail Stays.Because { why: "it does not say what it is" } }
+    let m: Vec<u8> = [rpcbin.KIND_REPLY, r.status]
+    m.append_copy(r.result)
+    m
+}
+
+/// A file is written only when it is another one: most of the time it is the same program.
+priv fn keep_meta(name: str, path: str, part: u8) needs { Places, std.sys.Fs, std.sys.Net, std.tasks.Tasks } fails { Stays } {
+    let m = whole_answer(path, [rpcbin.KIND_META, part])?
+    let file = meta_file(name, part)
+    if (std.sys.Fs.read(file) catch { _ => [] }) == m { return }
+    try { std.sys.Fs.make_dir_all(std.path.parent(file) ?? "/")?; std.sys.Fs.write_atomic(file, m)? } catch { e => fail Stays.Because { why: "$file: ${e.kind}" } }
+}
+
+/// The answer after which nobody can come. Those that came just before get a moment.
+priv fn last_answer(old: str) -> Result<rpcbin.RestAnswer, str> needs { std.sys.Net, std.sys.Clock, std.tasks.Tasks } {
+    let until = now_ms() + LAST_ONES_MS
+    loop {
+        let why = match rest_asked(old) { .Says { a } => { if why_not(a) == "" { return .Ok(a) }; why_not(a) }, _ => "it does not answer" }
+        if now_ms() >= until { return .Err(why) }
+        std.sys.Clock.sleep(std.time.millis(5))
+    }
+}
+
+/// It stays up after all: its socket gets its name again, and who came to us in between is brought to it.
+priv fn give_back(path: str, old: str, listener: i32) needs { std.sys.Fs, std.sys.Net, std.sys.Stdio, std.os.Libc, std.tasks.Tasks } {
+    std.sys.Fs.rename(old, path) catch { e => say("$path: the service does not get its socket back: ${e.kind}") }
+    let l = std.os.from_raw(listener)
+    let came: Vec<i32> = []
+    while true { let fd = std.sys.Net.accept_nonblocking(l) catch { _ => break }; std.sys.Net.set_nonblocking(fd, false) ?? (); came.push(std.os.into_raw(move fd)) }
+    std.sys.Net.close_quiet(move l)
+    scope {
+        let all = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+        for raw in came { all.push_linear(fork { bring(raw, path) }) }
+        for t in move all { std.tasks.Task.join_ok(move t) }
+    }
+}
+
+/// One call of a caller that came to us, and its answer.
+priv fn bring(raw: i32, path: str) needs { std.sys.Net, std.os.Libc, std.tasks.Tasks } {
+    let from = std.os.from_raw(raw)
+    defer std.sys.Net.close_quiet(move from)
+    try {
+        let to = provide { std.sys.Unix.Live } { std.sys.Unix.connect(path)? }
+        defer std.sys.Net.close_quiet(move to)
+        while rpcbin.read_message_within(from, rpcbin.MAX_LOCAL_CALL + 64, 60000)? is .Some(m) {
+            rpcbin.send_message(to, m)?
+            // A live stream says more than one thing: it goes on until one of them ends.
+            loop { let said = rpcbin.read_message(to, rpcbin.MAX_ANSWER + 64)?; if said is .Some(a) { rpcbin.send_message(from, a)?; if m[0] != rpcbin.KIND_STREAM_OPEN { break } } else { return } }
+        }
+    } catch { _ => () }
+}
+
+/// Starts a service that sleeps; its process gets the door. Who else starts it in this moment does the same work, once.
+pub fn wake_service(name: str) needs { sql.Db, Keeper, Healths, Places, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.os.Libc, std.sys.Net, std.tasks.Tasks } {
+    try {
+        hold(name)?
+        defer Healths.let_go(name)
+        if !Healths.is_asleep(name) || !open_jobs(name)?.is_empty() { return }
+        archive_ended(name)?
+        let _ = enqueue(the_service(name)?, Begin { why: "Wake service" })?
+    } catch { rpcbin.Fault { text, .. } => { say("$name does not wake: $text"); wake_failed(name, text) } }
+}
+
+priv fn wake_failed(name: str, why: str) needs { sql.Db, Healths, std.sys.Clock, std.sys.Stdio } {
+    let d = door_of_service(name)
+    if d is .Some(x) { note_rest_event(RestEventRow { at: now_ms(), r#service: name.clone(), kind: "wake_failed", cause: if x.cause == "" { "needed" } else { x.cause }, by_whom: x.by, took_ms: if x.called_at > 0 { now_ms() - x.called_at } else { 0 }, detail: why.clone() }) }
+    note_awake(name) catch { e => say("$name: ${e.text}") }
+    shut_door(name, why)
+}
+
+/// After its process started with the door: waits until it answers, and lets go of our copies. When it does not, who waits
+/// hears why, and the next start is a plain one: the program can be one that knows no doors.
+pub fn settle_door(name: str) needs { sql.Db, Keeper, Healths, Places, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Stdio, std.sys.ProcSys, std.os.Libc, std.tasks.Tasks } {
+    let .Some(d) = door_of_service(name) else { return }
+    let until = now_ms() + WAKE_MS
+    let why = ""
+    while why == "" {
+        if door_of_service(name) is .None { return }
+        let said: Option<rpcbin.ServiceInfo> = with_timeout(std.time.millis(1000)) { let i = rpcbin.info(d.path)?; .Some(i) } catch { _ => .None }
+        if said is .Some(i) && i.ready {
+            let_door_go(name)
+            std.sys.Fs.remove("${d.path}${rpcbin.DOOR}") ?? ()
+            let took = if d.called_at > 0 { now_ms() - d.called_at } else { 0 }
+            note_woken(name, took) catch { e => say("$name: ${e.text}") }
+            note_rest_event(RestEventRow { at: now_ms(), r#service: name.clone(), kind: "wake", cause: if d.cause == "" { "needed" } else { d.cause }, by_whom: d.by, took_ms: took })
+            say("$name is awake after $took ms")
+            return
+        }
+        for j in current_jobs(name) ?? [] { if j.is_process { if began(j, 0) is .Bad { why: w } { why = "it does not start: $w" } } }
+        if why == "" && now_ms() >= until { why = "it did not answer in ${WAKE_MS / 1000} seconds" }
+        if why == "" { std.sys.Clock.sleep(std.time.millis(5)) }
+    }
+    std.sys.Fs.remove("${d.path}${rpcbin.DOOR}") ?? ()
+    say("$name: $why")
+    wake_failed(name, why)
+    try {
+        let hangs = open_jobs(name)?
+        for j in hangs { if runs(j) { let _ = note_failed(j.id, why, .None, now_ms())? } }
+        stop_jobs([j.clone() for j in hangs if runs(j)], false)?
+        // Once more in the plain way, when its own rules do not do that.
+        if open_jobs(name)?.is_empty() && !hangs.any({ j => runs(j) }) { let _ = enqueue(the_service(name)?, Begin { why: "Start service" })? }
+    } catch { rpcbin.Fault { text, .. } => say("$name: $text") }
+}

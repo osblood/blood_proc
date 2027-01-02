@@ -1,0 +1,80 @@
+/// May a service sleep, and when: only rules, without a look at anything. In doubt it stays up.
+namespace proc.jobs
+
+/// On every Hero, unless the setting HERO_SLEEP says otherwise. Off: only a service for which somebody chose it sleeps.
+pub const SLEEPS_BY_DEFAULT: bool = false
+pub const AFTER_SECS: u64 = 300
+pub const LEAST_AFTER: u64 = 10
+pub const MOST_AFTER: u64 = 2592000
+/// A stop and a start would cost more than to stay up so long.
+pub const SOON_SECS: i64 = 60
+/// While it is in use or busy it is asked again after this, or after its quiet time when that is shorter.
+priv const AGAIN_SECS: u64 = 30
+
+pub struct SleepRules { pub on: bool = SLEEPS_BY_DEFAULT, pub after_secs: u64 = AFTER_SECS }
+
+/// `HERO_SLEEP` and `HERO_SLEEP_AFTER`. What nobody understands is as if it were not set.
+pub fn sleep_rules(on: str, after: str) -> SleepRules {
+    let r = SleepRules {}
+    match on.trim().lower() { "on" | "yes" | "true" | "1" => { r.on = true }, "off" | "no" | "false" | "0" => { r.on = false }, _ => () }
+    if secs_of(after) is .Some(n) { r.after_secs = std.num.min(std.num.max(n, LEAST_AFTER), MOST_AFTER) }
+    r
+}
+
+/// `90`, `30s`, `5m`, `2h` or `1d`, in seconds.
+pub fn secs_of(text: str) -> Option<u64> {
+    let t = text.trim().lower()
+    if t == "" { return .None }
+    let last = t.byte(t.len() - 1)
+    let each: u64 = match last { 's' => 1, 'm' => 60, 'h' => 3600, 'd' => 86400, _ => 0 }
+    let n = std.num.parse_u64(if each == 0 { t } else { t[0..t.len() - 1].clone() }) catch { _ => return .None }
+    if n > MOST_AFTER { return .None }
+    .Some(n * if each == 0 { 1 } else { each })
+}
+
+priv const CORE: Vec<str> = ["hproc", "hrouter", "hero_proc", "hero_router", "blood_proc", "blood_router"]
+pub fn is_core_name(name: str) -> bool { CORE.contains(name) }
+
+/// The mode, and who decided it. `after_secs` is 0 when it never sleeps.
+pub struct Mode { pub mode: proc.rest.RestMode, pub source: proc.rest.RestSource, pub why: str = "", pub after_secs: u64 = 0 }
+
+priv fn stays(source: proc.rest.RestSource, why: str) -> Mode { Mode { mode: .Always, source, why: why.clone() } }
+
+/// `able`: whether it knows the question; none when it was not asked yet. `trouble`: why we do not let it sleep any more.
+pub fn mode_of(s: Service, rules: SleepRules, able: Option<bool>, says: Option<rpcbin.RestAnswer>, trouble: str) -> Mode {
+    if is_core_name(s.name) { return Mode { mode: .Core, source: .Core } }
+    let chosen = s.sleep.clone()
+    if chosen is .Some(z) && z.never_sleep { return stays(.Chosen, "chosen on this Hero") }
+    if proc.update.is_test_window(s.name) { return stays(.Cannot, "a window that is open") }
+    if s.processes.len() != 1 { return stays(.Cannot, "it has ${s.processes.len()} processes") }
+    if able == .Some(false) { return stays(.Cannot, "it cannot sleep yet: it is older, or not one of ours") }
+    if able is .None { return stays(.Cannot, "it did not say yet whether it can sleep") }
+    if trouble != "" { return stays(.Cannot, trouble) }
+    let own: u64 = if says is .Some(a) { a.after_secs } else { 0 }
+    if chosen is .Some(z) { return Mode { mode: .Demand, source: .Chosen, after_secs: z.idle_sleep_secs ?? (if own > 0 { own } else { rules.after_secs }) } }
+    if says is .Some(a) && a.stay_up != "" { return stays(.Service, a.stay_up) }
+    if !rules.on { return stays(.Default, "sleep is off on this Hero") }
+    Mode { mode: .Demand, source: .Default, after_secs: if own > 0 { own } else { rules.after_secs } }
+}
+
+/// What to do with a service after its answer.
+pub enum Verdict { Sleep, Later { secs: u64 } }
+
+/// `now` in seconds since 1970, as `wake_at` is.
+pub fn verdict(a: rpcbin.RestAnswer, after_secs: u64, now: i64) -> Verdict {
+    let again = std.num.max(std.num.min(after_secs, AGAIN_SECS), 1)
+    if why_not(a) != "" { return .Later { secs: again } }
+    if a.wake_at is .Some(t) && t.secs <= now + SOON_SECS { return .Later { secs: std.num.max(t.secs - now, 1).to_u64() + 1 } }
+    if a.sleepy { return .Sleep }
+    let quiet = a.quiet_ms / 1000
+    if quiet >= after_secs { .Sleep } else { .Later { secs: std.num.max(after_secs - quiet, 1) } }
+}
+
+/// Why it cannot stop at this moment. Empty: nothing holds it.
+pub fn why_not(a: rpcbin.RestAnswer) -> str {
+    if !a.busy.is_empty() { return "busy: ${std.text.join(a.busy, ", ")}" }
+    if a.calls > 0 { return "${a.calls} call${if a.calls == 1 { "" } else { "s" }} run${if a.calls == 1 { "s" } else { "" }}" }
+    if a.streams > 0 { return "${a.streams} live stream${if a.streams == 1 { " is" } else { "s are" }} open" }
+    if a.connections > 0 { return "${a.connections} connection${if a.connections == 1 { " is" } else { "s are" }} open" }
+    ""
+}

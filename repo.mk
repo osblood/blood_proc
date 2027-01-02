@@ -49,3 +49,10 @@ performance: release ## Rust beside ours, in containers: about five minutes, wri
 .PHONY: manual
 manual: ## The manual as one HTML file, in ebook/ (needs hdocs, of blood_doc_generator)
 	@hdocs check docs/blood_proc_manual >/dev/null && hdocs build docs/blood_proc_manual -f ebook --strict -o ebook
+
+# Services that sleep, in containers of their own: about a minute. Some of it: make test-sleep NAPS='basic race'
+.PHONY: test-sleep
+test-sleep: build ## Services that sleep and wake, with an hproc of its own in each box: about a minute
+	@$(BLOOD) build test_nap.main -o target/test_nap
+	@[ -x target/hproc_before ] || cp ~/hero/bin/hproc target/hproc_before
+	@integration_tests/e2e/sleep/by_hand.sh $(NAPS)

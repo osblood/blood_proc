@@ -1,0 +1,85 @@
+/// `service sleep | wake | mode | events`: who sleeps, why others do not, and how to change it.
+namespace proc.cli
+
+/// A length of time as people say it: the two largest parts.
+pub fn long_text(secs: u64) -> str {
+    if secs < 60 { return "$secs s" }
+    if secs < 3600 { return if secs % 60 == 0 || secs >= 600 { "${secs / 60} min" } else { "${secs / 60} min ${secs % 60} s" } }
+    if secs < 86400 { return if secs / 60 % 60 == 0 { "${secs / 3600} h" } else { "${secs / 3600} h ${secs / 60 % 60} min" } }
+    "${secs / 86400} d${if secs / 3600 % 24 == 0 { "" } else { " ${secs / 3600 % 24} h" }}"
+}
+
+/// In one line, `now` in seconds since 1970.
+pub fn sleep_text(r: proc.rest.RestInfo, now: i64) -> str {
+    match r.state {
+        .Stopped => "stopped",
+        .Waking => "wakes up",
+        .Asleep => {
+            let since = if r.asleep_since is .Some(t) { ", ${long_text(std.num.max(now - t.secs, 0).to_u64())}" } else { "" }
+            "asleep$since${if r.wake_at is .Some(t) { ", wakes in ${long_text(std.num.max(t.secs - now, 0).to_u64())}" } else { "" }}"
+        },
+        .Up => {
+            if r.mode == proc.rest.RestMode.Core { return "core" }
+            if r.mode == proc.rest.RestMode.Always { return "always up: ${r.why}" }
+            if !r.busy.is_empty() { return "busy: ${std.text.join(r.busy, ", ")}" }
+            if r.calls + r.streams > 0 { return "in use" }
+            if r.sleeps_in is .Some(n) { "sleeps in ${long_text(n)}" } else { "on demand, after ${long_text(r.after_secs)}" }
+        },
+    }
+}
+
+priv fn moon(r: proc.rest.RestInfo) -> str { match r.state { .Asleep => "☾", .Waking => "◐", .Stopped => "○", .Up => "●" } }
+
+/// For the list of services. An hproc on another Hero can be older than this question.
+fn sleep_texts() -> Map<str, str> needs { proc.rest.RestApi, std.sys.Clock } {
+    let out: Map<str, str> = Map.new()
+    let now = proc.jobs.now_ms() / 1000
+    for r in proc.rest.RestApi.rest_list() catch { _ => [] } { let _ = out.insert(r.r#service.clone(), sleep_text(r, now)) }
+    out
+}
+
+priv fn say_rests(all: Vec<proc.rest.RestInfo>) needs { Term, std.sys.Clock } {
+    if Term.json() { say_json(all); return }
+    if all.is_empty() { Term.say("No services configured"); return }
+    let now = proc.jobs.now_ms() / 1000
+    let name: u64 = 7
+    for r in all { name = std.num.max(name, width_of(r.r#service)) }
+    Term.say("  ${cells([("Service", name), ("Wakes", 6), ("Last wake", 10), ("Sleep", 5)])}")
+    for r in all { Term.say("${moon(r)} ${cells([(r.r#service.clone(), name), ("${r.wakes}", 6), (if r.last_wake_ms is .Some(n) { "$n ms" } else { "—" }, 10), (sleep_text(r, now), 5)])}") }
+}
+
+fn rest_command(word: str, name: str, g: words.Got) needs { proc.rest.RestApi, Term, std.sys.Clock } fails { Trouble } {
+    match word {
+        "sleep" => if name == "" { say_rests(proc.rest.RestApi.rest_list() catch { f => fail because("", f) }) } else { say_rests([proc.rest.RestApi.rest_sleep(name) catch { f => fail bad(f.text) }]) },
+        "wake" => say_rests([proc.rest.RestApi.rest_wake(name) catch { f => fail because("", f) }]),
+        "mode" => {
+            let word = g.one("MODE")
+            let after: Option<u64> = if g.maybe("after") is .Some(t) { let n = proc.jobs.secs_of(t); if n is .None { fail bad("--after $t: a time such as 30s, 5m, 2h or 1d") }; n } else { .None }
+            let mode: Option<proc.rest.RestMode> = match word { "always" => .Some(.Always), "demand" => .Some(.Demand), _ => .None }
+            if word != "demand" && after is .Some(_) { fail bad("--after is for the mode demand") }
+            say_rests([proc.rest.RestApi.rest_set(proc.rest.RestSet { sid: name.clone(), mode, after_secs: after }) catch { f => fail because("", f) }])
+        },
+        _ => {
+            let all = proc.rest.RestApi.rest_events(proc.rest.RestEventsArgs { sid: if name == "" { .None } else { .Some(name.clone()) }, limit: .Some((g.number("lines") ?? 30).to_u32()) }) catch { f => fail because("", f) }
+            if Term.json() { say_json(all); return }
+            if all.is_empty() { Term.say("No sleeps and wakes yet") }
+            for e in all { Term.say("${std.time.format_rfc3339(std.time.Timestamp { ns: e.at.secs * 1000000000 })}  ${e.r#service}  ${store.word(e.kind)}, ${cause_text(e)}, ${e.took_ms} ms${if e.detail == "" { "" } else { ": ${e.detail}" }}") }
+        },
+    }
+}
+
+priv fn cause_text(e: proc.rest.RestEvent) -> str {
+    match e.cause {
+        .Call => if e.by == "" { "a call" } else { "a call by ${e.by}" },
+        .Time => "its time came", .Hand => "by hand", .Own => "it said so itself", .Quiet => "nobody used it", .Needed => "a start or an update",
+    }
+}
+
+test "what the list says of sleep" {
+    let r = proc.rest.RestInfo { mode: .Demand, source: .Default, state: .Up, after_secs: 300 }
+    assert sleep_text(r, 0) == "on demand, after 5 min"
+    assert sleep_text(proc.rest.RestInfo { sleeps_in: .Some(90), ..r.clone() }, 0) == "sleeps in 1 min 30 s"
+    assert sleep_text(proc.rest.RestInfo { busy: ["2 builds run"], calls: 1, ..r.clone() }, 0) == "busy: 2 builds run"
+    assert sleep_text(proc.rest.RestInfo { state: .Asleep, asleep_since: .Some(rpcbin.Time { secs: 1000 }), wake_at: .Some(rpcbin.Time { secs: 12000 }), ..r.clone() }, 8260) == "asleep, 2 h 1 min, wakes in 1 h 2 min"
+    assert sleep_text(proc.rest.RestInfo { mode: .Always, why: "front door for the web", ..r }, 0) == "always up: front door for the web"
+}

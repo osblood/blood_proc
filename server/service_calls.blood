@@ -133,7 +133,7 @@ priv fn is_core(s: Service) -> bool {
 pub fn start_all(by: Option<str>) needs { sql.Db, Keeper, Healths, std.sys.Clock } fails { rpcbin.Fault } {
     for s in all_services()? {
         // What runs is left alone: a second start would run it twice.
-        if s.class == ServiceClass.System || s.processes.is_empty() || !open_jobs(s.name)?.is_empty() { continue }
+        if s.class == ServiceClass.System || s.processes.is_empty() || Healths.is_asleep(s.name) || !open_jobs(s.name)?.is_empty() { continue }
         archive_ended(s.name)?
         let _ = enqueue(s, Begin { why: "Start service", by: by.clone() })?
     }
@@ -173,13 +173,13 @@ pub fn set_status(req: ServiceStatusUpdate) needs { sql.Db, std.sys.Clock } fail
 }
 
 /// Saves a service, and starts it when it wants that and does not run.
-pub fn submit_service(s: ServiceSpec) -> str needs { sql.Db, Keeper, Places, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.ProcSys } fails { rpcbin.Fault } {
+pub fn submit_service(s: ServiceSpec) -> str needs { sql.Db, Keeper, Healths, Places, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.ProcSys } fails { rpcbin.Fault } {
     if s.name == "" { fail store.refused("ServiceSpec.name is required") }
     let name = save_service(Service {
         name: s.name.clone(), description: s.description.clone(), processes: s.processes.clone(), status: s.status, restart: s.restart, class: s.class, critical: s.critical, dependency_names: s.dependency_names.clone(), after: s.after.clone(),
         wants: s.wants.clone(), conflicts: s.conflicts.clone(), probes: s.probes.clone(), sources: s.sources.clone(), sockets: s.sockets.clone(), ipv6_ports: s.ipv6_ports.clone(), ipv4_ports: s.ipv4_ports.clone(), require_ready: s.require_ready,
         handover: s.handover, tags: s.tags.clone(), secrets: s.secrets.clone(), sleep: s.sleep.clone(),
     })?
-    if s.status == ServiceWantedStatus.Start && !summary(name)?.up { Keeper.start_later(name) }
+    if s.status == ServiceWantedStatus.Start && !summary(name)?.up && !Healths.is_asleep(name) { Keeper.start_later(name) }
     name
 }

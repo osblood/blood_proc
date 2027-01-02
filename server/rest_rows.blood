@@ -1,0 +1,73 @@
+/// What is kept of services that sleep: who sleeps and since when, so that they still do after a start of this computer,
+/// and the last sleeps and wakes.
+namespace proc.jobs
+
+priv const REST_TABLES: str = "
+CREATE TABLE IF NOT EXISTS rests (
+    service      TEXT    NOT NULL PRIMARY KEY,
+    path         TEXT    NOT NULL DEFAULT '',
+    asleep       INTEGER NOT NULL DEFAULT 0,
+    since        INTEGER NOT NULL DEFAULT 0,
+    wake_at      INTEGER NOT NULL DEFAULT 0,
+    info         TEXT    NOT NULL DEFAULT '',
+    wakes        INTEGER NOT NULL DEFAULT 0,
+    last_wake_ms INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS rest_events (
+    id      INTEGER PRIMARY KEY AUTOINCREMENT,
+    at      INTEGER NOT NULL,
+    service TEXT    NOT NULL,
+    kind    TEXT    NOT NULL,
+    cause   TEXT    NOT NULL,
+    by_whom TEXT    NOT NULL DEFAULT '',
+    took_ms INTEGER NOT NULL DEFAULT 0,
+    detail  TEXT    NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_rest_events_service ON rest_events(service, id);
+"
+priv const EVENTS_KEPT: i64 = 1000
+
+pub fn open_rest_tables() needs { sql.Db } fails { rpcbin.Fault } { sql.exec_script(REST_TABLES) catch { e => fail store.broken(e) } }
+
+/// How many starts of a service that sleeps are kept with their logs. Without this each wake would leave a row for a week.
+priv const SLEPT_KEPT: i64 = 20
+
+pub fn drop_slept(name: str) needs { sql.Db, Places, std.sys.Fs, std.sys.Stdio } fails { rpcbin.Fault } {
+    let old = sql"SELECT ${sql.unsafe_raw(JOB_COLUMNS)} FROM jobs WHERE service_id = $name AND archived = 1 AND is_process = 1 AND phase = 'cancelled' ORDER BY id DESC LIMIT 100 OFFSET $SLEPT_KEPT".query_as<JobRow>() catch { e => fail store.broken(e) }
+    for j in old { let _ = drop_job(j)? }
+}
+
+/// `since` in ms and `wake_at` in seconds since 1970; `info` is the whole answer to INFO, in hex.
+@derive(sql.Row)
+pub struct RestRow { pub service: str, pub path: str = "", pub asleep: bool = false, pub since: i64 = 0, pub wake_at: i64 = 0, pub info: str = "", pub wakes: i64 = 0, pub last_wake_ms: i64 = 0 }
+
+pub fn rest_rows() -> Vec<RestRow> needs { sql.Db } fails { rpcbin.Fault } {
+    sql"SELECT service, path, asleep, since, wake_at, info, wakes, last_wake_ms FROM rests ORDER BY service".query_as<RestRow>() catch { e => fail store.broken(e) }
+}
+
+pub fn note_asleep(r: RestRow) needs { sql.Db } fails { rpcbin.Fault } {
+    let _ = sql"INSERT INTO rests (service, path, asleep, since, wake_at, info) VALUES (${r.service}, ${r.path}, 1, ${r.since}, ${r.wake_at}, ${r.info}) ON CONFLICT (service) DO UPDATE SET path = excluded.path, asleep = 1, since = excluded.since, wake_at = excluded.wake_at, info = excluded.info".exec() catch { e => fail store.broken(e) }
+}
+
+pub fn note_awake(name: str) needs { sql.Db } fails { rpcbin.Fault } { let _ = sql"UPDATE rests SET asleep = 0 WHERE service = $name AND asleep = 1".exec() catch { e => fail store.broken(e) } }
+
+pub fn note_woken(name: str, took_ms: i64) needs { sql.Db } fails { rpcbin.Fault } { let _ = sql"UPDATE rests SET asleep = 0, wakes = wakes + 1, last_wake_ms = $took_ms WHERE service = $name".exec() catch { e => fail store.broken(e) } }
+
+pub fn forget_rest(name: str) needs { sql.Db } fails { rpcbin.Fault } { let _ = sql"DELETE FROM rests WHERE service = $name".exec() catch { e => fail store.broken(e) } }
+
+@derive(sql.Row)
+pub struct RestEventRow { pub at: i64, pub service: str, pub kind: str, pub cause: str, pub by_whom: str = "", pub took_ms: i64 = 0, pub detail: str = "" }
+
+pub fn note_rest_event(e: RestEventRow) needs { sql.Db, std.sys.Stdio } {
+    let detail = if e.detail.len() > 2000 { e.detail[0..e.detail.floor_char_boundary(2000)].clone() } else { e.detail.clone() }
+    try {
+        let _ = sql"INSERT INTO rest_events (at, service, kind, cause, by_whom, took_ms, detail) VALUES (${e.at}, ${e.service}, ${e.kind}, ${e.cause}, ${e.by_whom}, ${e.took_ms}, $detail)".exec()?
+        let _ = sql"DELETE FROM rest_events WHERE id <= (SELECT MAX(id) FROM rest_events) - $EVENTS_KEPT".exec()?
+    } catch { x => say("${e.service}: its ${e.kind} is not kept: $x") }
+}
+
+pub fn rest_events_of(name: Option<str>, limit: u32) -> Vec<RestEventRow> needs { sql.Db } fails { rpcbin.Fault } {
+    let most = std.num.min(if limit == 0 { 100 } else { limit }, 1000).to_i64()
+    if name is .Some(n) { return sql"SELECT at, service, kind, cause, by_whom, took_ms, detail FROM rest_events WHERE service = $n ORDER BY id DESC LIMIT $most".query_as<RestEventRow>() catch { e => fail store.broken(e) } }
+    sql"SELECT at, service, kind, cause, by_whom, took_ms, detail FROM rest_events ORDER BY id DESC LIMIT $most".query_as<RestEventRow>() catch { e => fail store.broken(e) }
+}

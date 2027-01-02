@@ -205,6 +205,7 @@ pub layer JobsRows.Own: JobsRows needs { Healths, sql.Db, store.Place, Keeper, P
         if service_row(sid)? is .None { fail said_gone("service '$sid' not found") }
         // Those that need it cannot be without it: they go first, each with its jobs.
         for d in dependents_of(sid, all_services()?) { let _ = delete_service(d)? }
+        for d in [sid.clone()] { note_awake(d)?; shut_door(d, "it is removed"); forget_rest(d)? }
         delete_service(sid)?
     }
     fn service_list() -> Vec<str> fails { rpcbin.Fault } { [s.name.clone() for s in all_services()?] }

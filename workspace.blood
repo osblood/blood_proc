@@ -1,6 +1,6 @@
 Workspace {
     toolchain: "0.0.29"
-    members: ["server", "lib/rpcbin", "lib/mac_proc", "lib/store", "lib/command_line", "lib/process", "lib/job_rules", "lib/log_files", "lib/redact", "lib/health_probe", "lib/tty", "lib/ssh", "lib/words", "lib/json_wire", "lib/builds"]
+    members: ["server", "lib/rpcbin", "lib/mac_proc", "lib/store", "lib/command_line", "lib/process", "lib/job_rules", "lib/log_files", "lib/redact", "lib/health_probe", "lib/tty", "lib/ssh", "lib/words", "lib/json_wire", "lib/builds", "integration_tests/nap"]
     grants: [
         Grant { source: .Blood, via: ["sql.sqlite", "bsqlite"], caps: [.Clock, .Fs, .Random, .Stdio] },
     ]

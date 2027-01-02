@@ -2,8 +2,8 @@
 namespace proc.jobs
 
 /// `handed`: processes that the program before us gave us. `no_autostart`: services wait for a hand.
-/// `copies_to`: the socket of hero_logger.
-pub struct Begins { pub handed: Vec<process.Handed> = [], pub no_autostart: bool = false, pub tell_admins: bool = false, pub copies_to: str = "" }
+/// `copies_to`: the socket of hero_logger. `doors`: those of the services that sleep, from the program before us.
+pub struct Begins { pub handed: Vec<process.Handed> = [], pub no_autostart: bool = false, pub tell_admins: bool = false, pub copies_to: str = "", pub doors: str = "" }
 
 pub fn start_pass(b: Begins, mut all: Map<i64, Kept>, mut p: std.sys.Poller)
     needs { sql.Db, Ttys, Keeper, Healths, Places, std.sys.Poll, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.ProcSys, std.os.Libc }
@@ -82,7 +82,7 @@ priv fn start_services() needs { sql.Db, Keeper, Healths, Places, std.sys.Clock,
     for s in all { if !open_jobs(s.name)?.is_empty() { up.push(s.clone()) } }
     let running = [s.name.clone() for s in up]
     for s in in_order([s.clone() for s in all if autostarts(s) && !s.processes.is_empty()]) {
-        if running.contains(s.name) { continue }
+        if running.contains(s.name) || Healths.is_asleep(s.name) { continue }
         if in_the_way(s, up) is .Some(o) { say("${s.name} is not started: $o runs, and they conflict or have one socket"); continue }
         // A process that used up its attempts gets one more, and not all of them again.
         let carried: Map<str, i64> = Map.new()

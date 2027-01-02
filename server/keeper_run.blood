@@ -2,13 +2,14 @@
 namespace proc.jobs
 
 /// What it owns. The parts are given to a layer one by one: a layer can hold a lock or a channel, but not a struct.
-pub linear struct Tools { pub shared: std.sync.Mutex<Shared>, pub book: std.sync.Mutex<HealthBook>, pub hall: std.sync.Mutex<Hall>, pub apart: std.sync.Channel<Errand>, pub ready: std.sync.Channel<Begun>, pub copies: std.sync.Channel<str>, pub bell: process.Bell }
+pub linear struct Tools { pub shared: std.sync.Mutex<Shared>, pub book: std.sync.Mutex<HealthBook>, pub hall: std.sync.Mutex<Hall>, pub apart: std.sync.Channel<Errand>, pub ready: std.sync.Channel<Begun>, pub copies: std.sync.Channel<str>, pub bell: process.Bell, pub door_bell: process.Bell }
 
-pub fn Tools.new() -> Tools needs { std.sys.ProcSys, std.os.Libc } fails { process.Error } { Tools { shared: std.sync.Mutex.new(Shared.new()), book: std.sync.Mutex.new(HealthBook.new()), hall: std.sync.Mutex.new(Hall.new()), apart: std.sync.Channel.unbounded(), ready: std.sync.Channel.unbounded(), copies: std.sync.Channel.new(COPIES_WAIT), bell: process.Bell.new()? } }
+pub fn Tools.new() -> Tools needs { std.sys.ProcSys, std.os.Libc } fails { process.Error } { Tools { shared: std.sync.Mutex.new(Shared.new()), book: std.sync.Mutex.new(HealthBook.new()), hall: std.sync.Mutex.new(Hall.new()), apart: std.sync.Channel.unbounded(), ready: std.sync.Channel.unbounded(), copies: std.sync.Channel.new(COPIES_WAIT), bell: process.Bell.new()?, door_bell: process.Bell.new()? } }
 
 pub fn Tools.close(move t: Tools) needs { std.os.Libc } {
-    let Tools { shared, book, hall, apart, ready, copies, bell } = move t
+    let Tools { shared, book, hall, apart, ready, copies, bell, door_bell } = move t
     bell.close()
+    door_bell.close()
     let _ = std.sync.Mutex.into_inner(move shared)
     let _ = std.sync.Mutex.into_inner(move book)
     let _ = std.sync.Mutex.into_inner(move hall)

@@ -1,0 +1,38 @@
+namespace proc.jobs
+
+priv fn says() -> rpcbin.RestAnswer { rpcbin.RestAnswer { state: .Up, pid: 7, quiet_ms: 400000, calls: 0, streams: 0, connections: 0, busy: [], stay_up: "", after_secs: 0, sleepy: false } }
+priv fn named(name: str) -> Service { Service { name: name.clone(), status: .Start, restart: .Always, class: .User, processes: [ExecSpec { name: name.clone(), script: "x", interpreter: .Exec }] } }
+
+test "what is used, busy or wanted soon stays up" {
+    assert verdict(says(), 300, 1000) is .Sleep
+    assert verdict(rpcbin.RestAnswer { quiet_ms: 100000, ..says() }, 300, 1000) is .Later { secs: 200 }
+    assert verdict(rpcbin.RestAnswer { quiet_ms: 0, sleepy: true, ..says() }, 300, 1000) is .Sleep
+    assert verdict(rpcbin.RestAnswer { sleepy: true, calls: 1, ..says() }, 300, 1000) is .Later { secs: 30 }
+    assert verdict(rpcbin.RestAnswer { streams: 1, ..says() }, 10, 1000) is .Later { secs: 10 }
+    assert verdict(rpcbin.RestAnswer { connections: 1, ..says() }, 300, 1000) is .Later { .. }
+    assert verdict(rpcbin.RestAnswer { busy: ["a build runs"], ..says() }, 300, 1000) is .Later { .. }
+    assert verdict(rpcbin.RestAnswer { wake_at: .Some(rpcbin.Time { secs: 1040 }), ..says() }, 300, 1000) is .Later { secs: 41 }
+    assert verdict(rpcbin.RestAnswer { wake_at: .Some(rpcbin.Time { secs: 2000 }), ..says() }, 300, 1000) is .Sleep
+}
+
+test "the first line that fits decides the mode" {
+    let on = SleepRules { on: true }
+    let m = mode_of(named("hrouter"), on, .Some(true), .Some(says()), "")
+    assert m.mode == proc.rest.RestMode.Core && m.after_secs == 0
+    assert mode_of(named("hdocs"), on, .Some(true), .Some(says()), "").after_secs == 300
+    assert mode_of(named("hdocs"), on, .Some(true), .Some(rpcbin.RestAnswer { after_secs: 60, ..says() }), "").after_secs == 60
+    assert mode_of(named("hdocs"), on, .Some(false), .None, "").source == proc.rest.RestSource.Cannot
+    assert mode_of(named("hproxy"), on, .Some(true), .Some(rpcbin.RestAnswer { stay_up: "front door", ..says() }), "").why == "front door"
+    // What somebody chose goes before the word of the service, and before the switch, but not before what it can.
+    let wanted = Service { sleep: .Some(ServiceSleep { never_sleep: false, idle_sleep_secs: .Some(20) }), ..named("hproxy") }
+    assert mode_of(wanted, SleepRules { on: false }, .Some(true), .Some(rpcbin.RestAnswer { stay_up: "front door", ..says() }), "").after_secs == 20
+    assert mode_of(wanted, on, .Some(false), .None, "").after_secs == 0
+    assert mode_of(named("hdocs"), SleepRules { on: false }, .Some(true), .Some(says()), "").mode == proc.rest.RestMode.Always
+    assert mode_of(Service { processes: [], ..named("two") }, on, .Some(true), .Some(says()), "").after_secs == 0
+}
+
+test "the settings, and times as people write them" {
+    assert secs_of("5m") == .Some(300) && secs_of(" 90 ") == .Some(90) && secs_of("2h") == .Some(7200) && secs_of("1d") == .Some(86400)
+    assert secs_of("") is .None && secs_of("m") is .None && secs_of("soon") is .None
+    assert sleep_rules("off", "").on == false && sleep_rules("on", "1s").after_secs == LEAST_AFTER && sleep_rules("", "x").after_secs == AFTER_SECS
+}

@@ -75,14 +75,14 @@ priv fn reach(p: words.Program, g: words.Got, own: str, tool: str)
     let peer = if here { rpcbin.Peer { service: name.clone(), path: path.clone(), session: rpcbin.no_session() } } else { command_line.connect(name) catch { f => fail bad("no session at hero_router for a call to $name: ${f.text}") } }
     peer.path = path
     let end: Result<(), Trouble> = try {
-        provide { Reach.At(peer), proc.jobs.JobsApi.Remote(peer), proc.jobs.JobsRows.Remote(peer), proc.logs.LogsApi.Remote(peer), proc.ssh.SshApi.Remote(peer), proc.system.SystemApi.Remote(peer), proc.pty.PtyApi.Remote(peer) } { choose(g, name, tool)? }
+        provide { Reach.At(peer), proc.jobs.JobsApi.Remote(peer), proc.jobs.JobsRows.Remote(peer), proc.logs.LogsApi.Remote(peer), proc.ssh.SshApi.Remote(peer), proc.system.SystemApi.Remote(peer), proc.pty.PtyApi.Remote(peer), proc.rest.RestApi.Remote(peer) } { choose(g, name, tool)? }
     }
     if !here { let _ = try command_line.disconnect(peer) }
     end?
 }
 
 priv fn choose(g: words.Got, name: str, tool: str)
-    needs { Reach, Term, proc.jobs.JobsApi, proc.jobs.JobsRows, proc.logs.LogsApi, proc.ssh.SshApi, proc.system.SystemApi, proc.pty.PtyApi, std.os.Libc, std.sys.Env, std.sys.Net, std.sys.Fs, std.sys.FsSys, std.sys.Tty, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } fails { Trouble }
+    needs { Reach, Term, proc.jobs.JobsApi, proc.jobs.JobsRows, proc.logs.LogsApi, proc.ssh.SshApi, proc.system.SystemApi, proc.pty.PtyApi, proc.rest.RestApi, std.os.Libc, std.sys.Env, std.sys.Net, std.sys.Fs, std.sys.FsSys, std.sys.Tty, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } fails { Trouble }
 {
     let path = g.command.path.clone()
     match std.text.split(path, " ")[0] {

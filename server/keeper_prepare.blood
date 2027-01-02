@@ -130,8 +130,8 @@ pub fn answers(path: str) -> bool needs { std.sys.Net } {
 }
 
 /// One start with all that goes before it.
-priv fn prepare(id: i64) -> Option<Fresh>
-    needs { Keeper, std.sys.Random, sql.Db, Places, Router, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.ProcSys, std.os.Libc, std.tasks.Tasks }
+priv fn prepare(id: i64, mut door: str) -> Option<Fresh>
+    needs { Keeper, Healths, std.sys.Random, sql.Db, Places, Router, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.ProcSys, std.os.Libc, std.tasks.Tasks }
 {
     let .Some(j) = (job_row(id) catch { e => { say("job $id: ${e.text}"); return .None } }) else { return .None }
     let spec = spec_of(j.spec_json)
@@ -146,9 +146,15 @@ priv fn prepare(id: i64) -> Option<Fresh>
     if !beside {
         if spec.kill_other is .Some(k) { make_room(k) }
         if spec.singleton { end_previous(pid_file(service_of(j) ?? j.action, j.action)) }
-        if j.is_process && of is .Some(s) { clear_sockets(s) }
     }
-    let f = start_job(j, spec, secrets)
+    // One that slept gets the socket on which we listened for it, with who waits there.
+    let given: Option<Given> = if of is .Some(s) && !beside { take_door(s.name) } else { .None }
+    if given is .Some(g) {
+        door = service_of(j) ?? ""
+        let numbers = ["${process.GIVEN_FROM + i.to_i32()}" for i in 0..std.num.min(g.files.len(), process.GIVEN_MOST)]
+        std.sys.write_text("${g.path}${rpcbin.DOOR}", std.text.join(numbers, " ")) catch { e => say("${g.path}: ${e.kind}") }
+    } else if !beside && j.is_process && of is .Some(s) { clear_sockets(s) }
+    let f = start_job(j, spec, secrets, if given is .Some(g) { g.files } else { [] })
     if spec.singleton && f is .Some(x) { write_pid(j, x) }
     f
 }
@@ -185,13 +191,17 @@ priv fn run_errand(e: Errand)
         .TtyOver { id } => tell_tty_over(id),
         .HangUp { id } => hang_up_job(id),
         .Tell { notice } => proc.notices.send(notice),
+        .Sleep { name, cause } => { let why = put_to_sleep(name, cause, false); if why != "" { say("$name stays up: $why") } },
+        .Wake { name } => wake_service(name),
         .Service { name } => try { start_service(the_service(name)?, .None, true)? } catch { rpcbin.Fault { text, .. } => say("$name does not start: $text") },
     }
 }
 
 priv fn prepare_one(id: i64)
-    needs { std.sys.Random, sql.Db, Keeper, Places, Router, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.ProcSys, std.os.Libc, std.tasks.Tasks }
+    needs { std.sys.Random, sql.Db, Keeper, Healths, Places, Router, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.ProcSys, std.os.Libc, std.tasks.Tasks }
 {
-    let kept = prepare(id)
+    let door = ""
+    let kept = prepare(id, mut door)
     Keeper.begun(Begun { id, kept })
+    if door != "" { settle_door(door) }
 }

@@ -11,5 +11,6 @@ RestAnswer = {
   busy:        [str]   # []=nothing
   stay_up:     str     # why it must always be up; ""=it may sleep
   after_secs:  u64     # 0=as the Hero says
+  sleepy:      bool    # said itself that it may sleep now
   wake_at?:    otime
 }

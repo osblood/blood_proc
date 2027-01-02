@@ -30,8 +30,8 @@ RestInfo = {
 
 RestEventKind = "sleep" | "wake" | "wake_failed" | "killed"
 
-# call=somebody called, time=wake_at, hand=an administrator, self=sleep_now, quiet=nobody used it, needed=update or restart
-RestCause = "call" | "time" | "hand" | "self" | "quiet" | "needed"
+# call=somebody called, time=wake_at, hand=an administrator, own=sleep_now, quiet=nobody used it, needed=update or restart
+RestCause = "call" | "time" | "hand" | "own" | "quiet" | "needed"
 
 # One sleep or wake; the newest 1000 are kept
 RestEvent = {

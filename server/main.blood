@@ -35,13 +35,13 @@ priv const LOOKS: Vec<str> = ["job_query", "job_query_count", "job_query_info", 
 
 /// Reading a log can take seconds, and the logs are files: no row changes.
 priv fn only_looks(m: rpcbin.Method) -> bool {
-    if m.reads || m.full.contains("/logs/") { return true }
+    if m.reads || m.full.contains("/logs/") || (m.full.contains("/rest/") && ["/rest_list", "/rest_get", "/rest_events"].any({ n => m.full.ends_with(n) })) { return true }
     for name in LOOKS { if m.full.ends_with("/jobs/$name") { return true } }
     false
 }
 
 priv fn in_transaction(m: rpcbin.Method) -> bool {
-    if only_looks(m) || m.full.contains("/system/") || m.full.contains("/pty/") || m.full.contains("/terminal/") || m.full.contains("/ssh/") { return false }
+    if only_looks(m) || m.full.contains("/system/") || m.full.contains("/pty/") || m.full.contains("/terminal/") || m.full.contains("/ssh/") || m.full.contains("/rest/") { return false }
     for name in LONG { if m.full.ends_with("/jobs/$name") { return false } }
     true
 }
@@ -85,6 +85,7 @@ priv fn answer(index: u64, who: rpcbin.SessionInfo, params: Vec<u8>) -> Vec<u8> 
             proc.jobs.JobsApi.Live,
             proc.logs.LogsApi.Live,
             proc.pty.PtyApi.Live,
+            proc.rest.RestApi.Live,
             proc.ssh.SshApi.Live,
             proc.system.SystemApi.Live,
             proc.terminal.TerminalApi.Live,
@@ -100,6 +101,7 @@ priv fn follow_it(index: u64, who: rpcbin.SessionInfo, query: rpcbin.Query) -> r
             proc.jobs.JobsApi.Live,
             proc.logs.LogsApi.Live,
             proc.pty.PtyApi.Live,
+            proc.rest.RestApi.Live,
             proc.ssh.SshApi.Live,
             proc.system.SystemApi.Live,
             proc.terminal.TerminalApi.Live,
@@ -116,23 +118,26 @@ priv fn listen(server: rpcbin.Server, watch: std.sys.SignalWatcher, begin: proc.
     defer rpcbin.Bus.close(move bus)
     let tools = proc.jobs.Tools.new()?
     defer proc.jobs.Tools.close(move tools)
-    listen_with(server, bus, watch, tools.shared, tools.book, tools.hall, tools.apart, tools.ready, tools.copies, tools.bell, begin)
+    listen_with(server, bus, watch, tools.shared, tools.book, tools.hall, tools.apart, tools.ready, tools.copies, tools.bell, tools.door_bell, begin)
 }
 
-priv fn listen_with(server: rpcbin.Server, bus: rpcbin.Bus, watch: std.sys.SignalWatcher, shared: std.sync.Mutex<proc.jobs.Shared>, book: std.sync.Mutex<proc.jobs.HealthBook>, hall: std.sync.Mutex<proc.jobs.Hall>, apart: std.sync.Channel<proc.jobs.Errand>, ready: std.sync.Channel<proc.jobs.Begun>, copies: std.sync.Channel<str>, bell: process.Bell, begin: proc.jobs.Begins) -> Left
+priv fn listen_with(server: rpcbin.Server, bus: rpcbin.Bus, watch: std.sys.SignalWatcher, shared: std.sync.Mutex<proc.jobs.Shared>, book: std.sync.Mutex<proc.jobs.HealthBook>, hall: std.sync.Mutex<proc.jobs.Hall>, apart: std.sync.Channel<proc.jobs.Errand>, ready: std.sync.Channel<proc.jobs.Begun>, copies: std.sync.Channel<str>, bell: process.Bell, door_bell: process.Bell, begin: proc.jobs.Begins) -> Left
     needs { process.Volumes, std.sys.Process, sql.Db, sql.sqlite.Sqlite, store.Place, proc.jobs.Places, proc.jobs.Router, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Stdio, std.sys.Signals, std.sys.ProcSys, std.os.Libc, std.tasks.Tasks, std.sys.Random }
 {
-    provide { rpcbin.Live.On(bus.state, bus.due), proc.jobs.Audience.Of(bus.state), proc.jobs.Keeper.On(shared, apart, ready, copies, bell), proc.jobs.Healths.On(book), proc.jobs.Ttys.On(hall) } { with_keeper(server, bus, watch, apart, copies, bell, begin) }
+    provide { rpcbin.Live.On(bus.state, bus.due), proc.jobs.Audience.Of(bus.state), proc.jobs.Keeper.On(shared, apart, ready, copies, bell), proc.jobs.Healths.On(book, door_bell), proc.jobs.Ttys.On(hall) } { with_keeper(server, bus, watch, apart, copies, bell, door_bell, begin) }
 }
 
 /// How the server ended. `handed`: the processes that run on.
-priv struct Left { priv code: u8, priv how: proc.jobs.Leave = .Stop, priv handed: str = "" }
+priv struct Left { priv code: u8, priv how: proc.jobs.Leave = .Stop, priv handed: str = "", priv doors: str = "" }
 
-priv fn with_keeper(server: rpcbin.Server, bus: rpcbin.Bus, watch: std.sys.SignalWatcher, apart: std.sync.Channel<proc.jobs.Errand>, copies: std.sync.Channel<str>, bell: process.Bell, begin: proc.jobs.Begins) -> Left
+priv fn with_keeper(server: rpcbin.Server, bus: rpcbin.Bus, watch: std.sys.SignalWatcher, apart: std.sync.Channel<proc.jobs.Errand>, copies: std.sync.Channel<str>, bell: process.Bell, door_bell: process.Bell, begin: proc.jobs.Begins) -> Left
     needs { process.Volumes, std.sys.Process, sql.Db, sql.sqlite.Sqlite, store.Place, proc.jobs.Keeper, proc.jobs.Healths, proc.jobs.Places, proc.jobs.Audience, proc.jobs.Ttys, proc.jobs.Router, rpcbin.Live, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Stdio, std.sys.Signals, std.sys.ProcSys, std.os.Libc, std.tasks.Tasks, std.sys.Random }
 {
     let over = std.sync.Atomic.new(false)
+    // First who slept: the keeper must not start those.
+    proc.jobs.open_doors(begin.doors)
     scope {
+        let doors = fork { proc.jobs.keep_doors(door_bell, over) }
         let keeper = fork { proc.jobs.keep(bell, over, begin) catch { e => { std.sys.Stdio.eprintln("$NAME: the keeper cannot poll: ${e.kind}"); "" } } }
         // A scope of its own: to cancel a task is to cancel all of its scope, and what follows still needs the rows.
         let code = scope {
@@ -140,11 +145,13 @@ priv fn with_keeper(server: rpcbin.Server, bus: rpcbin.Bus, watch: std.sys.Signa
             let tidy = fork { proc.jobs.keep_tidy() }
             let sender = fork { proc.jobs.send_copies(copies, begin.copies_to) }
             let health = fork { proc.jobs.watch_services(over) }
+            let rests = fork { proc.jobs.watch_rests(over) }
             let web = fork { proc.door.keep(door_of(server)) }
             let code = serve_calls(server, bus, watch)
             std.tasks.Task.cancel(move web)
             // Nothing starts any more, and then what runs is stopped or handed on.
             proc.jobs.Keeper.drain(true)
+            std.tasks.Task.cancel(move rests)
             std.tasks.Task.cancel(move health)
             std.tasks.Task.cancel(move tidy)
             std.tasks.Task.cancel(move sender)
@@ -156,7 +163,9 @@ priv fn with_keeper(server: rpcbin.Server, bus: rpcbin.Bus, watch: std.sys.Signa
         over.store(true, .Release)
         proc.jobs.Keeper.wake()
         let handed = std.tasks.Task.join_ok(move keeper)
-        Left { code, how, handed }
+        proc.jobs.Healths.ring_doors()
+        std.tasks.Task.join_ok(move doors)
+        Left { code, how, handed, doors: proc.jobs.hand_doors(how == proc.jobs.Leave.Upgrade) }
     }
 }
 
@@ -219,10 +228,11 @@ priv fn serve(about: command_line.About, args: Vec<str>) -> u8
     let _ = process.room_for_files(OPEN_FILES)
     process.share_heaps(2)
     let handed = ""
+    let doors = ""
     let own: Vec<str> = []
     // Nobody but us may see what the program before us gave.
-    for x in std.sys.inherited_env() { if x.starts_with("${process.HANDOVER}=") { handed = x[process.HANDOVER.len() + 1..x.len()].clone() } else { own.push(x.clone()) } }
-    let begin = proc.jobs.Begins { handed: process.handed_in(handed), tell_admins: name == CONTRACT || std.sys.Env.var("HERO_PROC_NOTICES") is .Some("on"), copies_to: if name == CONTRACT { "${std.path.parent(rpcbin.socket_of("hero_logger")) ?? ""}/ingest.sock" } else { "" } }
+    for x in std.sys.inherited_env() { if x.starts_with("${process.HANDOVER}=") { handed = x[process.HANDOVER.len() + 1..x.len()].clone() } else if x.starts_with("$DOORS=") { doors = x[DOORS.len() + 1..x.len()].clone() } else { own.push(x.clone()) } }
+    let begin = proc.jobs.Begins { doors, handed: process.handed_in(handed), tell_admins: name == CONTRACT || std.sys.Env.var("HERO_PROC_NOTICES") is .Some("on"), copies_to: if name == CONTRACT { "${std.path.parent(rpcbin.socket_of("hero_logger")) ?? ""}/ingest.sock" } else { "" } }
     let left = Left { code: 0 }
     try {
         only_ours(folder, file)?
@@ -240,9 +250,12 @@ priv fn serve(about: command_line.About, args: Vec<str>) -> u8
         std.sys.IoError { kind, .. } => { std.sys.Stdio.eprintln("$NAME: $kind"); return 1 },
         e => { std.sys.Stdio.eprintln("$file: $e"); return 1 },
     }
-    if left.how == proc.jobs.Leave.Again || left.how == proc.jobs.Leave.Upgrade { start_anew(own, args, left.handed) }
+    if left.how == proc.jobs.Leave.Again || left.how == proc.jobs.Leave.Upgrade { start_anew(own, args, left.handed, left.doors) }
     left.code
 }
+
+/// The doors of the services that sleep, for the program that comes after us.
+priv const DOORS: str = "HERO_PROC_DOORS"
 
 /// Enough for thousands of terminals and callers.
 priv const OPEN_FILES: u64 = 65536
@@ -267,7 +280,7 @@ priv fn try_rows(file: str) -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Ran
             store.make_tables()?
             proc.jobs.open_tables()?
             let n = proc.jobs.read_all()?
-            command_line.say("$file is good: $n rows read")
+            command_line.say("$file is good: $n rows read, ${proc.system.TAKES_DOORS}")
         }
         0
     } catch {
@@ -314,12 +327,13 @@ priv const SPECIAL: str = "
 "
 
 /// The program that is installed now takes our place, under our pid. It comes back only when that failed.
-priv fn start_anew(own: Vec<str>, args: Vec<str>, handed: str) needs { std.sys.Fs, std.sys.Stdio, std.sys.ProcSys } {
+priv fn start_anew(own: Vec<str>, args: Vec<str>, handed: str, doors: str) needs { std.sys.Fs, std.sys.Stdio, std.sys.ProcSys } {
     let path = proc.system.own_program()
     try {
         let env = std.sys.EnvMap.empty()
         for x in own { let i = x.find("=") catch { _ => continue }; env = std.sys.EnvMap.set(move env, x[0..i], x[i + 1..x.len()])? }
         if handed != "" { env = std.sys.EnvMap.set(move env, process.HANDOVER, handed)? }
+        if doors != "" { env = std.sys.EnvMap.set(move env, DOORS, doors)? }
         let argv: Vec<str> = [path.clone()]
         for a in args { argv.push(a.clone()) }
         std.sys.exec_replace(path, argv, env)?
