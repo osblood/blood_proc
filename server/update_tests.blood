@@ -19,3 +19,5 @@ test "an app is named by its program or by its service" {
 }
 
 test "only a clear no switches it off" { assert is_off("off") && is_off(" Manual ") && !is_off("") && !is_off("auto") && !is_off("on") }
+
+test "a window that is open for a test is no service" { assert is_test_window("ui_test_tall") && !is_test_window("hoffice") && !is_test_window("hcad_ui") }

@@ -154,11 +154,15 @@ priv fn wait_for_schedule() needs { proc.jobs.JobsApi, std.sys.Clock } {
     }
 }
 
+pub fn is_test_window(service: str) -> bool { service.starts_with("ui_") }
+
 /// Every program of ours that is here, each once: the services that run, and then the apps.
 priv fn here_now(h: builds.Hero, versions: str) -> Vec<Running> needs { proc.jobs.JobsApi, proc.jobs.JobsRows, std.sys.Fs } fails { Error } {
     let out: Vec<Running> = []
     if proc.system.own_program() == "${h.bin}/hproc" { out.push(Running { program: "hproc", repo: builds.repo_in(versions, "hproc"), services: [] }) }
     for s in proc.jobs.JobsRows.service_list_full() catch { f => fail Error.Failed { text: f.text } } {
+        // A window that somebody opened to test it, with ui_start: it goes on as it is, and says nothing about the health of a program.
+        if is_test_window(s.name) { continue }
         if !(proc.jobs.JobsApi.service_is_running(s.name) ?? false) { continue }
         for p in s.processes {
             let program = program_in(h.bin, p.script)
