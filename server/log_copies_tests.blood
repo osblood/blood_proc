@@ -5,3 +5,8 @@ test "a line of a job goes to hero_logger, and no other" {
     let one = copies_of([l.clone(), log_files.Line { src: "proc.flow", ..l.clone() }, log_files.Line { src: "core.web.x", ..l.clone() }])
     assert one.trim() == r#"{"src":"proc.job.web","level":"error","message":"a \"b\"","at":1767000000,"ctx":0,"tags":["job:7","stream:stderr","flow:f1","action:web"]}"# && one.ends_with("}\n")
 }
+
+test "lines wake a logger that sleeps only when many wait, or wait long" {
+    assert !is_worth(0, 0, 9 * LOGS_WAKE_MS) && !is_worth(LOGS_WAKE - 1, 1000, 999 + LOGS_WAKE_MS)
+    assert is_worth(LOGS_WAKE, 1000, 1000) && is_worth(1, 1000, 1000 + LOGS_WAKE_MS)
+}

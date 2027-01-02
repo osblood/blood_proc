@@ -39,13 +39,50 @@ priv fn put(fd: std.os.Fd, text: str) -> bool needs { std.sys.Net, std.sys.Clock
     true
 }
 
-/// Sends what comes, over one connection as long as it holds. `path` "": nobody wants copies, as with a service on trial.
-pub fn send_copies(copies: std.sync.Channel<str>, path: str) needs { std.sys.Net, std.sys.Clock, std.tasks.Tasks } {
+/// A quiet connection is closed after this, so it keeps no logger from its sleep.
+priv const HANG_UP_MS: i64 = 5000
+/// Lines do not wake a logger that sleeps, unless so many bundles wait, or the first of them waits so long.
+pub const LOGS_WAKE: u64 = 200
+pub const LOGS_WAKE_MS: i64 = 600000
+/// hero_logger is a part of hreflex, and has no service of its own.
+priv const LOGGERS: [str; 3] = ["hreflex", "hero_reflex", "hero_logger"]
+
+/// Whether what waits is worth waking the logger.
+pub fn is_worth(waiting: u64, since: i64, now: i64) -> bool { waiting >= LOGS_WAKE || (waiting > 0 && now - since >= LOGS_WAKE_MS) }
+
+priv fn sleeping_logger() -> Option<str> needs { Healths } { for n in LOGGERS { if Healths.is_asleep(n) { return .Some(n.clone()) } }; .None }
+
+/// Sends what comes, over a connection that is there as long as lines come. `path` "": nobody wants copies, as with a service on trial.
+pub fn send_copies(copies: std.sync.Channel<str>, path: str) needs { Healths, Keeper, std.sys.Net, std.sys.Clock, std.tasks.Tasks } {
     if path == "" { copies.close(); return }
+    let waiting: Vec<str> = []
+    let (since, again, rung): (i64, i64, i64) = (0, 0, 0)
     while !std.tasks.scope_cancelled() {
-        let fd = provide { std.sys.Unix.Live } { std.sys.Unix.connect(path) catch { _ => { std.tasks.sleep(std.time.millis(AWAY_MS)) catch { _ => return }; continue } } }
-        let holds = (try std.sys.Net.set_nonblocking(fd, true)) is .Ok(_)
-        while holds && !std.tasks.scope_cancelled() { if copies.recv_timeout(500000000) is .Ok(text) { holds = put(fd, text) } }
-        std.sys.Net.close_quiet(move fd)
+        if copies.recv_timeout(500000000) is .Ok(text) {
+            if waiting.is_empty() { since = now_ms() }
+            if waiting.len() < COPIES_WAIT { waiting.push(text) }
+        }
+        let now = now_ms()
+        if waiting.is_empty() || now < again { continue }
+        if sleeping_logger() is .Some(name) {
+            if now - rung >= 30000 && is_worth(waiting.len(), since, now) { rung = now; Keeper.later(.Wake { name: name.clone() }) }
+            continue
+        }
+        if !send_all(copies, mut waiting, path) { again = now + AWAY_MS }
     }
+}
+
+/// Over one connection: what waits, and then what comes. False when nobody is there.
+priv fn send_all(copies: std.sync.Channel<str>, mut waiting: Vec<str>, path: str) -> bool needs { std.sys.Net, std.sys.Clock, std.tasks.Tasks } {
+    // On a new Hero hreflex has its own place, and not that of the hero_logger from before.
+    let fd = provide { std.sys.Unix.Live } { std.sys.Unix.connect(path) catch { _ => std.sys.Unix.connect(path.replace("/hero_logger/", "/blood_reflex/")) catch { _ => return false } } }
+    let holds = (try std.sys.Net.set_nonblocking(fd, true)) is .Ok(_)
+    // One that hangs up in the middle costs its bundle.
+    for text in std.mem.take(mut waiting) { if holds { holds = put(fd, text) } }
+    let last = now_ms()
+    while holds && now_ms() - last < HANG_UP_MS && !std.tasks.scope_cancelled() {
+        if copies.recv_timeout(500000000) is .Ok(text) { holds = put(fd, text); last = now_ms() }
+    }
+    std.sys.Net.close_quiet(move fd)
+    true
 }
