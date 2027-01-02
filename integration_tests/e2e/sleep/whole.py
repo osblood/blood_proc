@@ -90,6 +90,12 @@ def start_all(apps):
         check(f"{a} starts", code == 0, said[-400:])
 
 
+def is_answer(said):
+    """A result, and no error. The word can stand in the result itself: hreflex lists the codes of its errors."""
+    try: return "result" in json.loads(said)
+    except (ValueError, TypeError): return False
+
+
 def whole(apps):
     start_all(apps)
     full = memory()
@@ -120,7 +126,7 @@ def whole(apps):
         said = wake(a)
         took = (time.time() - begun) * 1000
         r = rows()[a]
-        check(f"{a} wakes for a call and answers", said and '"error"' not in said and "html" not in said[:20] and r["state"] == "up" and r["wakes"] == 1, (said[:300], r))
+        check(f"{a} wakes for a call and answers", is_answer(said) and r["state"] == "up" and r["wakes"] == 1, (said[:300], r))
         print(f"      {a}: {took:.0f} ms for the call, {r.get('last_wake_ms')} ms of it to wake")
     until(lambda: all(rows()[a]["state"] == "asleep" for a in sleepers), 90, 0.5)
     r = rows()
