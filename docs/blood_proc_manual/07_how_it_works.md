@@ -68,13 +68,15 @@ A system gives a pid out again. So with each pid stands the moment at which the 
 
 ## New versions come by themselves
 
-Every five minutes the schedule `hproc_update` runs `hproc update --auto`. For each service that runs here it asks the build master whether there is a newer build of its app, at the quality level of this Hero.
+Every five minutes the schedule `hproc_update` runs `hproc update --auto`. For each service that runs here, and each app that is installed, it asks the build master whether there is a newer build of its app, at the quality level of this Hero.
 
 - The level is the setting `HERO_QUALITY_LEVEL` of `hero_router`: `development` (also when it is not set), `integration` or `main`. When the router does not answer, nothing is changed.
 - `hproc` goes first, in place, then `hrouter`, then the rest. Only an app that is new is restarted.
 - A download is checked against its checksum and has to start once before it gets its place.
 - An app that does not run or is not well after its update is put back, and that build is not taken again. The next one is.
-- An app that somebody built here is left alone. `hproc update NAME` lets it follow the build master from then on.
+- An app that somebody built here follows the build master again by itself, once all that is in it was pushed and built there. One with work that is not pushed is left alone, and `hproc update --look` names it. `hproc update NAME` takes the one of the build master all the same.
+- Which apps are ours, the build master says. A new one needs no change here.
+- A window that is open for a test is left as it is.
 
 To stop it: `hproc update off` or the setting `HERO_AUTO_UPDATE` = `off` for the whole Hero, and `<REPOSITORY>_UPDATE` = `manual`, such as `BLOOD_PLANNER_UPDATE`, for one app.
 
